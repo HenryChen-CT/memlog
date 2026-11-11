@@ -1,0 +1,91 @@
+import json
+from memlog.cli import main
+from memlog.events import parse_event
+from memlog.store import Store
+
+
+def test_forget_dry_run_and_real(memlog_env, capsys):
+    s = Store()
+    s.upsert(parse_event({"id": "m1", "conversation": {"id": "g1", "name": "群", "kind": "group"},
+                          "ts": "2026-10-20T03:00:00+00:00", "actor": {}, "text": "x"}, source="qq"))
+    assert main(["forget", "--source", "qq", "--conversation", "g1", "--dry-run"]) == 0
+    assert "1" in capsys.readouterr().out
+    assert Store().get("qq", "m1") is not None
+    assert main(["forget", "--source", "qq", "--conversation", "g1"]) == 0
+    assert Store().get("qq", "m1") is None
+
+
+def test_status_runs(memlog_env, capsys):
+    assert main(["status"]) == 0
+
+
+def test_mcp_command_dispatches(memlog_env, monkeypatch):
+    called = []
+    from memlog import mcp_server
+    monkeypatch.setattr(mcp_server, "run", lambda: called.append(True))
+    assert main(["mcp"]) == 0
+    assert called == [True]
+
+
+def test_pause_and_resume_commands(memlog_env):
+    from memlog import pause
+    assert main(["pause", "15m"]) == 0 and pause.current()["until"]
+    assert main(["pause", "forever"]) == 0 and pause.current()["until"] is None
+    assert main(["resume"]) == 0 and pause.current() is None
+
+
+def test_whitelist_command(memlog_env):
+    from memlog import paths
+    from memlog.store import Store
+    from memlog.whitelist import Whitelist
+    Whitelist(Store(), required={"qq"}).allowed("qq", {"id": "Infra Team", "name": "Infra Team", "kind": "group"})
+    assert main(["whitelist", "qq", "Infra Team", "on"]) == 0
+    assert json.loads(paths.allow_file("qq").read_text()) == ["Infra Team"]
+    assert main(["whitelist", "qq", "Infra Team", "off"]) == 0
+    assert json.loads(paths.allow_file("qq").read_text()) == []
+    assert main(["whitelist", "qq", "没有这个群", "on"]) == 1
+
+
+def test_whitelist_three_states_and_purge(memlog_env, capsys):
+    from memlog import paths
+    from memlog.whitelist import Whitelist
+
+    s = Store()
+    conv = {"id": "C1", "name": "general", "kind": "public"}
+    Whitelist(s).allowed("slack", conv)
+    s.upsert(parse_event({"id": "m1", "conversation": conv, "ts": "2026-10-22T00:00:00+00:00",
+                          "actor": {"id": "u", "name": "x"}, "text": "hi"}, source="slack"))
+
+    assert main(["whitelist", "slack", "C1", "related"]) == 0
+    assert json.loads(paths.scope_file("slack").read_text()) == {"C1": "related"}
+    assert main(["whitelist", "slack", "C1", "all"]) == 0
+    assert json.loads(paths.allow_file("slack").read_text()) == ["C1"]
+    assert main(["whitelist", "slack", "C1", "on"]) == 0               # 旧写法 = all
+    assert json.loads(paths.scope_file("slack").read_text()) == {"C1": "all"}
+
+    assert main(["whitelist", "slack", "C1", "all", "--purge"]) == 1   # --purge 只在 off 时有效
+    assert main(["whitelist", "slack", "C1", "off", "--purge"]) == 0
+    assert "1 条历史" in capsys.readouterr().out
+    assert s.db.execute("select count(*) from events where source='slack'").fetchone()[0] == 0
+    assert main(["whitelist", "slack", "不存在", "off"]) == 1
+
+
+def test_source_and_setting_commands(memlog_env):
+    from memlog import settings
+    assert main(["source", "wechat", "off"]) == 0 and settings.source_enabled("wechat") is False
+    assert main(["source", "wechat", "on"]) == 0 and settings.source_enabled("wechat") is True
+    assert main(["setting", "notifications", "off"]) == 0 and settings.load()["notifications"] is False
+    assert main(["setting", "summary", "off"]) == 0 and settings.load()["summary_enabled"] is False
+    assert main(["setting", "daily_at", "09:00"]) == 0 and settings.load()["daily_at"] == "09:00"
+    assert main(["setting", "daily_at", "9点"]) == 1
+
+
+def test_whitelist_default_command(memlog_env):
+    from memlog import settings
+    assert main(["whitelist-default", "claude-session", "on"]) == 0
+    assert settings.load()["default_all_sources"] == ["claude-session"]
+    assert main(["whitelist-default", "claude-session", "off"]) == 0
+    assert settings.load()["default_all_sources"] == []
+    assert main(["whitelist-default", "qqdb", "on", "--dm"]) == 0
+    assert settings.load()["default_dm_sources"] == ["qqdb"]
+    assert settings.load()["default_all_sources"] == []

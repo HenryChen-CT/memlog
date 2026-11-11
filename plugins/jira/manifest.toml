@@ -1,0 +1,9 @@
+name = "jira"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 1800
+timeout = 600
+whitelist = "none"
+network = true       # 刚睡醒没网时核心推迟这一轮（memlog/wake.py）
+stale_after = 7200
+retention_days = 30   # Jira 是引用源：只留最近 30 天的状态变化和评论，当前事实实时查（2026-10-22 用户定）

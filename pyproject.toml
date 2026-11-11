@@ -1,0 +1,19 @@
+[project]
+name = "memlog"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2",
+    "mcp>=1.2,<2",               # mcp 2.x 是大版本升级，FastMCP 接口可能有变化
+    "anthropic[vertex]>=0.70",
+]
+
+[project.scripts]
+memlog = "memlog.cli:main"
+
+[tool.setuptools]
+packages = ["memlog"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "plugins"]
+addopts = "--import-mode=importlib"   # 各插件目录都有 test_plugin.py，默认导入方式会撞名

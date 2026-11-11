@@ -1,0 +1,4 @@
+name = "flaky"
+kind = "stream"
+command = ["{python}", "-I", "plugin.py"]
+stale_after = 60

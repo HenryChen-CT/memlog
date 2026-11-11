@@ -1,0 +1,7 @@
+name = "echo"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 60
+timeout = 10
+whitelist = "required"
+stale_after = 120

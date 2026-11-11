@@ -1,0 +1,99 @@
+"""「立刻采一轮」：MCP / 命令行请核心进程马上跑指定的 poll 插件，并等它跑完。
+
+为什么不直接在 MCP 里跑插件（像 ``memlog once`` 那样）：另起进程可能和核心正在跑的同一个插件并发，
+两边各写一次游标，会把游标写乱。所以只留一张「请求单」，由核心在自己的调度里执行：
+
+- 请求方写 ``state/refresh/<插件>.request``，内容是请求号；
+- 核心每秒 tick 时看到请求、且这个插件没在跑，就认领（删掉请求单、记下请求号）并立即开跑；
+  正在跑的那一轮可能在请求之前就开始了，所以要等它结束再认领，保证请求之后至少有完整的一轮；
+- 跑完写 ``<插件>.done``：请求号、结果（ok / failed / timeout …）、入库统计、结束时间；
+- 请求方轮询 ``.done`` 里的请求号对上了就返回。
+
+请求一直没被认领时，靠核心每秒写的 ``core.heartbeat``（时间 + 正在跑的插件）分清原因：
+核心没在运行 / 卡住了，还是这个插件上一轮还没跑完、请求在排队。
+"""
+import json
+import os
+import time
+import uuid
+
+from memlog import paths
+
+POLL_EVERY = 0.5
+HEARTBEAT_STALE = 30   # 心跳超过这么多秒没更新，就当核心没在运行或卡住了
+
+
+def _dir():
+    d = paths.state_dir() / "refresh"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def request(name: str) -> str:
+    rid = uuid.uuid4().hex
+    path = _dir() / f"{name}.request"
+    tmp = path.with_suffix(".request.tmp")
+    tmp.write_text(rid)
+    os.replace(tmp, path)
+    return rid
+
+
+def claim(name: str) -> str | None:
+    """核心调用：有请求就认领并返回请求号。"""
+    path = _dir() / f"{name}.request"
+    try:
+        rid = path.read_text().strip()
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    return rid or None
+
+
+def pending(name: str) -> bool:
+    return (_dir() / f"{name}.request").exists()
+
+
+def beat(running: list[str], clock=time.time) -> None:
+    """核心每次 tick 调用：记下自己还活着、哪些 poll 插件正在跑。"""
+    path = _dir() / "core.heartbeat"
+    tmp = path.with_suffix(".heartbeat.tmp")
+    tmp.write_text(json.dumps({"at": clock(), "running": sorted(running)}))
+    os.replace(tmp, path)
+
+
+def core_state(name: str, clock=time.time) -> tuple[str, float | None]:
+    """请求没被认领时判断原因。返回 (状态, 心跳距今秒数)：
+    down = 没有心跳或心跳过期（核心没在运行 / 卡住了）；busy = 这个插件上一轮还在跑；idle = 核心在线但还没认领。"""
+    try:
+        hb = json.loads((_dir() / "core.heartbeat").read_text())
+    except (OSError, ValueError):
+        return "down", None
+    age = max(0.0, clock() - hb.get("at", 0))
+    if age > HEARTBEAT_STALE:
+        return "down", age
+    return ("busy" if name in hb.get("running", []) else "idle"), age
+
+
+def finish(name: str, rid: str, result: dict) -> None:
+    path = _dir() / f"{name}.done"
+    tmp = path.with_suffix(".done.tmp")
+    tmp.write_text(json.dumps({"request": rid, "finished_at": time.time(), **result}, ensure_ascii=False))
+    os.replace(tmp, path)
+
+
+def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.sleep) -> dict[str, dict | None]:
+    """等每个插件的请求跑完。返回 {插件: done 内容}；超时还没跑完的是 None。"""
+    deadline = clock() + timeout
+    out: dict[str, dict | None] = {name: None for name in rids}
+    while True:
+        for name, rid in rids.items():
+            if out[name] is None:
+                try:
+                    done = json.loads((_dir() / f"{name}.done").read_text())
+                except (OSError, ValueError):
+                    continue
+                if done.get("request") == rid:
+                    out[name] = done
+        if all(v is not None for v in out.values()) or clock() >= deadline:
+            return out
+        sleep(POLL_EVERY)

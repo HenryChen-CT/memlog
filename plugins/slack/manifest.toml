@@ -1,0 +1,9 @@
+name = "slack"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 900
+timeout = 900
+whitelist = "none"
+network = true       # 刚睡醒没网时核心推迟这一轮（memlog/wake.py）
+stale_after = 3600
+permissions = ["keychain"]

@@ -1,0 +1,162 @@
+"""Slack 认证：桌面端 d cookie → 各 workspace 的会话 token。cookie 只在内存中使用；
+token 由 plugin.py 缓存到 state/slack/tokens.json（0600，见那里的说明）。"""
+import hashlib
+import http.client
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SLACK_DIR = os.path.expanduser("~/Library/Application Support/Slack")
+REPO = os.environ.get("MEMLOG_REPO") or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+KEYCHAIN = os.path.join(REPO, "bin", "memlog-keychain")
+
+
+class AuthError(Exception):
+    pass
+
+
+def d_cookie() -> str:
+    try:
+        pw = subprocess.run([KEYCHAIN, "Slack Safe Storage"], capture_output=True, text=True, check=True).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError) as e:
+        raise AuthError(f"keychain: {getattr(e, 'stderr', '') or e}".strip())
+    key = hashlib.pbkdf2_hmac("sha1", pw.encode(), b"saltysalt", 1003, 16)
+    uri = "file:" + urllib.parse.quote(os.path.join(SLACK_DIR, "Cookies")) + "?immutable=1"
+    con = sqlite3.connect(uri, uri=True)
+    row = con.execute("select encrypted_value from cookies where name='d' and host_key='.slack.com'").fetchone()
+    if not row:
+        raise AuthError("no d cookie (signed out of Slack desktop?)")
+    version = int(con.execute("select value from meta where key='version'").fetchone()[0])
+    enc = row[0]
+    if enc[:3] != b"v10":
+        raise AuthError("unexpected cookie encryption scheme")
+    plain = subprocess.run(["openssl", "enc", "-d", "-aes-128-cbc", "-K", key.hex(), "-iv", "20" * 16],
+                           input=enc[3:], capture_output=True, check=True).stdout
+    if version >= 24:   # Chromium 在明文前加了 sha256(host_key)
+        plain = plain[32:]
+    return urllib.parse.unquote(plain.decode())
+
+
+class RateLimited(Exception):
+    """同一个请求连续被限流，重试次数用完。"""
+
+
+RATE_LIMIT_RETRIES = 5
+DEFAULT_RETRY_AFTER = 20      # 没给 Retry-After 时等多久
+TRUNCATED_RETRIES = 2         # 响应传到一半断开（IncompleteRead）时重试几次
+TRUNCATED_WAIT = 2
+MAX_RETRY_AFTER = 120
+
+
+def retry_after(headers) -> int:
+    try:
+        value = int((headers or {}).get("Retry-After") or DEFAULT_RETRY_AFTER)
+    except (TypeError, ValueError):
+        value = DEFAULT_RETRY_AFTER
+    return max(1, min(value, MAX_RETRY_AFTER))
+
+
+def call(method: str, token: str, cookie: str, _urlopen=None, _sleep=time.sleep, **params) -> dict:
+    """调一次 Slack Web API。被限流时按 Retry-After 等待后重试：Slack 限流通常回 HTTP 429，
+    urlopen 会把它当异常抛出（原来只认正文里的 ratelimited，429 被当成断网、整轮作废）。
+    响应传到一半断开（IncompleteRead，10-29～10-30 有 7 轮因此整轮崩溃）：等一下重试，还不行就按断网抛
+    ConnectionError，由插件报一条错误、不推进游标。"""
+    urlopen = _urlopen or urllib.request.urlopen
+    truncated = 0
+    for _ in range(RATE_LIMIT_RETRIES + 1):
+        req = urllib.request.Request(
+            f"https://slack.com/api/{method}",
+            data=urllib.parse.urlencode({"token": token, **params}).encode(),
+            headers={"Cookie": f"d={urllib.parse.quote(cookie)}"})
+        try:
+            with urlopen(req, timeout=30) as resp:
+                r = json.load(resp)
+        except http.client.IncompleteRead as e:
+            truncated += 1
+            if truncated > TRUNCATED_RETRIES:
+                raise ConnectionError(f"{method} 响应连续 {truncated} 次传到一半断开") from e
+            print(f"[slack] {method} 响应传到一半断开，{TRUNCATED_WAIT}s 后重试", file=sys.stderr, flush=True)
+            _sleep(TRUNCATED_WAIT)
+            continue
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            wait = retry_after(e.headers)
+        else:
+            if r.get("error") != "ratelimited":
+                return r
+            wait = DEFAULT_RETRY_AFTER
+        print(f"[slack] 限流 {method}，等 {wait}s", file=sys.stderr, flush=True)
+        _sleep(wait)
+    raise RateLimited(f"{method} 连续 {RATE_LIMIT_RETRIES + 1} 次被限流")
+
+
+def page_token(base_url: str, cookie: str) -> str | None:
+    req = urllib.request.Request(base_url.rstrip("/") + "/ssb/redirect",
+                                 headers={"Cookie": f"d={urllib.parse.quote(cookie)}", "User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            try:
+                body = resp.read()
+            except http.client.IncompleteRead as e:
+                # Slack 有时把这页传到一半就断开；token 在已读到的部分里就够用，找不到再算失败
+                body = e.partial
+            html = body.decode("utf-8", "replace")
+    except urllib.error.HTTPError:
+        return None
+    m = re.search(r'"api_token":"(xoxc-[^"]+)"', html)
+    return m.group(1) if m else None
+
+
+class NoWorkspace(Exception):
+    """登录正常，但没有 workspace 符合 [slack] workspaces 配置。"""
+
+
+def _domain(url: str | None) -> str:
+    return urllib.parse.urlparse(url or "").netloc.split(".")[0]
+
+
+def wanted(only, *keys) -> bool:
+    """only 为空表示全部要；否则 workspace 的名字 / team id / 域名有一个匹配就要（不分大小写）。"""
+    return not only or any(k and k.lower() in only for k in keys)
+
+
+def workspace_tokens(cookie: str, only=None) -> list[str]:
+    """每个 workspace 一个 token；企业版展开成下属 workspace（企业级 token 不能列会话）。
+    `only`：只要这些 workspace（名字 / team id / 域名，小写集合）；不在里面的连 token 都不取。"""
+    only = {x.lower() for x in only} if only else None
+    with open(os.path.join(SLACK_DIR, "storage", "root-state.json")) as f:
+        state = json.load(f)
+    tokens, logged_in = [], False
+    for ws in (state.get("workspaces") or {}).values():
+        token = page_token(ws.get("url") or f"https://{ws['domain']}.slack.com/", cookie)
+        if not token:
+            continue
+        auth = call("auth.test", token, cookie)
+        if not auth.get("ok"):
+            continue
+        logged_in = True
+        if not auth.get("is_enterprise_install"):
+            if wanted(only, auth.get("team"), auth.get("team_id"), _domain(auth.get("url"))):
+                tokens.append(token)
+            continue
+        teams = call("users.info", token, cookie, user=auth["user_id"])["user"]["enterprise_user"]["teams"]
+        for tid in teams:
+            team = call("team.info", token, cookie, team=tid)["team"]
+            if not wanted(only, team.get("name"), tid, team.get("domain")):
+                continue
+            ws_token = page_token(f"https://{team['domain']}.slack.com/", cookie)
+            if ws_token:
+                tokens.append(ws_token)
+    if not tokens:
+        if logged_in and only:
+            raise NoWorkspace(f"没有 workspace 符合配置 {sorted(only)}")
+        raise AuthError("no usable workspace token")
+    return tokens

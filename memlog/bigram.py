@@ -1,0 +1,83 @@
+"""中文两字词的全文索引（借鉴 deja 0.15.6：中文按相邻两字切词）。
+
+现有 events_fts 用 trigram，少于 3 个字的词匹配不上，两字词（「名字」「权限」）只能 LIKE 逐条扫：
+每词只取最早的 500 条、日期过滤在之后做，常用词一多，带日期的查询就漏最新的，而且没有相关度。
+
+这里另建一张 contentless FTS5 表，存预先切好的文本：连续的中文切成相邻两字（「名字校验」→「名字 字校 校验」），
+其余原样交给 unicode61 分词。两字词查询就是一个两字 token，按 bm25 排序，过滤条件和匹配一起在 SQL 里做。
+
+维护：events 的唯一写入口 Store.upsert 写完顺手建索引；核心整理周期里 sync() 按内容哈希补漏、删掉已删除事件的索引
+（forget / 保留期清理 / 取消勾选删历史都只删 events，靠这里收尾）。
+"""
+import re
+
+SCHEMA = """
+create virtual table if not exists events_bigram using fts5(
+  body, content='', contentless_delete=1, tokenize='unicode61');
+create table if not exists events_bigram_src(rowid integer primary key, hash text not null);
+"""
+CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
+READY_RATIO = 0.98          # 索引覆盖率低于这个就还用 LIKE（刚上线、全量还没建完时）
+
+
+def ensure_bigram(db) -> None:
+    db.executescript(SCHEMA)
+    db.commit()
+
+
+def bigram_text(text: str) -> str:
+    out, pos = [], 0
+    for m in CJK.finditer(text or ""):
+        out.append(text[pos:m.start()])
+        run = m.group()
+        out.append(" ".join(run[i:i + 2] for i in range(len(run) - 1)) if len(run) > 1 else run)
+        pos = m.end()
+    out.append((text or "")[pos:])
+    return " ".join(" ".join(out).split())
+
+
+def _body(text, conv_name, actor_name) -> str:
+    return bigram_text(" ".join(x for x in (text, conv_name, actor_name) if x))
+
+
+def index_row(db, rowid: int, content_hash: str, text, conv_name, actor_name) -> None:
+    """写入或更新一条（调用方负责 commit）。"""
+    db.execute("delete from events_bigram where rowid = ?", (rowid,))
+    db.execute("insert into events_bigram(rowid, body) values (?, ?)", (rowid, _body(text, conv_name, actor_name)))
+    db.execute("insert into events_bigram_src(rowid, hash) values (?, ?) "
+               "on conflict(rowid) do update set hash = excluded.hash", (rowid, content_hash))
+
+
+def sync(db, limit: int = 5000) -> int:
+    """补建缺失 / 内容变了的，删掉已删除事件的索引。返回处理条数。"""
+    gone = [r[0] for r in db.execute(
+        "select s.rowid from events_bigram_src s left join events e on e.rowid = s.rowid "
+        "where e.rowid is null limit ?", (limit,))]
+    for rowid in gone:
+        db.execute("delete from events_bigram where rowid = ?", (rowid,))
+        db.execute("delete from events_bigram_src where rowid = ?", (rowid,))
+    todo = db.execute(
+        "select e.rowid, e.content_hash, e.text, e.conv_name, e.actor_name from events e "
+        "left join events_bigram_src s on s.rowid = e.rowid "
+        "where s.rowid is null or s.hash != e.content_hash limit ?", (limit,)).fetchall()
+    for r in todo:
+        index_row(db, r[0], r[1], r[2], r[3], r[4])
+    db.commit()
+    return len(gone) + len(todo)
+
+
+def ready(db) -> bool:
+    total = db.execute("select count(*) from events").fetchone()[0]
+    if not total:
+        return True
+    indexed = db.execute("select count(*) from events_bigram_src").fetchone()[0]
+    return indexed / total >= READY_RATIO
+
+
+def search(db, term: str, where: str, args: list, limit: int) -> list[tuple[int, float]]:
+    """两字词查询：返回 [(events.rowid, bm25)]，越相关 bm25 越小。where 用 alias e。"""
+    phrase = '"' + bigram_text(term).replace('"', '""') + '"'
+    return [(r[0], r[1]) for r in db.execute(
+        f"select f.rowid, bm25(events_bigram) from events_bigram f join events e on e.rowid = f.rowid "
+        f"where events_bigram match ? and {where} order by bm25(events_bigram) limit ?",
+        (phrase, *args, limit))]
