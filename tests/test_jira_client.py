@@ -25,8 +25,8 @@ def test_search_text_escapes_query_and_normalizes(monkeypatch):
         seen.update(path=path, **params)
         return {"issues": [{"key": "PRJ-105", "fields": {
             "summary": "QA 实测", "status": {"name": "In UAT"},
-            "assignee": {"displayName": "Leo Hu"},
-            "reporter": {"displayName": "Sam Ortiz"},
+            "assignee": {"displayName": "Luca Hu"},
+            "reporter": {"displayName": "Seth Ortiz"},
             "updated": "2026-10-20T10:00:00.000+0800"}}]}
 
     monkeypatch.setattr(c, "get", fake_get)
@@ -36,7 +36,7 @@ def test_search_text_escapes_query_and_normalizes(monkeypatch):
     assert seen["maxResults"] == 3
     assert hits[0]["key"] == "PRJ-105"
     assert hits[0]["status"] == "In UAT"
-    assert hits[0]["assignee"] == "Leo Hu"
+    assert hits[0]["assignee"] == "Luca Hu"
     assert hits[0]["layer"] == "jira"
 
 

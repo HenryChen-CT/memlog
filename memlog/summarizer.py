@@ -22,8 +22,11 @@ ALERT_AFTER = 3
 
 
 class Summarizer:
-    def __init__(self, store, llm, alert, cfg: dict | None = None, jira=None):
+    def __init__(self, store, llm, alert, cfg: dict | None = None, jira=None, llm_factory=None):
         self.store, self.llm, self.alert, self.jira = store, llm, alert, jira
+        # 给了 llm_factory（核心进程）：每轮按当前配置选模型来源，界面上换来源 / 模型 / key 不用重启
+        self.llm_factory = llm_factory
+        self._llm_sig = None
         self._fixed_cfg = cfg                     # 传了 cfg（测试 / 回填命令）就固定用它；否则每轮重读
         self.cfg = (cfg or config.load())["summary"]
         self.failures = 0
@@ -49,6 +52,8 @@ class Summarizer:
         if self._fixed_cfg is None:                   # 菜单栏改了日报时间，不用重启
             self.cfg = config.load()["summary"]
         now = now or datetime.now(timezone.utc)
+        if self.llm_factory is not None and not self._pick_llm():
+            return
         if now.timestamp() < self.next_try:
             return
         self.sync_user_changes()
@@ -68,12 +73,31 @@ class Summarizer:
             # 认证失败（VPN 切换）不花 token，退避封顶 5 分钟；其他失败仍封顶 1 小时
             cap = 300 if isinstance(e, LLMAuthError) else 3600
             self.next_try = now.timestamp() + min(60 * 2 ** self.failures, cap)
+            if isinstance(e, LLMAuthError):
+                self._llm_sig = None              # key 可能换过：下一轮重新取
             self.store.health_update("summarizer", last_error=str(e)[:500], last_error_at=utc_now())
             if self.failures >= ALERT_AFTER:
                 self.alert("summarizer:vertex", f"总结调用大模型连续失败 {self.failures} 次：{e}")
             return
         self.failures = 0
         self.store.health_update("summarizer", last_ok=utc_now())
+
+    def _pick_llm(self) -> bool:
+        """配置里的模型来源 / 模型变了（或上次没建成）就重建；换了之后不等退避，马上试。建不成返回 False。"""
+        from memlog.llm import selection
+        sig = selection()
+        if sig == self._llm_sig and self.llm is not None:
+            return True
+        try:
+            self.llm = self.llm_factory()
+        except LLMError as e:
+            self.llm = None
+            self.store.health_update("summarizer", last_error=str(e)[:500], last_error_at=utc_now())
+            return False
+        if self._llm_sig is not None and sig != self._llm_sig:
+            self.failures, self.next_try = 0, 0.0
+        self._llm_sig = sig
+        return True
 
     def _maybe_daily(self, cur: dict, now: datetime) -> None:
         local = now.astimezone()

@@ -81,17 +81,20 @@ def refresh(db, now: str | None = None) -> None:
     ensure_replies(db)
     now = now or datetime.now(timezone.utc).isoformat()
     since = (datetime.fromisoformat(now) - timedelta(days=WINDOW_DAYS)).isoformat()
-    db.execute("delete from replies where exists (select 1 from events e where e.source=replies.source "
-               "and e.id=replies.id and e.ts < ?)", (since,))
+    # 先把候选都判断完（全是读），写放在最后一口气做完：写锁从第一条写语句拿到 commit，原来开头先 DELETE，
+    # 后面每个候选一次查询都拿着写锁，别的线程要写就得等（2026-12-01）
+    writes = []
     for row in candidates(db, since):
         old = db.execute("select status from replies where source=? and id=?",
                          (row["source"], row["id"])).fetchone()
         if old and old["status"] in ("replied", "replied_inferred"):
             continue
         reason = rule_reply(db, row)
-        db.execute("insert into replies values (?,?,?,?,?) on conflict(source, id) do update set "
-                   "status=excluded.status, reason=excluded.reason, updated_at=excluded.updated_at",
-                   (row["source"], row["id"], "replied" if reason else "pending", reason, now))
+        writes.append((row["source"], row["id"], "replied" if reason else "pending", reason, now))
+    db.execute("delete from replies where exists (select 1 from events e where e.source=replies.source "
+               "and e.id=replies.id and e.ts < ?)", (since,))
+    db.executemany("insert into replies values (?,?,?,?,?) on conflict(source, id) do update set "
+                   "status=excluded.status, reason=excluded.reason, updated_at=excluded.updated_at", writes)
     db.commit()
 
 

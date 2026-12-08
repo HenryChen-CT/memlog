@@ -1,4 +1,5 @@
 """前后文与统一出处。"""
+import functools
 import json
 import re
 from datetime import datetime
@@ -25,8 +26,42 @@ def _get(row, key, default=None):
         return default
 
 
+@functools.cache
+def home_workspace() -> str | None:
+    """Slack 主 workspace：config.toml [slack] workspaces 的第一项（写名字）。它的会话不标 workspace。"""
+    try:
+        from memlog import config
+        names = config.load().get("slack", {}).get("workspaces") or []
+    except Exception:
+        return None
+    return str(names[0]).lower() if names else None
+
+
+def label_for(source: str, team: str | None = None) -> str:
+    """来源名：Slack / QQ / …；非主 workspace 的 Slack 写成「Slack Globex」。几个 workspace
+    有名字相近的频道（Acme 的 team-chat、Globex 的 chat），不写明的话 agent 会按名字
+    猜错地方（2026-12-08 /re kai 查不到）。"""
+    label = SOURCE_LABELS.get(source, source)
+    home = home_workspace()
+    if source == "slack" and team and home and team.lower() != home:
+        return f"{label} {team}"
+    return label
+
+
+def event_team(row) -> str | None:
+    try:
+        extra = json.loads(_get(row, "extra") or "{}")
+    except (TypeError, ValueError):
+        return None
+    return extra.get("team") if isinstance(extra, dict) else None
+
+
+def source_label(row) -> str:
+    return label_for(row["source"], event_team(row) if row["source"] == "slack" else None)
+
+
 def citation(row) -> str:
-    return (f"[{SOURCE_LABELS.get(row['source'], row['source'])} · {row['conv_name']} · "
+    return (f"[{source_label(row)} · {row['conv_name']} · "
             f"{_get(row, 'actor_name') or '未知'} · {local_time(row['ts'])}]")
 
 
@@ -149,11 +184,12 @@ def source_phrase(row) -> str:
     kind = _get(row, "conv_kind") or ""
     name = _get(row, "conv_name") or ""
     if source == "slack":
+        app = source_label(row)
         if kind == "dm":
-            return f"Slack 与 {name.removeprefix('dm:')} 的私聊"
+            return f"{app} 与 {name.removeprefix('dm:')} 的私聊"
         if kind == "group-dm":
-            return f"Slack 多人私聊「{name}」"
-        return f"Slack #{name}"
+            return f"{app} 多人私聊「{name}」"
+        return f"{app} #{name}"
     if source in APP_NAMES:
         app = APP_NAMES[source]
         if kind == "private":

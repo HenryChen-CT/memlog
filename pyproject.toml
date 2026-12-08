@@ -8,6 +8,12 @@ dependencies = [
     "anthropic[vertex]>=0.70",
 ]
 
+[project.optional-dependencies]
+# 只有读加密本地库的插件才需要（作者自用的 QQ 插件，不在公开版里）。构建需要 libsqlcipher：
+#   brew install sqlcipher
+#   PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig pip install -e '.[sqlcipher]'
+sqlcipher = ["sqlcipher3>=0.6"]
+
 [project.scripts]
 memlog = "memlog.cli:main"
 

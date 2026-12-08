@@ -26,6 +26,8 @@ create table if not exists events(
   primary key (source, id));
 create index if not exists events_ts on events(ts);
 create index if not exists events_conv on events(source, conv_id, ts);
+-- 「今日新增」每分钟数一次（health.today_counts）：没有这个索引时按来源把全部事件过一遍
+create index if not exists events_first_seen on events(source, first_seen);
 -- 读前后文用（context.event_context）：表达式要和 context._order() 一字不差，否则用不上
 create index if not exists events_conv_order on events(source, conv_id,
   coalesce(nullif(json_extract(extra, '$.order_key'), ''), ts), ts);
@@ -228,6 +230,22 @@ class Store:
             bigram_index_row(self.db, rowid, digest, text, values["conv_name"], values["actor_name"])
             self.db.commit()
             return result
+
+    def set_text(self, source: str, id: str, text: str) -> bool:
+        """只改一条事件的正文（回填用，比如 2026-11-11 给旧 Slack 消息补 [图片] 标记）。
+        版本 +1、refs 和 bigram 索引一起更新；向量由触发器删掉、后台重算。content_hash 置空：
+        插件下次再交出这条时一定按「更新」处理，不会被当成没变。"""
+        with self.lock:
+            row = self.db.execute("select rowid, conv_name, actor_name, text from events where source=? and id=?",
+                                  (source, id)).fetchone()
+            if not row or row["text"] == text:
+                return False
+            text = redact(text)
+            self.db.execute("update events set text=?, refs=?, content_hash='', version=version+1, updated_at=? "
+                            "where rowid=?", (text, json.dumps(extract_refs(text, row["conv_name"])), now(), row["rowid"]))
+            bigram_index_row(self.db, row["rowid"], "", text, row["conv_name"], row["actor_name"])
+            self.db.commit()
+            return True
 
     def get(self, source: str, id: str):
         row = self.db.execute("select * from events where source=? and id=?", (source, id)).fetchone()

@@ -148,3 +148,30 @@ def test_daily_time_from_ui_applies_without_restart(memlog_env, local_tz):
     settings.set_value("daily_at", "07:30")
     sm.tick(now=at("2026-10-20T23:41:00+00:00"))
     assert s.get_cursor("summarizer")["day"] == "2026-10-20"
+
+
+def test_model_source_from_ui_applies_without_restart(memlog_env, local_tz):
+    # 核心里的归类线程：每轮按当前配置选模型来源；没配好不退出，换了来源不等退避马上用新的
+    from memlog import settings
+    from memlog.llm import LLMAuthError, LLMError
+    s = Store()
+    s.set_cursor("summarizer", {"floor": "2026-10-19T00:00:00+00:00", "hour": "2026-10-20T23", "day": None})
+    built = []
+
+    def factory():
+        provider = settings.load()["llm_provider"]
+        built.append(provider)
+        if provider == "deepseek":
+            raise LLMAuthError("没有 DeepSeek key")
+        return FakeLLM([])
+
+    settings.set_value("llm_provider", "deepseek")
+    sm = Summarizer(s, None, alert=lambda *a: None, llm_factory=factory)
+    sm.tick(now=at("2026-10-21T01:00:00+00:00"))
+    assert sm.llm is None and "DeepSeek key" in next(r for r in s.health() if r["plugin"] == "summarizer")["last_error"]
+    sm.failures, sm.next_try = 5, 10**12                          # 之前一直失败、退避到很久以后
+    settings.set_value("llm_provider", "copilot")
+    sm.tick(now=at("2026-10-21T01:01:00+00:00"))
+    assert built == ["deepseek", "copilot"] and sm.llm is not None
+    sm.tick(now=at("2026-10-21T01:02:00+00:00"))
+    assert built == ["deepseek", "copilot"]                       # 配置没变：不重建

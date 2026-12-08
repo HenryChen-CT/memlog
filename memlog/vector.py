@@ -27,6 +27,20 @@ end;
 create trigger if not exists embeddings_ad after delete on events begin
   delete from embeddings where source=old.source and id=old.id;
 end;
+-- 待算向量的队列：新事件、改了正文的事件由触发器排进来，后台补算只读这张表。
+-- 原来每轮用 events left join embeddings 找「没有向量的」，没有待算时也要扫全表（11 万条 2.7～5.6 秒，
+-- 每分钟至少一次，2026-11-27 实测 24 小时合计 53 分钟）
+create table if not exists embed_todo(source text not null, id text not null, primary key (source, id));
+create trigger if not exists embed_todo_ai after insert on events begin
+  insert or ignore into embed_todo(source, id) values (new.source, new.id);
+end;
+create trigger if not exists embed_todo_au after update of text on events
+when old.text is not new.text begin
+  insert or ignore into embed_todo(source, id) values (new.source, new.id);
+end;
+create trigger if not exists embed_todo_ad after delete on events begin
+  delete from embed_todo where source=old.source and id=old.id;
+end;
 """
 
 
@@ -101,15 +115,28 @@ def query_recent(window: float = QUERY_QUIET) -> bool:
 
 
 def pending_rows(db, model=DEFAULT_MODEL, limit=64) -> list[dict]:
-    # agent session 也算向量：搜索不再经 deja，session 层自己做语义检索（2026-10-21）
+    """队列里排在最前的待算事件（先进先出）。agent session 也算向量：搜索不再经 deja，
+    session 层自己做语义检索（2026-10-21）。"""
     rows = db.execute(
-        """select e.source, e.id, e.text, m.text_hash
-            from events e left join embeddings m
+        """select e.source, e.id, e.text from embed_todo t
+            join events e on e.source=t.source and e.id=t.id
+            order by t.rowid limit ?""", (limit,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def requeue_missing(db, model=DEFAULT_MODEL) -> int:
+    """把没有向量的事件全部排进队列（扫一遍全表）。队列上线前就缺向量的、换了模型的、被放弃过的
+    （向量算出来不合法）靠它补；每个进程第一次补算时跑一次，之后只看队列。"""
+    n = db.execute(
+        """insert or ignore into embed_todo(source, id)
+            select e.source, e.id from events e left join embeddings m
               on m.source=e.source and m.id=e.id and m.model=?
-            where m.id is null
-            order by e.updated_at limit ?""",
-        (model, limit)).fetchall()
-    return [dict(r) for r in rows if r["text_hash"] != text_hash(r["text"])]
+            where m.id is null""", (model,)).rowcount
+    db.commit()
+    return n
+
+
+_requeued: set[tuple[str, str]] = set()      # (库路径, 模型)：这个进程里已经全表补排过一次的
 
 
 def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
@@ -117,6 +144,10 @@ def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
     """在预算时间内增量算向量；Ollama 不可用时第一批就停。返回写入条数。"""
     deadline = clock() + budget_seconds
     written = 0
+    once = (str(getattr(store, "path", "")), model)
+    if once not in _requeued:
+        _requeued.add(once)
+        requeue_missing(store.db, model)
     while clock() < deadline:
         if busy():
             break
@@ -127,6 +158,8 @@ def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
         if not vectors:
             break
         for row, value in zip(rows, vectors):
+            # 算过就出队，向量不合法的也出队（留着会一直排在队首挡住后面的）；下次进程启动时再补排一次
+            store.db.execute("delete from embed_todo where source=? and id=?", (row["source"], row["id"]))
             unit = unit_vector(value)
             if unit is None:
                 continue

@@ -198,7 +198,7 @@ def _refs(rows) -> set[str]:
 
 
 def known_people(db) -> dict[int, str]:
-    """可以作为建议对象的人：机器人和我自己不算（以前把 QQ 的 Iris 建议成 Slack 的「Sprint Planning」）。"""
+    """可以作为建议对象的人：机器人和我自己不算（以前把 QQ 的 Iris 建议成 Slack 的「Standup Bot」）。"""
     bots_or_me = {r[0] for r in db.execute(
         "select distinct person_id from events where person_id is not null and "
         "(is_me=1 or coalesce(json_extract(extra, '$.is_bot'), 0) != 0)")}
@@ -218,16 +218,18 @@ def _names(row) -> list[str]:
 
 
 def suggest(db) -> list[dict]:
-    """给没对应的账号找 Slack / Jira 上的同一个人：名字相近 + 共同提到的 ticket，同分不建议。"""
+    """给没对应的账号找 Slack / Jira 上的同一个人：名字相近 + 共同提到的 ticket，同分不建议。
+
+    先把要读的全读完，写放在最后一口气做完：SQLite 的写锁从第一条写语句拿到 commit，原来开头先 DELETE，
+    后面几十次扫描都拿着写锁（2026-12-01 库的缓存是冷的，这一步跑了 170～245 秒，别的线程等 30 秒就报
+    database is locked）。"""
     people = known_people(db)
-    db.execute(f"delete from handles where status='suggested' and person_id not in "
-               f"({','.join('?' * len(people)) or 'null'})", list(people))   # 候选人已不在名单里（如机器人）
     since = (datetime.now(timezone.utc) - timedelta(days=REF_WINDOW_DAYS)).isoformat()
     theirs: dict[int, set] = {}
     for r in db.execute("select person_id, refs from events where person_id is not null and ts>=? "
                         "and refs != '[]'", (since,)):
         theirs.setdefault(r[0], set()).update(_refs([(r[1],)]))
-    out = []
+    out, writes = [], []
     rows = db.execute(_unlinked_sql("and not exists (select 1 from handles h where h.source=e.source "
                                     "and h.actor_id=e.actor_id)"), NICK_SOURCES).fetchall()
     for r in rows:
@@ -246,9 +248,13 @@ def suggest(db) -> list[dict]:
         reasons = (["名字相近"] if name_score else []) + \
             ([f"共同提到 {'、'.join(common[:3])}{' 等' if len(common) > 3 else ''} {len(common)} 个 ticket"] if common else [])
         reason = "；".join(reasons)
-        _set_handle(db, r["source"], r["actor_id"], pid, "suggested", reason, names[0] if names else None)
+        writes.append((r["source"], r["actor_id"], pid, "suggested", reason, names[0] if names else None))
         out.append({"source": r["source"], "actor_id": r["actor_id"], "nickname": names[0] if names else "",
                     "target": people[pid], "reason": reason})
+    db.execute(f"delete from handles where status='suggested' and person_id not in "
+               f"({','.join('?' * len(people)) or 'null'})", list(people))   # 候选人已不在名单里（如机器人）
+    for args in writes:
+        _set_handle(db, *args)
     db.commit()
     return out
 

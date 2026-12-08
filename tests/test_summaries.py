@@ -82,7 +82,7 @@ def test_summary_search_without_ollama_still_works(memlog_env):
 
 def test_summary_time_bounds_with_offset_compared_in_utc(memlog_env):
     db = Store().db
-    save_summary(db, "hour", "2026-10-22T08", "下午", "kai 转来 Sam 的聊天记录", sources=[],
+    save_summary(db, "hour", "2026-10-22T08", "下午", "kai 转来 Seth 的聊天记录", sources=[],
                  period_start="2026-10-22T08:00:00+00:00", period_end="2026-10-22T09:00:00+00:00")
     found = lambda **kw: [h["id"] for h in search_summaries(db, "聊天记录", **kw)]
     assert found(since="2026-10-22T16:00:00+08:00", until="2026-10-22T17:30:00+08:00") == ["hour:2026-10-22T08"]

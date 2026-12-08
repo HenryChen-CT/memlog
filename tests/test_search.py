@@ -161,12 +161,34 @@ def test_query_embedding_shared_and_bounded(memlog_env, monkeypatch):
         time.sleep(min(timeout, 3.0))
         return []
     monkeypatch.setattr(search, "embed", slow_embed)
-    start = time.perf_counter()
-    result = search.search_memory(s.db, "lintx 风格", layers={
-        k: v for k, v in search.default_layers(s.db, "lintx 风格").items() if k in ("summary", "chat")})
-    assert time.perf_counter() - start < 1.0
+    monkeypatch.setattr(search, "QUERY_EMBED_TIMEOUT", 0.05)
+    result = search.search_memory(s.db, "lintx 风格")
     assert "slack:w1" in [h["uid"] for h in result["hits"]]
-    assert len(calls) == 1 and calls[0] <= search.QUERY_EMBED_TIMEOUT
+    assert calls == [0.05]
+    assert search.VECTOR_DOWN_NOTE in result["notes"]
+
+
+@pytest.mark.parametrize("query, expected", [("Acme Portal", ["slack:w1"]), ("unrelated", [])])
+def test_semantic_deadline_does_not_discard_keyword_results(memlog_env, monkeypatch, query, expected):
+    from threading import Event
+
+    s = Store()
+    put(s, "w1", "Acme Portal")
+    release = Event()
+    def blocked_vector(*args, **kwargs):
+        release.wait(5)
+        return []
+
+    monkeypatch.setattr(search, "search_vector", blocked_vector)
+    try:
+        result = search.search_memory(s.db, query, source="slack", timeouts={"chat": 0.5})
+    finally:
+        release.set()
+    assert [h["uid"] for h in result["hits"]] == expected
+    assert "chat 层语义超时" in result["notes"]
+    if not expected:
+        assert "部分检索未完成" in result["text"]
+        assert "没有找到相关记录" not in result["text"]
 
 
 def test_session_layer_finds_by_meaning(memlog_env, monkeypatch):

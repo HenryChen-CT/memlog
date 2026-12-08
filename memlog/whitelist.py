@@ -104,7 +104,10 @@ class Whitelist:
         for c in self.store.conversations():
             key = (c["source"], c["conv_id"])
             if key in marks:
-                self._apply(c["source"], c["conv_id"], marks[key])
+                # 和库里一样就不写：原来每分钟把文件里的每一行都重写一遍（两条 UPDATE 加一次提交）。
+                # 拉黑的会话被用户重新写回文件时照旧要改回来
+                if marks[key] != row_state(c) or c["status"] == "denied":
+                    self._apply(c["source"], c["conv_id"], marks[key])
             elif c["listed"] and exists and c["status"] != "denied":
                 # 用户删掉了这一行：不采且不再提示。整个文件被删时不当作拒绝。
                 self.store.set_conversation(c["source"], c["conv_id"], status="denied")
@@ -161,10 +164,13 @@ class Whitelist:
             lines.append(f"## {source}\n")
             items = []
             allowed, scope = [], {}
+            counts = dict(self.store.db.execute(          # 一次查出各单元的条数（原来每个单元查一次）
+                "select unit_id, count(*) from events where source=? group by unit_id", (source,)).fetchall())
             for c in convs:
                 state = row_state(c)
                 lines.append(f"- [{MARKS[state]}] {c['name']} <!-- {source}:{c['conv_id']} -->")
-                self.store.set_conversation(source, c["conv_id"], listed=1)
+                if not c["listed"]:      # 已经标过的不重写：原来每分钟给每个会话各提交一次（869 个会话）
+                    self.store.set_conversation(source, c["conv_id"], listed=1)
                 if state != "off":
                     allowed.append(c["conv_id"])
                     scope[c["conv_id"]] = state
@@ -173,7 +179,7 @@ class Whitelist:
                     "id": c["conv_id"], "name": c["name"], "allowed": state != "off",
                     "state": state, "dm": is_dm(source, c["kind"]),
                     "new": state == "off" and first is not None and first >= new_cutoff,
-                    "events": self._count_events(source, c["conv_id"]),
+                    "events": int(counts.get(c["conv_id"], 0)),
                 })
             lines.append("")
             menu[source] = items
@@ -199,7 +205,3 @@ class Whitelist:
             tmp.write_text(content)
             tmp.replace(f)
 
-    def _count_events(self, source: str, unit_id: str) -> int:
-        row = self.store.db.execute(
-            "select count(*) from events where source=? and unit_id=?", (source, unit_id)).fetchone()
-        return int(row[0]) if row else 0

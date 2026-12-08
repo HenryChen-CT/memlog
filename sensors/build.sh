@@ -20,7 +20,11 @@ for src in "${sources[@]}"; do
   cp "$src" "$tmp/main.swift"
   files=("$tmp/main.swift")
   if [[ "$base" != "keychain" && "$base" != "image_ocr" && -f sensors/common.swift ]]; then files=("sensors/common.swift" "${files[@]}"); fi
-  swiftc -O "${files[@]}" -o "bin/$name"
-  codesign --force --sign "$IDENTITY" --identifier "com.memlog.$name" "bin/$name"
+  # 先在临时目录里编译、签名，再整个换过去：直接覆盖正在运行的程序文件，系统还按旧文件缓存着签名，
+  # 新进程一启动就被结束（launchd 报 OS_REASON_CODESIGNING，2026-11-27 重编菜单栏时遇到）。
+  # 换过去之后头几次启动仍可能被结束（2026-12-01 又遇到，第 7 次才起来），launchd 会自己重试，约半分钟
+  swiftc -O "${files[@]}" -o "$tmp/$name"
+  codesign --force --sign "$IDENTITY" --identifier "com.memlog.$name" "$tmp/$name"
+  mv -f "$tmp/$name" "bin/$name"
   echo "built bin/$name"
 done

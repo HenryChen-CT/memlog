@@ -36,7 +36,47 @@ def load() -> dict:
     from memlog import settings                  # 菜单栏改过的设置优先于 config.toml
     if settings.explicit("daily_at"):
         cfg["summary"]["daily_at"] = settings.explicit("daily_at")
+    if settings.explicit("llm_provider"):        # 界面选的模型来源；模型名跟着来源走，换来源时界面会清掉
+        cfg["llm"]["provider"] = settings.explicit("llm_provider")
+        cfg["llm"]["model"] = settings.explicit("llm_model") or None
     return cfg
+
+
+KEYCHAIN_ACCOUNT = "memlog"
+LLM_KEY_SERVICES = {"deepseek": "memlog-deepseek-key"}       # 来源 → 钥匙串里的 service 名
+
+
+def llm_key(provider: str) -> str | None:
+    """钥匙串里这个来源的 key；没有返回 None。"""
+    service = LLM_KEY_SERVICES.get(provider)
+    if not service:
+        return None
+    try:
+        out = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service, "-a", KEYCHAIN_ACCOUNT,
+                              "-w"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def set_llm_key(provider: str, key: str | None) -> None:
+    """把 key 写进钥匙串（key 为空 = 删除）。命令从标准输入交给 security，不出现在进程参数里。"""
+    service = LLM_KEY_SERVICES[provider]
+    subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", service, "-a", KEYCHAIN_ACCOUNT],
+                   capture_output=True, text=True, timeout=10)
+    if not key:
+        return
+    if any(c in key for c in "\"'\\\n\r ") or not key.isprintable():
+        raise ValueError("key 里有空格、引号或换行，不像一个 API key")
+    command = f'add-generic-password -s {service} -a {KEYCHAIN_ACCOUNT} -w "{key}"\n'
+    out = subprocess.run(["/usr/bin/security", "-i"], input=command, capture_output=True, text=True, timeout=10)
+    if out.returncode != 0 or llm_key(provider) != key:
+        raise RuntimeError(f"写钥匙串失败：{(out.stderr or out.stdout).strip()[:200]}")
+
+
+def deepseek_api_key(cfg: dict | None = None) -> str | None:
+    """钥匙串 → DEEPSEEK_API_KEY → config.toml [deepseek] api_key（不建议写在文件里）。"""
+    return llm_key("deepseek") or os.environ.get("DEEPSEEK_API_KEY") or (cfg or load()).get("deepseek", {}).get("api_key")
 
 
 def claude_code_env() -> dict:

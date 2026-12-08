@@ -4,7 +4,7 @@ from memlog.redact import redact
 def test_redacts_common_secrets():
     text = ("token=abcd1234efgh5678 and Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl "
             "key AKIAABCDEFGHIJKLMNOP gh ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
-            "slack xoxc-123-456-789-abcdef url https://bob:hunter2@example.com/x")
+            "slack xoxc-123-456-789-abcdef url https://noah:hunter2@example.com/x")
     out = redact(text)
     for secret in ("abcd1234efgh5678", "eyJhbGci", "AKIAABCDEFGHIJKLMNOP", "ghp_aaaa", "xoxc-123", "hunter2"):
         assert secret not in out

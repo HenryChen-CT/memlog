@@ -14,6 +14,7 @@
 """
 import json
 import os
+import signal
 import time
 import uuid
 
@@ -29,13 +30,37 @@ def _dir():
     return d
 
 
-def request(name: str) -> str:
-    rid = uuid.uuid4().hex
+QUICK_PREFIX = "q-"       # 请求号带这个前缀 = 快速轮：只做未读需要的最小采集（插件看 MEMLOG_QUICK）
+
+
+def is_quick(rid: str | None) -> bool:
+    return bool(rid) and rid.startswith(QUICK_PREFIX)
+
+
+def request(name: str, quick: bool = False) -> str:
+    rid = (QUICK_PREFIX if quick else "") + uuid.uuid4().hex
     path = _dir() / f"{name}.request"
     tmp = path.with_suffix(".request.tmp")
     tmp.write_text(rid)
     os.replace(tmp, path)
+    nudge()
     return rid
+
+
+NUDGE_FRESH = 5        # 心跳在这么多秒之内才发信号：进程号被别的进程重用时，SIGUSR1 会把那个进程结束掉
+
+
+def nudge(clock=time.time, kill=os.kill) -> bool:
+    """叫醒核心马上看请求单，不用等它下一秒的 tick（平均省半秒）。核心在心跳里写了 wake（它装了
+    SIGUSR1 的处理函数）而且心跳是刚写的，才发信号。"""
+    try:
+        hb = json.loads((_dir() / "core.heartbeat").read_text())
+        if not hb.get("wake") or clock() - hb.get("at", 0) > NUDGE_FRESH:
+            return False
+        kill(int(hb["pid"]), signal.SIGUSR1)
+        return True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def claim(name: str) -> str | None:
@@ -53,11 +78,11 @@ def pending(name: str) -> bool:
     return (_dir() / f"{name}.request").exists()
 
 
-def beat(running: list[str], clock=time.time) -> None:
-    """核心每次 tick 调用：记下自己还活着、哪些 poll 插件正在跑。"""
+def beat(running: list[str], clock=time.time, wake: bool = False) -> None:
+    """核心每次 tick 调用：记下自己还活着、哪些 poll 插件正在跑。wake：核心能被 SIGUSR1 叫醒（见 nudge）。"""
     path = _dir() / "core.heartbeat"
     tmp = path.with_suffix(".heartbeat.tmp")
-    tmp.write_text(json.dumps({"at": clock(), "running": sorted(running)}))
+    tmp.write_text(json.dumps({"at": clock(), "running": sorted(running), "pid": os.getpid(), "wake": wake}))
     os.replace(tmp, path)
 
 
@@ -81,7 +106,8 @@ def finish(name: str, rid: str, result: dict) -> None:
     os.replace(tmp, path)
 
 
-def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.sleep) -> dict[str, dict | None]:
+def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.sleep,
+         every: float = POLL_EVERY) -> dict[str, dict | None]:
     """等每个插件的请求跑完。返回 {插件: done 内容}；超时还没跑完的是 None。"""
     deadline = clock() + timeout
     out: dict[str, dict | None] = {name: None for name in rids}
@@ -96,4 +122,4 @@ def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.
                     out[name] = done
         if all(v is not None for v in out.values()) or clock() >= deadline:
             return out
-        sleep(POLL_EVERY)
+        sleep(every)

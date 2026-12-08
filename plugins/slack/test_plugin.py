@@ -320,6 +320,30 @@ def test_collect_skips_conversations_quiet_since_last_run():
     assert any(cid == "D-new" for cid, _ in hits)
 
 
+def test_quick_round_only_pulls_conversations_known_to_have_news():
+    """快速轮（get_unread 现查）：只拉 users.counts 说有新消息的会话，不搜索、不跟 thread。"""
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    convs = {
+        "D-new": {"id": "D-new", "is_im": True, "user": "U3"},
+        "D-quiet": {"id": "D-quiet", "is_im": True, "user": "U2"},
+        "D-unknown": {"id": "D-unknown", "is_im": True, "user": "U4"},
+        "C-new": {"id": "C-new", "name": "team-chat", "is_private": False},
+        "C-related": {"id": "C-related", "name": "alerts", "is_private": False},
+    }
+    scopes = {"D-new": "all", "D-quiet": "all", "D-unknown": "all", "C-new": "all", "C-related": "related"}
+    fresh = (since + timedelta(minutes=5)).timestamp()
+    latest = {"D-new": fresh, "C-new": fresh, "C-related": fresh, "D-quiet": (since - timedelta(days=3)).timestamp()}
+    history = {"D-new": [_msg(since + timedelta(minutes=5), text="私聊新消息")],
+               "C-new": [_msg(since + timedelta(minutes=5), text="频道新消息")]}
+    slack = FakeSlack(history=history)
+    watched = {"C-related:1.0": time.time()}
+    hits = sp.collect(slack, "U1", since, first_run=False, watched=watched, scanned=set(),
+                      convs=convs, scopes=scopes, latest=latest, quick=True)
+    assert sorted(slack.history_calls) == ["C-new", "D-new"]
+    assert sorted(cid for cid, _ in hits) == ["C-new", "D-new"]
+    assert slack.searches == []
+
+
 def test_first_run_never_skips():
     since = datetime.now(timezone.utc) - timedelta(hours=1)
     convs = {"D-quiet": {"id": "D-quiet", "is_im": True, "user": "U2"}}
@@ -343,6 +367,41 @@ def test_latest_by_conversation_keeps_only_real_timestamps():
         def api(self, method, **kw):
             return {"ok": False, "error": "team_is_restricted"}
     assert sp.latest_by_conversation(Broken()) == {}
+
+
+def test_read_state_from_counts():
+    """已读位置给核心算未读：时间和事件 ts 同一种写法；没有已读位置的会话不收。"""
+    counts = {"ok": True,
+              "channels": [{"id": "C1", "last_read": "1792462000.000001", "latest": "1792462580.000100",
+                            "has_unreads": True, "mention_count": 2},
+                           {"id": "C2", "last_read": "1792462580.000100", "latest": "1792462580.000100",
+                            "has_unreads": False, "mention_count": 0},
+                           {"id": "C3", "last_read": "0000000000.000000", "latest": "1792462580.000100",
+                            "has_unreads": True}],
+              "ims": [{"id": "D1", "last_read": "1792462000.000001", "latest": "1792462580.000100",
+                       "has_unreads": True, "dm_count": 1}],
+              "mpims": [{"id": "G1", "last_read": "1792462000.000001", "latest": "1792462580.000100",
+                         "unread_count": 0, "mention_count": 0},
+                        {"id": "G2", "last_read": "1792462000.000001", "latest": "1792462580.000100"}]}
+    read = sp.read_state(counts)
+    assert sorted(read) == ["C1", "C2", "D1", "G1", "G2"]
+    assert read["C1"] == {"last_read": "2026-10-20T02:06:40.000001+00:00", "has_unread": True, "mentions": 2}
+    # 和事件的 ts 同一种写法：读到的那条消息本身不能算未读
+    event = sp.to_event({"ts": "1792462000.000001", "user": "U2", "text": "x"}, {"id": "C1", "name": "c"},
+                        me="U1", team="W", name_of=_slack_with_names().name, reasons=set())
+    assert event["ts"] == read["C1"]["last_read"]
+    assert [read[c]["has_unread"] for c in ("C2", "D1", "G1", "G2")] == [False, True, False, True]
+    assert sp.read_state({}) == {}
+
+
+def test_merge_read_state_keeps_the_furthest_read():
+    into = {"D1": {"last_read": "2026-10-18T22:06:40+00:00", "has_unread": True, "mentions": 0}}
+    sp.merge_read_state(into, {"D1": {"last_read": "2026-10-18T23:00:00+00:00", "has_unread": False, "mentions": 0},
+                               "C1": {"last_read": "2026-10-18T21:00:00+00:00", "has_unread": True, "mentions": 1}})
+    assert into["D1"]["last_read"] == "2026-10-18T23:00:00+00:00" and into["D1"]["has_unread"] is False
+    assert into["C1"]["mentions"] == 1
+    sp.merge_read_state(into, {"D1": {"last_read": "2026-10-18T22:00:00+00:00", "has_unread": True, "mentions": 0}})
+    assert into["D1"]["last_read"] == "2026-10-18T23:00:00+00:00"
 
 
 def test_call_stats_summary_and_live_slow_log(capsys):
@@ -556,10 +615,10 @@ def test_context_for_mention_in_unselected_channel_thread_and_window():
     since = datetime.now(timezone.utc) - timedelta(hours=1)
     t = lambda minutes: since + timedelta(minutes=minutes)
     ts = lambda minutes: f"{t(minutes).timestamp():.6f}"
-    convs = {"C-off": {"id": "C-off", "name": "prod-app-support", "is_private": False}}
-    in_thread = {**_hit("C-off", t(10), text="<@U1> 这个订单怎么回事", name="prod-app-support"),
+    convs = {"C-off": {"id": "C-off", "name": "app-support", "is_private": False}}
+    in_thread = {**_hit("C-off", t(10), text="<@U1> 这个订单怎么回事", name="app-support"),
                  "permalink": f"https://x/archives/C-off/p1?thread_ts={ts(5)}"}
-    alone = _hit("C-off", t(40), text="<@U1> 再看个", name="prod-app-support")
+    alone = _hit("C-off", t(40), text="<@U1> 再看个", name="app-support")
     replies = {("C-off", ts(5)): [_msg(t(5), text="原帖"), _msg(t(10), text="<@U1> 这个订单怎么回事"),
                                   _msg(t(12), text="补充截图"), _msg(t(14), user="U1", text="我看下哈")]}
     window = {"C-off": [_msg(t(40) - timedelta(minutes=i)) for i in range(1, 30)]       # 前 29 条
@@ -600,8 +659,8 @@ def test_context_in_related_channel_marks_fetched_thread_and_skips_all_and_dm():
 def test_context_budget_carries_over_and_stale_requests_drop():
     since = datetime.now(timezone.utc) - timedelta(hours=1)
     t = lambda minutes: since + timedelta(minutes=minutes)
-    convs = {"C-off": {"id": "C-off", "name": "prod-errors", "is_private": True}}
-    mentions = [_hit("C-off", t(i), text="<@U1> 告警", name="prod-errors") for i in range(1, 6)]
+    convs = {"C-off": {"id": "C-off", "name": "alerts-errors", "is_private": True}}
+    mentions = [_hit("C-off", t(i), text="<@U1> 告警", name="alerts-errors") for i in range(1, 6)]
     old = {"channel": {"id": "C-off"}, "ts": f"{time.time() - 8 * 86400:.6f}", "tts": "x",
            "anchor": "C-off:old", "kind": "window"}
     slack = ContextSlack(search_results={"mention": mentions})
@@ -625,7 +684,7 @@ def test_context_budget_carries_over_and_stale_requests_drop():
 
 
 def test_alert_text_comes_from_attachments():
-    c = {"id": "C1", "name": "prod-errors", "is_private": True}
+    c = {"id": "C1", "name": "alerts-errors", "is_private": True}
     m = {"ts": "1.0", "bot_id": "B1", "username": "acme_prod_alert", "text": "",
          "attachments": [{"title": "ERROR", "text": "*internal-order-service*\naction: api:put:/v2/order"},
                          {"fallback": "第二段"}]}

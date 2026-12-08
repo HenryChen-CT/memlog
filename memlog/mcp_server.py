@@ -11,9 +11,11 @@ except ModuleNotFoundError:                     # mcp 2.x 把 FastMCP 改名为 
 
 from memlog import paths
 from memlog.filters import utc_bound
-from memlog.context import SOURCE_LABELS, event_context, format_event, local_time, render_context
-from memlog.conversations import (conversation_hint as _conversation_hint, find_conversations as _find_conversations,
-                                  list_conversations as _list_conversations, person_messages as _person_messages)
+from memlog.context import SOURCE_LABELS, event_context, format_event, local_time, render_context, source_label
+from memlog.conversations import (conversation_hint as _conversation_hint, day_hint as _day_hint,
+                                  find_conversations as _find_conversations,
+                                  list_conversations as _list_conversations, person_messages as _person_messages,
+                                  uncollected_hint as _uncollected_hint)
 from memlog.deja import deja_ctx
 from memlog.jira_client import JiraClient
 from memlog.judgements import label, lookup, mark
@@ -46,7 +48,7 @@ INSTRUCTIONS = """memlog 存的是用户工作里的聊天、ticket 和 agent se
 - 结果最前面出现【待确认的人员对应】：说明有账号可能也是这个人、还没合并进结果。用选项问用户是不是同一个人，
   确认后调 link_person（不是就传 person=None），再按需重新查一次。用户想集中处理时用 list_people。
 - 来龙去脉（一个 ticket 或一句话描述）：get_topic；某一天发生了什么：get_day；现在有什么要我处理：get_todo；
-  需要刚刚的消息：先 refresh_sources。
+  我还没读的消息：get_unread；需要刚刚的消息：先 refresh_sources。
 
 【怎么读结果】
 每条结果都带 [来源 · 会话 · 发送人 · 本地时间]，回答时保留出处；回答开头或结论旁用一句话说明数据来自哪里，
@@ -146,7 +148,11 @@ def search_memory(query: str, since: str | None = None, until: str | None = None
                         convs=convs, exclude=exclude)
     note(layers=result.get("timings"), notes=result.get("notes"), vector=result.get("vector"),
          render_ms=result.get("render_ms"))
-    return _with_people_hint(db, person, result["text"])
+    text = result["text"]
+    if conversation and not result["hits"]:
+        hint = _uncollected_hint(db, [conversation], source)
+        text += f"\n（{hint}）" if hint else ""
+    return _with_people_hint(db, person, text)
 
 
 def _with_people_hint(db, person: str | None, text: str) -> str:
@@ -165,6 +171,8 @@ def get_context(id: str) -> str:
 
     id 用搜索结果里的出处标识：slack:<id> / qqdb:<id>（qq:<id> 也行） / wechat:<id> /
     jira:<TICKET> / session:<session id> / claude-session:<消息 id> / summary:<id>。
+    Murmur 录音编号支持 #10 / murmur#10 / murmur:10，直接返回该录音的 AI 整理稿；
+    没有有效整理稿时说明原因并给逐句原文的读取入口，不会转查 agent session。
     聊天返回原文和前后文；session:<id> 给会话概览，claude-session:<消息 id> 给该消息前后文；
     memlog 没存的 session 才转给 deja；Jira 返回 ticket 字段和相关消息时间线。
     """
@@ -176,6 +184,19 @@ def get_context(id: str) -> str:
 
 
 def _get_context(db, id: str) -> str:
+    if re.fullmatch(r"(?:murmur\s*[#: ]\s*|#)([1-9]\d*)", id.strip(), re.I):
+        convs = _find_conversations(db, id)
+        if not convs:
+            return f"没有找到录音「{id}」。用 list_conversations(source=\"murmur\") 查看录音。"
+        if len(convs) != 1:
+            return f"录音编号「{id}」对应多个会话，请用完整录音 id 查询。"
+        rec = convs[0]["conv_id"]
+        row = db.execute("select * from events where source='murmur' and conv_id=? and id=?",
+                         (rec, f"{rec}:cleanup")).fetchone()
+        if row:
+            return f"录音 {id}（{rec}）\n" + render_context([row])
+        return (f"录音 {id}（{rec}）没有有效的整理稿（未整理或已过期）。"
+                f'用 get_messages(conversation="{rec}", since=录音日期) 读逐句原文。')
     source, ident = _split(id)
 
     if source == "session":
@@ -245,10 +266,12 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
         groups.setdefault((row["source"], row["conv_id"], row["conv_name"]), []).append(row)
 
     if conversation:
-        items = [r for (src, cid, name), rs in groups.items() if conversation in (cid, name)
+        keys = {(c["source"], c["conv_id"]) for c in _find_conversations(db, conversation)}
+        items = [r for (src, cid, name), rs in groups.items() if (conversation in (cid, name) or (src, cid) in keys)
                  and src != "claude-session" for r in rs]
         if not items:
-            return f"{date} 没有会话「{conversation}」的记录。"
+            return (f"{date} 没有会话「{conversation}」的记录。" + _day_hint(db, groups, conversation, keys)
+                    + _uncollected_hint(db, [conversation]))
         pages = (len(items) + DAY_PAGE_SIZE - 1) // DAY_PAGE_SIZE
         page = min(max(1, page), pages)
         chunk = items[(page - 1) * DAY_PAGE_SIZE: page * DAY_PAGE_SIZE]
@@ -265,7 +288,7 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
             sessions += len(items)
             continue
         span = f"{local_time(items[0]['ts'])}～{local_time(items[-1]['ts'])}"
-        lines.append(f"\n## {SOURCE_LABELS.get(source, source)} · {name}（{len(items)} 条，{span}）")
+        lines.append(f"\n## {source_label(items[0])} · {name}（{len(items)} 条，{span}）")
         lines += [format_event(r)[:300] for r in items[-DAY_PREVIEW:]]
     if sessions:
         lines.append(f"\n## agent session（{sessions} 条，细节请用 deja 查询）")
@@ -320,6 +343,24 @@ def get_todo(days: int = 3) -> str:
 
 
 @mcp.tool()
+@logged("get_unread")
+def get_unread(source: str | None = None, per_conversation: int = 10, refresh: bool = True) -> str:
+    """我还没读的消息：按客户端自己记的已读位置，列出每个会话里读到的位置之后别人发的消息。一次调用拿全部，不用参数。
+
+    有已读位置的是 Slack 和 QQ（source 可选 slack / qq，不填 = 都列）；只列 memlog 采到的消息，
+    Slack 没勾选的会话只报个数（其中 @我 的会点名），QQ 只看白名单里的会话，它的已读位置是推断的字段。
+    结果开头两行写明这次查了哪些来源、各自是不是现查的，以及哪些来源没有检查（agent session、Jira、录音等
+    没有已读状态，不在结果里）；转述给用户时带上这个范围，不要把「没有未读」说成所有来源都没有新消息。
+    结果是现查的：已读位置超过 1 分钟没更新时会先查一次（通常几秒），不用先调 refresh_sources；
+    refresh=False 跳过现查，直接用上一次采到的状态。
+    per_conversation 是每个会话最多列最近几条（默认 10）。和 get_todo 不同：get_todo 看我回没回，这里看我读没读。
+    """
+    from memlog.unread import build
+    return _clip(build(_store().db, source=source, per_conv=max(1, min(per_conversation, 50)), refresh=refresh),
+                 16384)
+
+
+@mcp.tool()
 @logged("mark_result")
 def mark_result(id: str, verdict: str, note: str | None = None) -> str:
     """记下用户对某条结果的判断：用户说某条消息「写错了」「过时了」「这条有用」时调用。
@@ -338,10 +379,10 @@ def mark_result(id: str, verdict: str, note: str | None = None) -> str:
 @logged("link_person")
 def link_person(nickname: str, person: str | None, source: str = "qq", conversation: str | None = None,
                 actor_id: str | None = None) -> str:
-    """记下某个账号是哪位同事：用户说「QQ 上的 c 就是 Leo」、或在你按结果里的「待确认的人员对应」问过之后调用。
+    """记下某个账号是哪位同事：用户说「QQ 上的 c 就是 Luca」、或在你按结果里的「待确认的人员对应」问过之后调用。
     person 传 None 表示不是任何同事（以后不再提示）。
 
-    nickname 是这个来源里的显示名；person 用 Slack 上的名字（如 Leo Hu），没有 Slack 账号的人直接写名字会新建；
+    nickname 是这个来源里的显示名；person 用 Slack 上的名字（如 Luca Hu），没有 Slack 账号的人直接写名字会新建；
     source 是 qq / wechat / murmur 等；actor_id 给了就只对应这一个账号（提示里会写），不给就是用过这个显示名的所有账号；
     conversation 只用来缩小范围。对应是按账号记的：以后的新群、新会话里这个人的消息也会自动算进去。
     """
@@ -526,7 +567,7 @@ def get_messages(conversation: str, since: str, until: str | None = None, page: 
     total = db.execute(f"select count(*) from events where ({cond}) and ts >= ? and ts < ?", args).fetchone()[0]
     span = f"{local_time(lo)}～{local_time(hi)}"
     if not total:
-        return f"会话「{conversation}」在 {span} 没有记录。"
+        return f"会话「{conversation}」在 {span} 没有记录。" + _uncollected_hint(db, [conversation])
     pages = (total + RANGE_PAGE_SIZE - 1) // RANGE_PAGE_SIZE
     page = min(max(1, page), pages)
     rows = db.execute(f"select * from events where ({cond}) and ts >= ? and ts < ? order by ts, rowid "

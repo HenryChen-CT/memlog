@@ -22,6 +22,8 @@ STABLE_AFTER = 600
 TICK = 1.0
 HOUSEKEEPING_EVERY = 60
 HOUSEKEEPING_SLOW = 10   # 整理一轮超过这么多秒，就把各步用时写进 daemon.log
+BIGRAM_EVERY = 600       # 两字词索引多久核对一次
+OPTIMIZE_EVERY = 3600    # pragma optimize 多久跑一次
 
 
 def backoff_seconds(failures: int) -> int:
@@ -116,21 +118,35 @@ class Supervisor:
         self.disabled: set[str] = set()       # 已按菜单栏设置停用的源（已停掉它的流 / 读取程序）
         self.deja = DejaMCP([deja_bin(), "mcp"], env=deja_env())   # memlog 独立的 deja 索引
         self.wake = WakeWatch()               # 休眠感知：刚睡醒没网不采、不报「没有成功」
+        self.last_run: dict[str, float] = {}  # 整理周期里不用每分钟都跑的步骤：上次什么时候跑的
+
+    def _due(self, name: str, every: float) -> bool:
+        """这一步距上次超过 every 秒才跑（启动后第一轮照跑）。"""
+        if time.time() - self.last_run.get(name, 0.0) < every:
+            return False
+        self.last_run[name] = time.time()
+        return True
 
     def _run_poll(self, m: Manifest, refresh_id: str | None = None) -> None:
         result = {}
         try:
-            result = run_poll(m, self.store, self.whitelist, self.health.alert, urgent=bool(refresh_id))
+            result = run_poll(m, self.store, self.whitelist, self.health.alert, urgent=bool(refresh_id),
+                              quick=refresh.is_quick(refresh_id))
             outcome = result.get("outcome", "ok")
         except Exception as e:  # 单个插件失败不能拖垮核心
-            self.store.health_update(m.name, last_error=repr(e)[:500], last_error_at=now())
+            try:
+                self.store.health_update(m.name, last_error=repr(e)[:500], last_error_at=now())
+            except Exception:
+                # 库被锁住时连错误也记不下（2026-12-01：三轮采集的线程因此带着异常退出，没有安排重试）
+                print(f"[core] {now()} {m.name} 这一轮失败，错误也没记进库：{e!r}"[:400], flush=True)
             outcome = "failed"
             result = {"outcome": outcome, "error": repr(e)[:300]}
         finally:
             self.store.close_thread()           # 每轮一个新线程，用完马上关掉它的数据库连接
         if refresh_id:
             refresh.finish(m.name, refresh_id, result)
-        self._schedule_after(m, outcome)
+        if not refresh.is_quick(refresh_id):       # 快速轮不算一轮采集：不重置失败计数，也不触发重试
+            self._schedule_after(m, outcome)
 
     def _schedule_after(self, m: Manifest, outcome: str) -> None:
         """成功：按原间隔；只做了一部分：很快接着做；失败 / 超时：退避重试（自动重连）。
@@ -199,7 +215,8 @@ class Supervisor:
                 self.next_poll[m.name] = time.time() + POLL_RETRY_FIRST   # 推迟，不算失败、不退避
                 continue
             if rid or time.time() >= self.next_poll[m.name]:
-                self.next_poll[m.name] = time.time() + m.interval
+                if not refresh.is_quick(rid):           # 快速轮不顶替、也不推迟定时的完整轮
+                    self.next_poll[m.name] = time.time() + m.interval
                 t = threading.Thread(target=self._run_poll, args=(m, rid), name=f"poll-{m.name}", daemon=True)
                 self.running_polls[m.name] = t
                 t.start()
@@ -225,16 +242,27 @@ class Supervisor:
             self.store.health_update("retention", last_error=repr(e)[:500], last_error_at=now())
         step("health", self.health.evaluate, paused=self.paused, woke_recently=self.wake.recently_woke())
         try:
+            from memlog import badge
+            step("badge", badge.sample_all)          # QQ 的 Dock 角标：修正「手机上读过」的未读（memlog/badge.py）
+        except Exception as e:
+            self.store.health_update("housekeeping", last_error=repr(e)[:500], last_error_at=now())
+        try:
             from memlog.people import maybe_suggest
             step("people", maybe_suggest, self.store.db)    # 人员对应建议，每小时一次；不推送
         except Exception as e:
             self.store.health_update("people", last_error=repr(e)[:500], last_error_at=now())
-        step("status_page", self.health.write_status_page)
-        step("status_json", self.health.write_status_json, pause.current())
+        counts = step("counts", self.health.today_counts)       # 状态页和状态文件共用，只数一遍
+        step("status_page", self.health.write_status_page, counts)
+        step("status_json", self.health.write_status_json, pause.current(), counts)
         if os.environ.get("MEMLOG_EMBED", "1") != "0":
             step("embed", maintain_embeddings, self.store, budget_seconds=15.0)   # Ollama 没开时直接返回
-        step("bigram", bigram_sync, self.store.db)        # 中文两字词索引补漏、清掉已删除的
-        step("optimize", self.store.optimize)             # 查询规划统计随数据增长按需更新
+        # 这两步原来每分钟都跑。两字词索引的核对要扫两遍全表，而新事件入库时已经顺手建了索引，这里只是给删除
+        # 收尾、补漏，十分钟一次足够（检索时会连到 events 上，已删除的不会被搜出来）。optimize 可能跑 ANALYZE，
+        # 期间拿着写锁（2026-12-01 有一次 66 秒），一小时一次
+        if self._due("bigram", BIGRAM_EVERY):
+            step("bigram", bigram_sync, self.store.db)    # 中文两字词索引补漏、清掉已删除的
+        if self._due("optimize", OPTIMIZE_EVERY):
+            step("optimize", self.store.optimize)         # 查询规划统计随数据增长按需更新
         total = sum(t for _, t in timings)
         if total >= HOUSEKEEPING_SLOW:
             detail = " ".join(f"{name}={t:.1f}s" for name, t in timings)
@@ -251,17 +279,15 @@ class Supervisor:
             self.stopping.wait(HOUSEKEEPING_EVERY)
 
     def _run_summarizer(self) -> None:
-        from memlog.llm import LLMError, from_config
+        from memlog.llm import from_config
         from memlog.summarizer import Summarizer
-        try:
-            llm = from_config()
-        except LLMError as e:
-            self.store.health_update("summarizer", last_error=str(e), last_error_at=now())
-            return
-        Summarizer(self.store, llm, self.health.alert).run(self.stopping)
+        # 模型来源每轮按当前配置选：没配好（比如还没填 key）时线程不退出，配好了下一轮就接着跑
+        Summarizer(self.store, None, self.health.alert, llm_factory=from_config).run(self.stopping)
 
     def run(self) -> None:
-        signal.signal(signal.SIGTERM, lambda *_: self.stopping.set())
+        wake = threading.Event()          # 有请求单时被 SIGUSR1 叫醒（refresh.nudge），不用等满一秒
+        signal.signal(signal.SIGTERM, lambda *_: (self.stopping.set(), wake.set()))
+        signal.signal(signal.SIGUSR1, lambda *_: wake.set())
         # 常驻 deja：给 memlog 的 MCP 服务提供 session 搜索；启动后先预热一次（首次加载约 5 秒）
         (paths.state_dir() / "sock").mkdir(parents=True, exist_ok=True)
         threading.Thread(target=serve_deja, args=(deja_sock(), self.deja, self.stopping),
@@ -272,8 +298,9 @@ class Supervisor:
         threading.Thread(target=self._housekeeping_loop, name="housekeeping", daemon=True).start()
         while not self.stopping.is_set():
             self.tick()
-            refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()])
-            self.stopping.wait(TICK)
+            refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()], wake=True)
+            wake.wait(TICK)
+            wake.clear()
         for sp in self.streams:
             sp.stop()
         self.deja.close()

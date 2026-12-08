@@ -9,7 +9,7 @@ from datetime import datetime
 
 from memlog import paths
 from memlog.deja_bridge import query_bridge
-from memlog.filters import dev_project, session_project_excluded
+from memlog.filters import dev_project, extra_excluded, session_project_excluded
 
 
 def binary() -> str:
@@ -19,16 +19,15 @@ def binary() -> str:
 
 
 # memlog 自己那份 deja 索引里排除的项目（deja 的项目名，子串匹配）：开发 memlog 的会话含验收题答案。
-# 其他要排除的项目写在环境变量 MEMLOG_SESSION_EXCLUDE（逗号分隔）。
+# 其他要排除的项目写在 config.toml 的 [session] exclude（见 filters.extra_excluded）。
 DEJA_EXCLUDED = (dev_project("/"),)
 
 
 def deja_env() -> dict:
     """memlog 用独立的 deja 索引：和用户自己的 deja 共用索引时互相等锁（M2 验收里 deja ctx 等满 20 秒），
     并在源头排除开发会话。代价是多一份索引（约 80MB）。"""
-    extra = [p for p in os.environ.get("MEMLOG_SESSION_EXCLUDE", "").split(",") if p]
     return {**os.environ, "DEJA_INDEX_DIR": str(paths.home() / "deja-index"),
-            "DEJA_EXCLUDE_PROJECTS": ",".join((*DEJA_EXCLUDED, *extra))}
+            "DEJA_EXCLUDE_PROJECTS": ",".join((*DEJA_EXCLUDED, *extra_excluded()))}
 
 
 def _log(msg: str) -> None:

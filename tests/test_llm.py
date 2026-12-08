@@ -121,3 +121,109 @@ def test_claude_code_llm_retries_403_only(monkeypatch):
     with pytest.raises(LLMError):
         llm.ClaudeCodeLLM("m", binary="claude").complete("s", "u")
     assert len(calls) == 1
+
+
+def test_copilot_llm_runs_isolated_and_cleans_up(monkeypatch, tmp_path):
+    import os
+    import subprocess
+    from memlog import llm
+    home = tmp_path / "copilot-home"
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(cmd=cmd, env=kw["env"], cwd=kw["cwd"])
+        (home / "session-state" / "abc").mkdir(parents=True)          # CLI 会把会话（含聊天原文）写在这里
+        (home / "session-store.db").write_text("x")
+        # 事件流：每行一个 JSON，正文在最后一条 assistant.message 里（纯文本输出会给长行折行，不能用）
+        events = [{"type": "session.start", "data": {}},
+                  {"type": "assistant.message", "data": {"content": '{"a": "一行很长的话"}', "model": "gpt-6-luna"}},
+                  {"type": "result", "data": None}]
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(json.dumps(e, ensure_ascii=False) for e in events), "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    r = llm.CopilotLLM("auto", binary="copilot", home=str(home)).complete("系统提示", "这一小时的消息")
+    assert (r.text, r.model, r.stop_reason) == ('{"a": "一行很长的话"}', "gpt-6-luna", "end_turn")
+    assert seen["cmd"][-2:] == ["--output-format", "json"]
+    assert seen["cmd"][1] == "--prompt=系统提示\n\n这一小时的消息"
+    # 不加载用户的自定义指令和内置 MCP，不给工具（--available-tools 后面紧跟的是另一个开关）
+    cmd = seen["cmd"]
+    assert "--no-custom-instructions" in cmd and "--disable-builtin-mcps" in cmd
+    assert cmd[cmd.index("--available-tools") + 1] == "--stream"
+    assert seen["env"]["COPILOT_HOME"] == str(home) and seen["cwd"] != os.getcwd()
+    assert seen["env"]["PATH"].startswith("/opt/homebrew/bin:")        # launchd 的 PATH 里找不到 gh，Copilot 就没有登录信息
+    assert not (home / "session-state").exists() and not (home / "session-store.db").exists()
+    assert not os.path.exists(seen["cwd"])
+
+
+def test_copilot_llm_errors(monkeypatch, tmp_path):
+    import subprocess
+    from memlog import llm
+    m = llm.CopilotLLM("auto", binary="copilot", home=str(tmp_path / "h"))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, "", "Error: Not logged in. Run `copilot login`"))
+    with pytest.raises(llm.LLMAuthError, match="Not logged in"):
+        m.complete("s", "u")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, '{"type": "session.start", "data": {}}\n', ""))           # 跑完了但没有回复
+    with pytest.raises(LLMError, match="Copilot 调用失败"):
+        m.complete("s", "u")
+    with pytest.raises(LLMError, match="太长"):
+        m.complete("s", "长" * 400_000)
+
+
+def test_deepseek_llm_request_and_errors():
+    import io
+    import urllib.error
+    from memlog import llm
+    seen = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def ok(req, timeout):
+        seen.update(url=req.full_url, auth=req.get_header("Authorization"), body=json.loads(req.data))
+        return Resp(json.dumps({"choices": [{"message": {"content": '{"a": 1}'}, "finish_reason": "stop"}],
+                                "usage": {"prompt_tokens": 12, "completion_tokens": 5}}).encode())
+
+    m = llm.DeepSeekLLM("deepseek-chat", "sk-x", _urlopen=ok)
+    r = m.complete("sys", "user", max_tokens=32000)
+    assert (r.text, r.input_tokens, r.output_tokens, r.stop_reason) == ('{"a": 1}', 12, 5, "end_turn")
+    assert seen["url"] == "https://api.deepseek.com/chat/completions" and seen["auth"] == "Bearer sk-x"
+    assert seen["body"]["max_tokens"] == 8192 and [x["role"] for x in seen["body"]["messages"]] == ["system", "user"]
+
+    def cut(req, timeout):
+        return Resp(json.dumps({"choices": [{"message": {"content": "没写完"}, "finish_reason": "length"}]}).encode())
+    assert llm.DeepSeekLLM("m", "k", _urlopen=cut).complete("s", "u").stop_reason == "max_tokens"
+
+    def denied(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b'{"error": "bad key"}'))
+    with pytest.raises(llm.LLMAuthError, match="401"):
+        llm.DeepSeekLLM("m", "k", _urlopen=denied).complete("s", "u")
+
+    def down(req, timeout):
+        raise OSError("connection refused")
+    with pytest.raises(LLMError, match="DeepSeek 调用失败"):
+        llm.DeepSeekLLM("m", "k", _urlopen=down).complete("s", "u")
+
+
+def test_provider_and_model_come_from_the_settings_ui(memlog_env, monkeypatch):
+    from memlog import config, llm, settings
+    monkeypatch.setattr(config, "llm_key", lambda provider: None)
+    assert llm.selection() == ("claude-code", "claude-opus-5-5")           # 没在界面上选过：config.toml / 默认
+    settings.set_value("llm_provider", "copilot")
+    assert llm.selection() == ("copilot", "auto")                          # 来源自己的默认模型，不是 Claude 的模型名
+    assert isinstance(llm.from_config(), llm.CopilotLLM)
+    settings.set_value("llm_model", "gpt-5.6")
+    assert llm.selection() == ("copilot", "gpt-5.6")
+    settings.set_value("llm_provider", "deepseek")                         # 换来源：上一个来源的模型名作废
+    assert llm.selection() == ("deepseek", "deepseek-chat")
+    with pytest.raises(llm.LLMAuthError, match="DeepSeek key"):
+        llm.from_config()
+    monkeypatch.setattr(config, "llm_key", lambda provider: "sk-x")
+    assert isinstance(llm.from_config(), llm.DeepSeekLLM)
+    settings.set_value("llm_model", "deepseek-reasoner")
+    settings.set_value("llm_model", "default")
+    assert llm.selection() == ("deepseek", "deepseek-chat")
+    with pytest.raises(ValueError):
+        settings.set_value("llm_provider", "openai")

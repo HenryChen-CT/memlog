@@ -2,7 +2,7 @@ import json
 
 from memlog import paths
 from memlog.events import parse_event
-from memlog.migrate_whitelist import MIGRATE_SOURCES, migrate, run
+from memlog.migrate_whitelist import FOCUS_SLACK, MIGRATE_SOURCES, migrate, run
 from memlog.store import Store
 
 
@@ -12,7 +12,7 @@ def _add(store, source, conv, msg_id, text="hi"):
 
 
 def _seed(store):
-    _add(store, "slack", {"id": "C-focus", "name": "team-chat", "kind": "public"}, "s1")
+    _add(store, "slack", {"id": "C-focus", "name": FOCUS_SLACK[0], "kind": "public"}, "s1")
     _add(store, "slack", {"id": "C-other", "name": "general", "kind": "public"}, "s2")
     _add(store, "slack", {"id": "D1", "name": "张三", "kind": "dm"}, "s3")
     _add(store, "jira", {"id": "PRJ-1", "name": "登录问题", "kind": "ticket",

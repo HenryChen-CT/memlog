@@ -7,7 +7,7 @@ CONV = {"id": "C1", "name": "general", "kind": "public"}
 
 def ev(conv=None, *, text="hi", actor=None, thread=None, msg_id="m1", source="slack"):
     payload = {"id": msg_id, "conversation": conv or CONV, "ts": "2026-10-22T00:00:00+00:00",
-               "actor": actor or {"id": "u2", "name": "Bob"}, "text": text}
+               "actor": actor or {"id": "u2", "name": "Noah"}, "text": text}
     if thread:
         payload["thread_id"] = thread
     return parse_event(payload, source=source)
@@ -59,7 +59,7 @@ def test_slack_private_channel_is_not_a_dm(memlog_env):
     from memlog.events import parse_event
     s = Store()
     base = {"id": "x", "ts": "2026-10-22T03:00:00+00:00", "actor": {"id": "a", "name": "a"}, "text": "告警"}
-    chan = parse_event({**base, "conversation": {"id": "C1", "name": "prod-warnings", "kind": "private"}}, "slack")
+    chan = parse_event({**base, "conversation": {"id": "C1", "name": "alerts-warn", "kind": "private"}}, "slack")
     dm = parse_event({**base, "conversation": {"id": "D1", "name": "dm:a", "kind": "dm"}}, "slack")
     mpim = parse_event({**base, "conversation": {"id": "G1", "name": "mpdm", "kind": "group-dm"}}, "slack")
     qq_private = parse_event({**base, "conversation": {"id": "kai", "name": "kai", "kind": "private"}}, "qqdb")

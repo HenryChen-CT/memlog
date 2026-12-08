@@ -29,6 +29,34 @@ def test_get_day_groups_by_conversation(memlog_env):
     assert "换 CI 扫描工具" in text
 
 
+def test_get_day_empty_conversation_points_to_similar_ones_that_day(memlog_env, monkeypatch):
+    # 2026-12-08：/re 查 team-chat、kai 都说没有记录，kai 的消息在 Globex 的 chat
+    from memlog import context
+    monkeypatch.setattr(context, "home_workspace", lambda: "acme")
+    s = Store()
+
+    def slack(id, conv, ts, actor, team):
+        s.upsert(parse_event({"id": id, "conversation": {"id": f"C-{conv}-{team}", "name": conv, "kind": "public"},
+                              "ts": ts, "actor": {"id": actor, "name": actor}, "text": "消息",
+                              "extra": {"team": team}}, source="slack"))
+
+    slack("old", "team-chat", "2026-12-07T08:42:00+00:00", "Dana", "Acme")
+    slack("k1", "chat", "2026-12-08T01:56:00+00:00", "kaixu", "Globex")
+    slack("k2", "chat", "2026-12-08T02:07:00+00:00", "kaixu", "Globex")
+    slack("dev", "chat-dev-assistant", "2026-12-08T02:00:00+00:00", "Luca", "Acme")
+    slack("x", "backend", "2026-12-08T02:00:00+00:00", "Luca", "Acme")
+
+    text = mcp_server.get_day("2026-12-08", conversation="team-chat")
+    assert "「team-chat」（Slack）当天没有消息，最近一条在 12-07" in text
+    assert "「chat」（Slack Globex 公开频道，2 条）" in text
+    assert "chat-dev-assistant" in text and "backend" not in text
+    assert text.index("「chat」") < text.index("chat-dev-assistant")   # 名字包含的排在词相近的前面
+
+    text = mcp_server.get_day("2026-12-08", conversation="kai")
+    assert "「chat」（Slack Globex 公开频道，2 条，有 kaixu 的发言）" in text
+    assert "backend" not in text
+
+
 def test_get_context_dispatches_to_deja_for_session(memlog_env, monkeypatch):
     monkeypatch.setattr(mcp_server, "deja_ctx", lambda sid: f"session {sid} 的原文")
     assert "session abc 的原文" in mcp_server.get_context("session:abc")
@@ -44,7 +72,7 @@ def test_get_ticket_merges_jira_status_and_stored_timeline(memlog_env, monkeypat
 
         def issue(self, key):
             return {"key": key, "title": "测试 ticket", "status": "In UAT",
-                    "assignee": "Leo Hu", "description": "根因说明"}
+                    "assignee": "Luca Hu", "description": "根因说明"}
 
     monkeypatch.setattr(mcp_server, "JiraClient", FakeJira)
     text = mcp_server.get_ticket("PRJ-1")
@@ -197,7 +225,7 @@ def test_get_messages_reads_a_date_range_in_pages(memlog_env, monkeypatch):
     for i in range(7):
         put(s, f"k{i}", f"kai 消息 {i}", source="qqdb", conv="kai", actor="kai",
             ts=f"2026-10-{10 + i:02d}T04:00:00+00:00")
-    put(s, "other", "别的会话", source="qqdb", conv="sam", ts="2026-10-12T04:00:00+00:00")
+    put(s, "other", "别的会话", source="qqdb", conv="seth", ts="2026-10-12T04:00:00+00:00")
     p1 = mcp_server.get_messages("kai", since="2026-10-11", until="2026-10-15")
     assert "共 5 条" in p1 and "kai 消息 1" in p1 and "kai 消息 3" in p1 and "kai 消息 4" not in p1
     assert "别的会话" not in p1 and "kai 消息 0" not in p1 and "page=2" in p1

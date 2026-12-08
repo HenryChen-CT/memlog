@@ -7,7 +7,7 @@ def test_defaults_when_no_file(memlog_env):
     s = settings.load()
     assert s == {"disabled_sources": ["jira"], "notifications": True, "summary_enabled": False, "daily_at": "07:30",
                  "default_all_sources": [], "default_dm_sources": [],
-                 "mention_anywhere_sources": ["slack"]}
+                 "mention_anywhere_sources": ["slack"], "llm_provider": None, "llm_model": None}
     assert settings.source_enabled("wechat") is True
 
 

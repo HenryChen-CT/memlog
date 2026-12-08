@@ -195,9 +195,9 @@ def test_default_dm_source_allows_new_private_chats_only(memlog_env):
     from memlog import settings
     w = Whitelist(Store())
     settings.set_default_dm("qqdb", True)
-    assert w.allowed_unit("qqdb", {"id": "sam", "name": "sam", "kind": "private"}) == (True, "all")
+    assert w.allowed_unit("qqdb", {"id": "seth", "name": "seth", "kind": "private"}) == (True, "all")
     assert w.allowed_unit("qqdb", G1)[0] is False                                     # 群仍默认不采
-    assert w.allowed_unit("qq", {"id": "bob", "name": "bob", "kind": "private"})[0] is False   # 其他来源不受影响
+    assert w.allowed_unit("qq", {"id": "noah", "name": "noah", "kind": "private"})[0] is False   # 其他来源不受影响
     settings.set_default_dm("slack", True)                                             # Slack 的 private 是私有频道
     assert w.allowed_unit("slack", {"id": "C9", "name": "secret", "kind": "private"})[0] is False
     assert w.allowed_unit("slack", {"id": "D1", "name": "alice", "kind": "dm"})[0] is True
@@ -207,21 +207,21 @@ def test_set_default_dm_applies_to_existing_private_chats_only(memlog_env):
     from memlog import settings
     s = Store()
     w = Whitelist(s)
-    for name in ("sam", "owen", "leo"):
+    for name in ("seth", "owen", "luca"):
         w.allowed_unit("qqdb", {"id": name, "name": name, "kind": "private"})
     w.allowed_unit("qqdb", G1)
     w.sync()
     md = paths.vault_memlog_dir() / "白名单.md"                            # 用户在文件里删掉的不动
-    md.write_text("\n".join(x for x in md.read_text().splitlines() if "qqdb:leo" not in x))
+    md.write_text("\n".join(x for x in md.read_text().splitlines() if "qqdb:luca" not in x))
     w.sync()
     assert w.set_default("qqdb", True, apply_existing=True, dm=True) == 2
     assert settings.load()["default_dm_sources"] == ["qqdb"]
     assert settings.load()["default_all_sources"] == []
-    assert json.loads(paths.allow_file("qqdb").read_text()) == ["owen", "sam"]
+    assert json.loads(paths.allow_file("qqdb").read_text()) == ["owen", "seth"]
     menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["qqdb"]}
-    assert menu["sam"]["dm"] is True and menu[G1["id"]]["dm"] is False
-    w.set("qqdb", "sam", "off")                                         # 单独关掉的私聊不会被默认值改回来
-    assert w.allowed_unit("qqdb", {"id": "sam", "name": "sam", "kind": "private"})[0] is False
+    assert menu["seth"]["dm"] is True and menu[G1["id"]]["dm"] is False
+    w.set("qqdb", "seth", "off")                                         # 单独关掉的私聊不会被默认值改回来
+    assert w.allowed_unit("qqdb", {"id": "seth", "name": "seth", "kind": "private"})[0] is False
     w.set_default("qqdb", False, dm=True)
     assert settings.load()["default_dm_sources"] == []
     assert json.loads(paths.allow_file("qqdb").read_text()) == ["owen"]   # 关掉不回收
@@ -230,13 +230,13 @@ def test_set_default_dm_applies_to_existing_private_chats_only(memlog_env):
 def test_deny_blocks_and_can_be_undone(memlog_env):
     s = Store()
     w = Whitelist(s)
-    ch = {"id": "C0CCCCCCC03", "name": "prod-warnings", "kind": "private"}
+    ch = {"id": "C0CCCCCCC03", "name": "alerts-warn", "kind": "private"}
     w.allowed_unit("slack", ch)
     w.set("slack", ch["id"], "related")
     w.set("slack", ch["id"], "deny")
     assert w.status("slack", ch["id"]) == "denied"
     assert w.allowed_unit("slack", ch)[0] is False
-    assert "prod-warnings" not in _md()                                    # 拉黑的不再列出、不再提示
+    assert "alerts-warn" not in _md()                                    # 拉黑的不再列出、不再提示
     w.sync()
     assert w.status("slack", ch["id"]) == "denied"                         # 同步文件后仍是拉黑
     w.set("slack", ch["id"], "all")                                        # 可以改回来

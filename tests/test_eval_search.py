@@ -70,6 +70,6 @@ def test_compare_absolute_gates_without_baseline():
 
 
 def test_snip_is_one_readable_line():
-    s = ev._snip({"source": "slack", "conv_name": "#xm", "actor_name": "Sam", "ts": "2026-10-19T09:00:00+00:00",
+    s = ev._snip({"source": "slack", "conv_name": "#team", "actor_name": "Seth", "ts": "2026-10-19T09:00:00+00:00",
                   "match": "exact", "text": "第一行\n" + "很长" * 50})
-    assert "\n" not in s and s.startswith("slack · #xm · Sam · 2026-10-19 · exact · 第一行") and s.endswith("…")
+    assert "\n" not in s and s.startswith("slack · #team · Seth · 2026-10-19 · exact · 第一行") and s.endswith("…")

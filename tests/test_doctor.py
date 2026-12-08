@@ -34,15 +34,28 @@ def test_sources_fresh_stale_and_recovered(memlog_env):
     assert got["来源 never"].status == doctor.FAIL and "从未成功" in got["来源 never"].detail
 
 
-def test_hooks_and_mcp_registration(tmp_path):
-    settings = tmp_path / "settings.json"
-    settings.write_text('{"hooks": {"SessionStart": [{"command": "python -m memlog.hook session-start"}]}}')
-    assert doctor.check_hooks(settings).status == doctor.WARN          # 缺 prompt
-    claude = tmp_path / ".claude.json"
-    claude.write_text(json.dumps({"projects": {"/x": {"mcpServers": {"memlog": {}}}}}))
-    assert doctor.check_mcp(claude).status == doctor.OK
-    claude.write_text(json.dumps({"mcpServers": {}}))
-    assert doctor.check_mcp(claude).status == doctor.FAIL
+def test_agents_wiring_is_reported_per_agent(tmp_path):
+    from memlog import wiring
+    for d in (".claude", ".cursor"):
+        (tmp_path / d).mkdir()
+
+    def checks():
+        return {c.name: c for c in doctor.check_agents([wiring.status(a, env={}, home=tmp_path) for a in wiring.AGENTS])}
+    got = checks()
+    assert set(got) == {"接入 Claude Code", "接入 Cursor", "MCP 注册"}         # 没装的 Codex 不报
+    assert got["MCP 注册"].status == doctor.FAIL and "memlog install" in got["MCP 注册"].detail
+
+    wiring.install(["cursor"], env={}, home=tmp_path, command="memlog", python="python")
+    got = checks()
+    assert "MCP 注册" not in got                                              # 有一个接上就不算坏
+    assert got["接入 Cursor"].status == doctor.OK and "hook 已接" in got["接入 Cursor"].detail
+    assert got["接入 Claude Code"].status == doctor.WARN and "memlog install" in got["接入 Claude Code"].detail
+
+    settings = tmp_path / ".claude/settings.json"
+    settings.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "python -m memlog.hook session-start"}]}]}}')
+    assert "hook 只接了一半" in checks()["接入 Claude Code"].detail               # 缺 prompt
+
+    assert [c.status for c in doctor.check_agents([])] == [doctor.FAIL]        # 一个 agent 都没装
 
 
 def test_report_summarizes():

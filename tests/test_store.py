@@ -206,3 +206,18 @@ def test_open_builds_planner_stats(memlog_env):
     reopened = Store()
     tables = {r[0] for r in reopened.db.execute("select tbl from sqlite_stat1")}
     assert "events" in tables
+
+
+def test_set_text_updates_index_and_version(memlog_env):
+    from memlog.events import parse_event
+    from memlog.raw_search import search_raw
+    s = Store()
+    s.upsert(parse_event({"id": "D1:1.0", "conversation": {"id": "D1", "name": "dm:k", "kind": "dm"},
+                          "ts": "2026-10-20T04:00:00+00:00", "actor": {"id": "U2", "name": "k"}, "text": "看下"},
+                         source="slack"))
+    assert s.set_text("slack", "D1:1.0", "看下\n[图片]")
+    row = s.get("slack", "D1:1.0")
+    assert row["text"] == "看下\n[图片]" and row["version"] == 2 and row["content_hash"] == ""
+    assert [h["id"] for h in search_raw(s.db, "图片")] == ["D1:1.0"]
+    assert not s.set_text("slack", "D1:1.0", "看下\n[图片]")          # 没变化
+    assert not s.set_text("slack", "nope", "x")

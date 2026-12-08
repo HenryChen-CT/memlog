@@ -1,0 +1,24 @@
+# For coding agents
+
+memlog collects a user's work chat (Slack, optionally Jira) into a local SQLite store and serves it to coding agents over MCP. macOS only.
+
+## The user asked you to install memlog
+
+Follow [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step. It is written for you: every step has a command, a check, and what to do when the check fails. The guide is in Chinese; the commands are the same in any language.
+
+Things to know before you start:
+
+- Do not edit agent config files by hand. `memlog install` registers the MCP server and hooks for Claude Code, Cursor and Codex.
+- Some steps need the user at the screen (a Keychain prompt, choosing which channels to collect, confirming hooks in Codex). The guide marks them. Stop and wait for the user there.
+- memlog reads Slack through the desktop app's local login cookie. Tell the user this before installing; the guide says where.
+
+## Working on the code
+
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -e . pytest
+.venv/bin/pytest -q
+```
+
+- Code comments and LLM prompts are in Chinese.
+- Test data is fictional. Keep it that way: no real names, channels or ticket numbers in tests or comments.
+- Each source is a plugin: `plugins/<name>/manifest.toml` plus a script that prints JSON lines. `plugins/slack` is the reference.

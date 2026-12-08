@@ -102,7 +102,7 @@ def test_all_scope_stores_everything(memlog_env):
     s.set_conversation("echo", "C1", status="allowed", scope="all")
     h = Handler(load_manifest(ECHO), s, w)
     h.handle_line(_event({"id": "C1", "name": "general", "kind": "public"},
-                         actor={"id": "u2", "name": "Bob"}, text="随便聊聊"))
+                         actor={"id": "u2", "name": "Noah"}, text="随便聊聊"))
     assert s.get("echo", "m1") is not None
 
 
@@ -114,7 +114,7 @@ def test_related_scope_filters_unrelated(memlog_env):
     s.set_conversation("echo", "C1", status="allowed", scope="related")
     conv = {"id": "C1", "name": "general", "kind": "public"}
     h = Handler(load_manifest(ECHO), s, w)
-    h.handle_line(_event(conv, actor={"id": "u2", "name": "Bob"}, text="随便聊聊"))
+    h.handle_line(_event(conv, actor={"id": "u2", "name": "Noah"}, text="随便聊聊"))
     assert s.get("echo", "m1") is None
     assert h.stats["filtered"] == 1 and h.stats["stored"] == 0
 
@@ -128,10 +128,10 @@ def test_related_scope_keeps_thread_when_my_reply_comes_later(memlog_env):
     s.set_conversation("echo", "C1", status="allowed", scope="related")
     # 批内先出现别人的回复、后出现我的回复：预扫批内 thread 后，两条都该保留
     h = Handler(load_manifest(ECHO), s, w, batch_threads={"t1"})
-    h.handle_line(_event(conv, msg_id="m-bob", text="回复", actor={"id": "u2", "name": "Bob"}, thread="t1"))
+    h.handle_line(_event(conv, msg_id="m-noah", text="回复", actor={"id": "u2", "name": "Noah"}, thread="t1"))
     h.handle_line(_event(conv, msg_id="m-me", text="我来了",
                          actor={"id": "me", "name": "Rowan", "is_me": True}, thread="t1"))
-    assert s.get("echo", "m-bob") is not None
+    assert s.get("echo", "m-noah") is not None
     assert s.get("echo", "m-me") is not None
 
 
@@ -210,7 +210,7 @@ def test_mention_in_unselected_conversation_is_stored_unless_denied(memlog_env):
     h = Handler(load_manifest(ECHO), s, w)
     h.handle_line(_event(sel, msg_id="mine", text="我发的", actor=me))       # 让核心知道「我」叫 Rowan Park
     off = {"id": "C-off", "name": "random", "kind": "public"}
-    bad = {"id": "C-bad", "name": "prod-warnings", "kind": "private"}
+    bad = {"id": "C-bad", "name": "alerts-warn", "kind": "private"}
     w.allowed("echo", bad)
     w.set("echo", "C-bad", "deny")
 
@@ -229,7 +229,7 @@ def test_mention_in_unselected_conversation_is_stored_unless_denied(memlog_env):
 # ── 与我相关的消息带上下文（extra.context_of，2026-10-30）─────────────────────
 
 def _ctx(conv, msg_id, anchor, text="上下文"):
-    ev = json.loads(_event(conv, msg_id=msg_id, text=text, actor={"id": "u2", "name": "Bob"}))
+    ev = json.loads(_event(conv, msg_id=msg_id, text=text, actor={"id": "u2", "name": "Noah"}))
     ev["event"]["extra"] = {"context_of": anchor}
     return json.dumps(ev)
 
@@ -250,7 +250,7 @@ def _ctx_setup():
 
 def test_context_in_unselected_conversation_follows_verified_anchor(memlog_env):
     s, w, Handler = _ctx_setup()
-    off = {"id": "C-off", "name": "prod-app-support", "kind": "public"}
+    off = {"id": "C-off", "name": "app-support", "kind": "public"}
     h = Handler(load_manifest(ECHO), s, w)
     h.handle_line(_ctx(off, "c-before", "C-off:at"))                      # 上下文排在锚点前面：先挂起
     h.handle_line(_event(off, msg_id="C-off:at", text="@Rowan Park 帮忙看下"))
@@ -271,8 +271,8 @@ def test_context_in_unselected_conversation_follows_verified_anchor(memlog_env):
 def test_context_needs_switch_and_respects_denied(memlog_env):
     from memlog import settings
     s, w, Handler = _ctx_setup()
-    off = {"id": "C-off", "name": "prod-app-support", "kind": "public"}
-    bad = {"id": "C-bad", "name": "prod-warnings", "kind": "private"}
+    off = {"id": "C-off", "name": "app-support", "kind": "public"}
+    bad = {"id": "C-bad", "name": "alerts-warn", "kind": "private"}
     w.allowed("echo", bad)
     w.set("echo", "C-bad", "deny")
     h = Handler(load_manifest(ECHO), s, w)
@@ -401,3 +401,23 @@ def test_deleting_works_even_when_the_unit_is_no_longer_allowed(memlog_env):
     s.set_conversation("echo", "PRJ", status="denied")
     h.handle_line(_delete(one="m1"))
     assert s.get("echo", "m1") is None
+
+
+def test_allowed_child_conversation_is_registered_without_becoming_a_whitelist_unit(memlog_env):
+    from memlog.plugin import Handler
+    s = Store()
+    w = Whitelist(s)
+    w.allowed_unit("echo", UNIT)
+    s.set_conversation("echo", UNIT["id"], status="allowed", scope="all")
+    h = Handler(load_manifest(ECHO), s, w)
+    h.handle_line(_conversation(TICKET_CONV))
+    rows = {r["conv_id"]: r for r in s.conversations("echo")}
+    assert rows["PRJ-1"]["name"] == "登录问题" and rows["PRJ-1"]["listed"] == 0
+
+
+def test_unallowed_child_conversation_is_not_registered(memlog_env):
+    from memlog.plugin import Handler
+    s = Store()
+    h = Handler(load_manifest(ECHO), s, Whitelist(s))
+    h.handle_line(_conversation(TICKET_CONV))
+    assert [r["conv_id"] for r in s.conversations("echo")] == [UNIT["id"]]

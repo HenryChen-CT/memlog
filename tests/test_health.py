@@ -39,6 +39,22 @@ def test_status_page_written(memlog_env):
     assert "| qq |" in page
 
 
+def test_status_page_is_only_rewritten_when_the_table_changes(memlog_env):
+    import os
+    s = Store()
+    m = Manifest(name="qq", kind="stream", command=[], dir=paths.REPO)
+    s.health_update("qq", last_heartbeat=ago(1))
+    h = Health(s, [m], notify=lambda *a: None)
+    h.write_status_page({"qq": 3})
+    f = paths.vault_memlog_dir() / "状态.md"
+    assert "| 3 |" in f.read_text()
+    os.utime(f, (1, 1))
+    h.write_status_page({"qq": 3})
+    assert f.stat().st_mtime == 1                    # 内容没变：不写
+    h.write_status_page({"qq": 4})
+    assert f.stat().st_mtime > 1 and "| 4 |" in f.read_text()
+
+
 def test_no_stale_alerts_while_paused(memlog_env):
     sent = []
     s = Store()

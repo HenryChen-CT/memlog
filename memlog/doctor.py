@@ -64,28 +64,23 @@ def check_core() -> Check:
     return Check(WARN if paused else OK, "核心进程", "运行中" + ("，但采集已暂停" if paused else ""))
 
 
-def check_hooks(settings_file: Path | None = None) -> Check:
-    f = settings_file or Path.home() / ".claude/settings.json"
-    try:
-        text = f.read_text()
-    except OSError:
-        return Check(WARN, "主动注入 hook", f"读不到 {f}")
-    missing = [k for k in ("memlog.hook session-start", "memlog.hook prompt") if k not in text]
-    if missing:
-        return Check(WARN, "主动注入 hook", f"~/.claude/settings.json 里缺：{'、'.join(missing)}")
-    return Check(OK, "主动注入 hook", "SessionStart / UserPromptSubmit 已接")
-
-
-def check_mcp(config_file: Path | None = None) -> Check:
-    f = config_file or Path.home() / ".claude.json"
-    try:
-        data = json.loads(f.read_text())
-    except (OSError, ValueError):
-        return Check(WARN, "MCP 注册", f"读不到 {f}")
-    found = "memlog" in (data.get("mcpServers") or {}) or any(
-        "memlog" in (p.get("mcpServers") or {}) for p in (data.get("projects") or {}).values())
-    return Check(OK, "MCP 注册", "Claude Code 已注册 memlog") if found else \
-        Check(FAIL, "MCP 注册", "Claude Code 没注册 memlog：claude mcp add -s user memlog -- …/memlog mcp")
+def check_agents(statuses=None) -> list[Check]:
+    """MCP 和 hook 有没有接进 agent（Claude Code / Cursor / Codex）。只报本机装了的；一个都没接算坏了。"""
+    from memlog import wiring
+    statuses = statuses if statuses is not None else [wiring.status(a) for a in wiring.AGENTS]
+    found = [s for s in statuses if s.detected]
+    out = []
+    for s in found:
+        parts = ["MCP 已注册" if s.mcp == "ok" else "MCP 登记的程序不在了" if s.mcp == "stale" else "MCP 没注册",
+                 "hook 已接" if s.hooks == "ok" else "hook 只接了一半" if s.hooks == "partial" else "hook 没接"]
+        good = s.mcp == "ok" and s.hooks == "ok" and not s.notes
+        out.append(Check(OK if good else WARN, f"接入 {s.label}",
+                         "，".join(parts) + ("" if s.mcp == "ok" and s.hooks == "ok" else "：运行 memlog install")
+                         + "".join(f"；{n}" for n in s.notes)))
+    if not any(s.mcp == "ok" for s in found):
+        out.append(Check(FAIL, "MCP 注册", "没有任何 agent 注册了 memlog：运行 memlog install"
+                         + ("" if found else "（没找到 Claude Code、Cursor 或 Codex 的配置目录）")))
+    return out
 
 
 def check_whitelist(manifests=None) -> list[Check]:
@@ -93,7 +88,7 @@ def check_whitelist(manifests=None) -> list[Check]:
     try:
         state = json.loads(paths.whitelist_state().read_text())
     except (OSError, ValueError):
-        return [Check(WARN, "白名单", "还没有 whitelist.json（核心第一次整理后生成）")]
+        return [Check(WARN, "白名单", "白名单还没生成（后台进程启动后 1～2 分钟内生成 白名单.md 和 whitelist.json）")]
     disabled = set(settings.load()["disabled_sources"])
     out = []
     for m in manifests:
@@ -155,7 +150,7 @@ def run_checks() -> list[Check]:
     manifests = discover()
     checks = [check_core()]
     checks += check_sources(store, manifests)
-    checks += [check_hooks(), check_mcp()]
+    checks += check_agents()
     checks += check_whitelist(manifests)
     if any((REPO / "plugins" / n).is_dir() for n in ("qq", "qqdb")):   # 没接 QQ 插件就不查
         checks += check_qq_tools()

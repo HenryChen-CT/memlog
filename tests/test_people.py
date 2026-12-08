@@ -156,30 +156,30 @@ def projects(*keys):
 
 
 def test_bots_are_not_targets_and_shared_tickets_count(memlog_env):
-    # 2026-10-23：机器人被当成候选人（Iris → Sprint Planning）；名字不像时靠共同 ticket
+    # 2026-10-23：机器人被当成候选人（Iris → Standup Bot）；名字不像时靠共同 ticket
     projects("PRJ")
     s = Store()
     now = datetime.now(timezone.utc).isoformat()
-    s.upsert(ev("b1", "slack", "Sprint Planning", "C1", "public", text="PRJ-1 PRJ-2 PRJ-3", ts=now, bot=True))
-    s.upsert(ev("s1", "slack", "Leo Hu", "C1", "public", text="PRJ-1 PRJ-2 PRJ-3 上 UAT", ts=now))
-    s.upsert(ev("s2", "slack", "Sam Ortiz", "C1", "public", text="PRJ-9", ts=now))
+    s.upsert(ev("b1", "slack", "Standup Bot", "C1", "public", text="PRJ-1 PRJ-2 PRJ-3", ts=now, bot=True))
+    s.upsert(ev("s1", "slack", "Luca Hu", "C1", "public", text="PRJ-1 PRJ-2 PRJ-3 上 UAT", ts=now))
+    s.upsert(ev("s2", "slack", "Seth Ortiz", "C1", "public", text="PRJ-9", ts=now))
     s.upsert(ev("q1", "qqdb", "c", "c", "private", text="PRJ-1 PRJ-2 PRJ-3 看下", ts=now))
-    s.upsert(ev("q2", "qqdb", "sam", "sam", "private", text="好的", ts=now))
+    s.upsert(ev("q2", "qqdb", "seth", "seth", "private", text="好的", ts=now))
     got = {p["nickname"]: p for p in suggest(s.db)}
-    assert got["c"]["target"] == "Leo Hu" and "共同提到 PRJ-1、PRJ-2、PRJ-3" in got["c"]["reason"]
-    assert got["sam"]["target"] == "Sam Ortiz" and got["sam"]["reason"] == "名字相近"
-    assert all(p["target"] != "Sprint Planning" for p in got.values())
+    assert got["c"]["target"] == "Luca Hu" and "共同提到 PRJ-1、PRJ-2、PRJ-3" in got["c"]["reason"]
+    assert got["seth"]["target"] == "Seth Ortiz" and got["seth"]["reason"] == "名字相近"
+    assert all(p["target"] != "Standup Bot" for p in got.values())
 
 
 def test_link_person_tool_and_person_filter_uses_it(memlog_env):
     from memlog import mcp_server
     from memlog.raw_search import search_raw
     s = Store()
-    s.upsert(ev("s1", "slack", "Leo Hu", "C1", "public", text="template 同步上线了"))
+    s.upsert(ev("s1", "slack", "Luca Hu", "C1", "public", text="template 同步上线了"))
     s.upsert(ev("q1", "qqdb", "c", "c", "private", text="template 同步什么时候上"))
-    assert [h["id"] for h in search_raw(s.db, "template 同步", person="Leo Hu")] == ["s1"]
-    assert "已记下" in mcp_server.link_person("c", "Leo Hu", source="qq")
-    assert sorted(h["id"] for h in search_raw(s.db, "template 同步", person="Leo Hu")) == ["q1", "s1"]
+    assert [h["id"] for h in search_raw(s.db, "template 同步", person="Luca Hu")] == ["s1"]
+    assert "已记下" in mcp_server.link_person("c", "Luca Hu", source="qq")
+    assert sorted(h["id"] for h in search_raw(s.db, "template 同步", person="Luca Hu")) == ["q1", "s1"]
     assert sorted(h["id"] for h in search_raw(s.db, "template 同步", person="c")) == ["q1", "s1"]
 
 
@@ -198,7 +198,7 @@ def test_candidate_hint_when_asking_about_someone(memlog_env):
     from memlog import mcp_server
     s = Store()
     s.upsert(ev("s1", "slack", "Max Ho", "C1", "public", text="上线 template"))
-    for conv in ("Data Sync", "OPS & PRJ", "Acme Create"):
+    for conv in ("Data Sync", "OPS & PRJ", "Acme Portal"):
         s.upsert(ev(f"q-{conv}", "qqdb", "Max", conv=conv, actor_id="u_max", text="template 怎么样"))
     hint = candidate_hint(s.db, "Max")
     assert "待确认的人员对应" in hint and "3 个会话" in hint and "actor_id=u_max" in hint and "Max Ho" in hint
@@ -228,15 +228,15 @@ def test_migrates_old_conversation_level_links(memlog_env):
     s = Store()
     s.upsert(ev("s1", "slack", "Owen Zhao", conv="C1", kind="public", actor_id="U1"))
     s.upsert(ev("q1", "qqdb", "Owen", conv="群A", actor_id="u_owen"))
-    s.upsert(ev("q2", "qqdb", "Bob", conv="群A", actor_id="u_bob"))
+    s.upsert(ev("q2", "qqdb", "Noah", conv="群A", actor_id="u_noah"))
     s.db.execute("delete from handles where source='qqdb'")
     s.db.execute("update events set person_id=null where source='qqdb'")
     s.db.execute("insert into people values ('qqdb','群A','Owen','Owen Zhao','confirmed','t','用户确认')")
-    s.db.execute("insert into people values ('qqdb','群A','Bob','','rejected','t','用户确认')")
+    s.db.execute("insert into people values ('qqdb','群A','Noah','','rejected','t','用户确认')")
     s.db.execute("delete from cursors where plugin='people:persons-v1'")
     s.db.commit()
     s2 = Store()                                     # 再打开一次就迁移
     s2.upsert(ev("q3", "qqdb", "Owen", conv="群C", actor_id="u_owen"))
     assert ids(s2, "Owen Zhao") == {"s1", "q1", "q3"}
-    assert s2.db.execute("select status from handles where actor_id='u_bob'").fetchone()[0] == "rejected"
+    assert s2.db.execute("select status from handles where actor_id='u_noah'").fetchone()[0] == "rejected"
     assert isinstance(s2.db, sqlite3.Connection)

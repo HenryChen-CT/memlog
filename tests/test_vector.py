@@ -45,6 +45,43 @@ def test_maintain_embeddings_and_invalidate(memlog_env):
     assert s.db.execute("select count(*) from embeddings where source='slack'").fetchone()[0] == 0
 
 
+def test_pending_comes_from_the_queue_not_a_table_scan(memlog_env):
+    # 新事件 / 改了正文的事件由触发器排队；补算只读队列。全表补排每个进程只做一次
+    from memlog import vector
+    s = Store()
+    put(s, "a", "我没有权限")
+    put(s, "b", "今天天气不错")
+    todo = lambda: [r[0] for r in s.db.execute("select id from embed_todo order by rowid")]
+    assert todo() == ["a", "b"]
+    assert maintain_embeddings(s, embed_fn=fake_embed, batch=10) == 2 and todo() == []
+    s.set_text("slack", "a", "改过的正文")
+    assert todo() == ["a"]
+    s.db.execute("delete from embeddings where id='b'")           # 向量丢了但没人排队：进程里已经补排过，不再扫
+    s.db.commit()
+    scans = []
+    real = vector.requeue_missing
+    vector.requeue_missing = lambda *a, **k: scans.append(1) or real(*a, **k)
+    try:
+        assert maintain_embeddings(s, embed_fn=fake_embed, batch=10) == 1 and scans == []
+        vector._requeued.clear()                                   # 核心重启之后：补排一次，把 b 找回来
+        assert maintain_embeddings(s, embed_fn=fake_embed, batch=10) == 1 and scans == [1]
+    finally:
+        vector.requeue_missing = real
+    assert s.db.execute("select count(*) from embeddings").fetchone()[0] == 2
+    s.forget("slack", conv_id="team-backend")
+    assert todo() == []
+
+
+def test_unusable_vector_leaves_the_queue(memlog_env):
+    # 向量不合法的事件出队，不能一直排在队首挡住后面的
+    s = Store()
+    put(s, "a", "坏的")
+    put(s, "b", "好的")
+    bad_then_good = lambda texts, model=None: [[0.0, 0.0] if t == "坏的" else [1.0, 0.0] for t in texts]
+    assert maintain_embeddings(s, embed_fn=bad_then_good, batch=1) == 1
+    assert s.db.execute("select count(*) from embed_todo").fetchone()[0] == 0
+
+
 def test_maintain_embeddings_is_time_boxed(memlog_env):
     s = Store()
     for i in range(5):
@@ -60,14 +97,14 @@ def test_maintain_embeddings_is_time_boxed(memlog_env):
 
 def test_vector_search_floor_and_shared_filters(memlog_env):
     s = Store()
-    put(s, "a", "我没有权限", actor="Sam Ortiz", ts="2026-10-18T09:00:00+00:00")
+    put(s, "a", "我没有权限", actor="Seth Ortiz", ts="2026-10-18T09:00:00+00:00")
     put(s, "b", "权限已开通", actor="Kai Xu", ts="2026-10-20T09:00:00+00:00")
-    put(s, "c", "今天天气不错", actor="Sam Ortiz", ts="2026-10-20T10:00:00+00:00")
+    put(s, "c", "今天天气不错", actor="Seth Ortiz", ts="2026-10-20T10:00:00+00:00")
     maintain_embeddings(s, embed_fn=fake_embed, batch=10)
 
     hits = lambda **kw: [h["id"] for h in search_vector(s.db, "权限", embed_fn=fake_embed, **kw)]
     assert hits() == ["a", "b"]                       # c 相似度为 0，被下限挡住
-    assert hits(person="Sam") == ["a"]
+    assert hits(person="Seth") == ["a"]
     assert hits(since="2026-10-19T00:00:00+00:00") == ["b"]
     assert hits(source="qq") == []
 

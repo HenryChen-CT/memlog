@@ -28,11 +28,11 @@ def test_filters_and_session_excluded(memlog_env):
     s = Store()
     put(s, "a", "镜像 a1b2c3d 实测通过", source="claude-session")
     put(s, "b", "镜像已发布", actor="Kai Xu", ts="2026-10-20T02:00:00+00:00")
-    put(s, "c", "镜像回滚", actor="Sam Ortiz", ts="2026-10-18T02:00:00+00:00")
+    put(s, "c", "镜像回滚", actor="Seth Ortiz", ts="2026-10-18T02:00:00+00:00")
     ids = lambda **kw: [h["id"] for h in search_raw(s.db, "镜像", **kw)]
     assert "a" not in ids()                                     # session 交给 deja
     assert ids(since="2026-10-19T00:00:00+00:00") == ["b"]
-    assert ids(person="Sam") == ["c"]
+    assert ids(person="Seth") == ["c"]
     assert ids(source="qq") == []
 
 
@@ -63,14 +63,14 @@ def test_until_as_plain_date_includes_that_whole_day(memlog_env):
 
 def test_common_term_cap_applies_after_filters(memlog_env, monkeypatch):
     # 常见词在全库超过上限时，近期符合过滤条件的原文不能被截掉（2026-11-04：先截 500 条再过滤，
-    # 「Acme Create audit」slack 10-20 起 45 条全部丢失）
+    # 「Acme Portal audit」slack 10-20 起 45 条全部丢失）
     from memlog import raw_search
     monkeypatch.setattr(raw_search, "PER_TERM_LIMIT", 5)
     s = Store()
     for i in range(20):                                          # 老消息：只含常见词
-        put(s, f"old{i}", f"acme create 旧讨论 {i}", ts=f"2026-09-{i + 1:02d}T02:00:00+00:00")
-    put(s, "new", "acme create audit 报告", ts="2026-10-25T02:00:00+00:00")
-    hits = search_raw(s.db, "acme create audit", since="2026-10-20")
+        put(s, f"old{i}", f"acme portal 旧讨论 {i}", ts=f"2026-09-{i + 1:02d}T02:00:00+00:00")
+    put(s, "new", "acme portal audit 报告", ts="2026-10-25T02:00:00+00:00")
+    hits = search_raw(s.db, "acme portal audit", since="2026-10-20")
     assert [h["id"] for h in hits] == ["new"] and hits[0]["all_terms"]
 
 

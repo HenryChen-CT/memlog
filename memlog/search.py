@@ -4,21 +4,26 @@ import threading
 import time
 from collections import defaultdict
 from datetime import datetime
+from dataclasses import dataclass
+from functools import partial
+from typing import Callable
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from memlog.context import SOURCE_LABELS, event_context, local_time, render_context, source_phrase
-from memlog.conversations import candidate_hint
+from memlog.conversations import candidate_hint, uncollected_hint
 from memlog.filters import SOURCE_GROUPS, utc_bound
 from memlog.judgements import label, lookup
 from memlog.query import terms
 from memlog.raw_search import search_raw
 from memlog.vector import embed, mark_query, search_vector
 
-DEFAULT_TIMEOUTS = {"summary": 1.0, "chat": 1.0, "session": 1.0}   # 用户定：1 秒以内都可以接受（2026-10-28）
+QUERY_EMBED_TIMEOUT = 3.0
+# 给向量匹配留一点时间；关键词和语义共用截止时刻，不串行等待。
+# 原来每层 1 秒、查询向量 0.7 秒（用户 2026-10-28 定：1 秒以内都可以接受）；2026-11-25 放宽：
+# 语义慢时宁可多等，关键词结果不受影响（见 search_memory 里两路分开取结果）。
+DEFAULT_TIMEOUTS = {"chat": 3.5, "session": 3.5}
 MAX_BYTES = 4096
 BLOCK_MAX = MAX_BYTES // 4      # 单条结果最多占四分之一，长结果不能把其他结果挤掉
-# 写清范围，免得 agent 以为漏查：Jira 评论和状态变更已由插件采集，在聊天层里检索过
-QUERY_EMBED_TIMEOUT = 0.7      # 查询向量算不出来就只用关键词结果，不能拖垮整层（层超时 1 秒）
 SUMMARY_LINES = 4               # 总结只给摘录：包含关键词的几行，全文用 get_context 取
 SUMMARY_LINE_MAX = 220
 RRF_K = 60
@@ -64,20 +69,24 @@ def _keyword_then_rrf(raw: list[dict], vec: list[dict]) -> list[dict]:
     return merged
 
 
+def _merge_layer(name, raw, vec, limit):
+    for via, hits in (("fts", raw), ("vector", vec)):
+        for hit in hits:
+            hit["layer"] = name
+            if name == "session" or via == "fts":
+                hit["uid"] = f"{hit['source']}:{hit['id']}"
+            if name == "chat":
+                hit["via"] = via
+    merged = _keyword_then_rrf(raw, vec)
+    return merged[:limit] if name == "session" else merged
+
+
 def chat_hits(db, query, since=None, until=None, source=None, person=None,
               limit=20, embed_fn=None, convs=None, exclude=()) -> list[dict]:
-    raw = search_raw(db, query, since=since, until=until, source=source, person=person, limit=limit,
-                     convs=convs, exclude=exclude)
-    vec = search_vector(db, query, since=since, until=until, source=source, person=person, limit=limit,
-                        embed_fn=embed_fn or _shared_embed(), convs=convs, exclude=exclude)
-    for hit in raw:
-        hit["layer"] = "chat"
-        hit["via"] = "fts"
-        hit["uid"] = f"{hit['source']}:{hit['id']}"
-    for hit in vec:
-        hit["layer"] = "chat"
-        hit["via"] = "vector"
-    return _keyword_then_rrf(raw, vec)
+    opts = dict(since=since, until=until, source=source, person=person, limit=limit, convs=convs, exclude=exclude)
+    raw = search_raw(db, query, **opts)
+    vec = search_vector(db, query, embed_fn=embed_fn or _shared_embed(), **opts)
+    return _merge_layer("chat", raw, vec, limit)
 
 
 SESSION_LINE = 400   # agent session 单条消息很长，前后文每行截到这个长度
@@ -87,14 +96,10 @@ def session_hits(db, query, since=None, until=None, person=None, limit=8, embed_
                  convs=None) -> list[dict]:
     """Claude Code 会话由 memlog 自己的数据检索，关键词 + 语义两路合并。
     搜索不再经 deja（2026-10-21 用户定：deja 0.23 几乎每次超时，返回的又都是 memlog 已存的会话）。"""
-    raw = search_raw(db, query, since=since, until=until, source="claude-session", person=person, limit=limit,
-                     convs=convs)
-    vec = search_vector(db, query, since=since, until=until, source="claude-session", person=person, limit=limit,
-                        embed_fn=embed_fn or _shared_embed(), convs=convs)
-    for hit in raw + vec:
-        hit["layer"] = "session"
-        hit["uid"] = f"claude-session:{hit['id']}"
-    return _keyword_then_rrf(raw, vec)[:limit]
+    opts = dict(since=since, until=until, source="claude-session", person=person, limit=limit, convs=convs)
+    raw = search_raw(db, query, **opts)
+    vec = search_vector(db, query, embed_fn=embed_fn or _shared_embed(), **opts)
+    return _merge_layer("session", raw, vec, limit)
 
 
 def _per_thread(db):
@@ -140,19 +145,36 @@ def _wants_sessions(source, exclude) -> bool:
     return not source or source == "claude-session"
 
 
+@dataclass
+class _SearchLayer:
+    name: str
+    limit: int
+    keyword: Callable
+    semantic: Callable
+
+    def merge(self, raw, vec):
+        return _merge_layer(self.name, raw, vec, self.limit)
+
+
 def default_layers(db, query, since=None, until=None, source=None, person=None, query_embed=None,
                    convs=None, exclude=()) -> dict:
-    """原文（聊天 / Jira）和 agent session 两层。2026-11-02 去掉了机器总结层：重放 150 条真实查询，
-    总结在 135 条里排第一、占结果篇幅 39%，agent 很少点开，用户也不读（docs/decisions.md）。"""
+    """聊天 / Jira 与 agent session 各自拆成独立的关键词、语义任务。
+    2026-11-02 去掉了机器总结层：重放 150 条真实查询，总结在 135 条里排第一、占结果篇幅 39%，
+    agent 很少点开，用户也不读（docs/decisions.md）。"""
     own = _per_thread(db)
     query_embed = query_embed or _shared_embed()
+
+    def layer(name, limit, source, exclude=()):
+        opts = dict(since=since, until=until, source=source, person=person, limit=limit, convs=convs, exclude=exclude)
+        return _SearchLayer(name, limit,
+                            own(partial(search_raw, query=query, **opts)),
+                            own(partial(search_vector, query=query, embed_fn=query_embed, **opts)))
+
     layers = {}
-    if source != "claude-session":           # 只搜 agent session 时聊天层没有东西可找
-        layers["chat"] = own(lambda c: chat_hits(c, query, since, until, source, person, embed_fn=query_embed,
-                                                 convs=convs, exclude=exclude))
+    if source != "claude-session":
+        layers["chat"] = layer("chat", 20, source, exclude)
     if _wants_sessions(source, exclude):
-        layers["session"] = own(lambda c: session_hits(c, query, since, until, person, embed_fn=query_embed,
-                                                       convs=convs))
+        layers["session"] = layer("session", 8, "claude-session")
     return layers
 
 
@@ -239,7 +261,7 @@ def _match_label(hit) -> str:
     return MATCH_LABELS.get(hit.get("match"), "")
 
 
-def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MAX_BYTES) -> str:
+def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MAX_BYTES, incomplete=False) -> str:
     note = "；".join(notes)
     tail = f"\n\n（{note}）" if note else ""
     header = f"检索「{query}」："
@@ -248,7 +270,8 @@ def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MA
                     f"{_render_hit(hit, db, query)}", BLOCK_MAX)
               for i, hit in enumerate(hits[:12], 1)]
     if not blocks:
-        return _clip(header + "\n没有找到相关记录。" + tail, max_bytes)
+        message = "部分检索未完成，已完成的检索没有命中。" if incomplete else "没有找到相关记录。"
+        return _clip(header + "\n" + message + tail, max_bytes)
     weak = "" if any(h.get("match") == "exact" for h in hits[:12] if h.get("layer") != "summary") else \
         "\n（没有原文同时包含全部关键词；下面是只命中部分关键词或语义相近的结果，可能不相关，引用前先核对）"
 
@@ -276,6 +299,7 @@ def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MA
 
 
 HEAD_CHAT = 2            # 前几名固定留给聊天原文（一手来源）
+UNCOLLECTED_MIN = 3      # 英文词至少几个字母才拿去对没勾选的会话名：qa / md 能对上一大片 Slack 频道
 SESSION_SLOTS = 3        # 之后聊天和 agent session 交替，session 保底占这么多个靠前的位置
 
 
@@ -343,27 +367,34 @@ def search_memory(db, query, since=None, until=None, source=None, person=None,
         default_layers(db, query, since, until, source, person, query_embed=query_embed,
                        convs=convs, exclude=tuple(exclude))
     timeouts = {**DEFAULT_TIMEOUTS, **(timeouts or {})}
-    executor = ThreadPoolExecutor(max_workers=max(1, len(groups)))
-    futures = {name: executor.submit(_timed, fn) for name, fn in groups.items()}
-    results, timings, notes = {}, {}, []
-    # 总预算取本层里最大的超时：各层并行跑，不让几个慢层把总时间累加成 2～3 秒。
-    overall = max((timeouts.get(name, 1.0) for name in groups), default=1.0)
-    deadline = time.perf_counter() + overall
+    tasks = {}
+    for name, layer in groups.items():
+        if isinstance(layer, _SearchLayer):
+            tasks[name, "关键词"] = layer.keyword
+            tasks[name, "语义"] = layer.semantic
+        else:
+            tasks[name, ""] = layer
+    executor = ThreadPoolExecutor(max_workers=max(1, len(tasks)))
+    started = time.perf_counter()
+    futures = {key: executor.submit(_timed, fn) for key, fn in tasks.items()}
+    parts, timings, notes = {}, {}, []
     try:
-        for name, future in futures.items():
-            started = time.perf_counter()
+        for (name, kind), future in futures.items():
+            budget = timeouts.get(name, 1.0)
             try:
-                remaining = max(0.0, deadline - time.perf_counter())
-                hits, ms, error = future.result(timeout=min(remaining, timeouts.get(name, 1.0)))
+                hits, ms, error = future.result(timeout=max(0.0, started + budget - time.perf_counter()))
             except FutureTimeout:
                 hits, ms, error = [], round((time.perf_counter() - started) * 1000, 1), "超时"
-            results[name] = hits
-            timings[name] = ms
+            parts[name, kind] = hits
+            timings[name] = max(timings.get(name, 0), ms)
             if error:
-                notes.append(f"{name} 层{error}")
+                notes.append(f"{name} 层{kind}{error}")
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
+    results = {name: layer.merge(parts[name, "关键词"], parts[name, "语义"])
+               if isinstance(layer, _SearchLayer) else parts[name, ""] for name, layer in groups.items()}
 
+    incomplete = bool(notes) or query_embed.stats.get("ok") is False
     if query_embed.stats.get("ok") is False:
         notes.append(VECTOR_DOWN_NOTE)
     merged = _dedupe(_rrf(results))
@@ -378,8 +409,12 @@ def search_memory(db, query, since=None, until=None, source=None, person=None,
         hint = candidate_hint(db, query, person, source)     # 关键词对不上时，把可能相关的会话摆出来
         if hint:
             notes.append(hint)
+        names = [t for t in terms(query) if len(t) >= (UNCOLLECTED_MIN if t.isascii() else 2)] + ([person] if person else [])
+        hint = uncollected_hint(db, names, source)
+        if hint:
+            notes.append(hint)
     started = time.perf_counter()
-    text = _build_text(query, merged, notes, db)
+    text = _build_text(query, merged, notes, db, incomplete=incomplete)
     return {
         "text": text,
         "hits": merged,

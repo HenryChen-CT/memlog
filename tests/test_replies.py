@@ -14,7 +14,7 @@ def ev(id, ts, text, actor, me=False, conv="C04", kind="private", thread=None, e
 def seed(s):
     s.upsert(ev("mine-old", "2026-10-19T01:00:00+00:00", "早", ME, me=True))   # 让库里知道我的名字
     # Kai 在 thread 里 @我；我在频道顶层 @Kai 回复 → 已回复（验收题第 9 题）
-    s.upsert(ev("k", "2026-10-20T02:16:20+00:00", "这两个ticket 麻烦帮忙发下uat哈 @Leo Hu @Rowan Park",
+    s.upsert(ev("k", "2026-10-20T02:16:20+00:00", "这两个ticket 麻烦帮忙发下uat哈 @Luca Hu @Rowan Park",
                 "Kai Xu", thread="k"))
     s.upsert(ev("me", "2026-10-20T02:35:49+00:00", "@Kai Xu UAT 发布好了", ME, me=True))
     # Dana @我，之后没回 → 待回复

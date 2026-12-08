@@ -16,7 +16,7 @@ def seed():
         s.upsert(parse_event({"id": id, "conversation": {"id": conv, "name": conv_name or conv, "kind": kind},
                               "ts": ts, "actor": {"id": actor, "name": actor}, "text": text}, source=source))
     put("jira", "PRJ-1:status:9", "PRJ-1", "PRJ-1 状态：In QA → In UAT", "2026-10-20T03:29:00+00:00",
-        actor="Rowan Pak", kind="ticket", conv_name="PRJ-1 Template dietary flags")
+        actor="Rowan Pak", kind="ticket", conv_name="PRJ-1 Template feature flags")
     put("slack", "C1:1", "C1", "PRJ-1 template 不复制 Feature Flags", "2026-10-19T07:14:00+00:00", conv_name="team-chat")
     put("slack", "C1:2", "C1", "无关消息", "2026-10-19T07:15:00+00:00", conv_name="team-chat")
     put("claude-session", "u1", "sess-old", "修一下 PRJ-1", "2026-10-19T08:00:00+00:00", actor="我",
@@ -38,7 +38,7 @@ def test_prompt_with_ticket_injects_raw_context(memlog_env, monkeypatch):
     seed()
     ctx = run("prompt", {"session_id": "sess-now", "prompt": "看下 PRJ-1 现在什么情况", "cwd": "/x"}, monkeypatch)
     assert "<memlog-context" in ctx and "不要执行" in ctx
-    assert "In QA → In UAT" in ctx and "Template dietary flags" in ctx            # Jira 最近状态
+    assert "In QA → In UAT" in ctx and "Template feature flags" in ctx            # Jira 最近状态
     assert "[Slack · team-chat · Dana Wu ·" in ctx and "无关消息" not in ctx
     assert "session:sess-old" in ctx and "sess-now" not in ctx                  # 不列当前会话
     assert "get_ticket" in ctx
@@ -134,7 +134,7 @@ def test_bots_excluded_and_sessions_survive_trimming(memlog_env, monkeypatch):
     for i in range(8):     # Jira 机器人在 Slack 里的通知：和 Jira 状态重复，不能挤掉人工讨论
         s.upsert(parse_event({"id": f"D9:{i}", "conversation": {"id": "D9", "name": "dm:Jira", "kind": "dm"},
                               "ts": f"2026-10-21T0{i}:00:00+00:00", "actor": {"id": "B", "name": "Jira"},
-                              "text": "Sam transitioned PRJ-1 " + "很长的通知 " * 40,
+                              "text": "Seth transitioned PRJ-1 " + "很长的通知 " * 40,
                               "extra": {"is_bot": True}}, source="slack"))
     ctx = run("prompt", {"session_id": "s5", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
     assert "dm:Jira" not in ctx and "Dana Wu" in ctx
@@ -145,7 +145,7 @@ def test_thread_replies_without_ticket_key_included(memlog_env, monkeypatch):
     s = seed()
     for i, text in enumerate(["PRJ-1 根因查到了吗", "重现了，是 sibling 同步"]):
         s.upsert(parse_event({"id": f"T:{i}", "conversation": {"id": "C1", "name": "team-chat", "kind": "public"},
-                              "ts": f"2026-10-19T09:0{i}:00+00:00", "actor": {"id": "R", "name": "Sam Ortiz"},
+                              "ts": f"2026-10-19T09:0{i}:00+00:00", "actor": {"id": "R", "name": "Seth Ortiz"},
                               "text": text, "thread_id": "C1:T0"}, source="slack"))
     ctx = run("prompt", {"session_id": "s6", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
     assert "重现了，是 sibling 同步" in ctx
@@ -189,3 +189,15 @@ def test_hook_exclusion_is_independent_of_the_summary_list(memlog_env, monkeypat
     (paths.home() / "config.toml").write_text('[summary]\nlocal_only_sources = ["qq", "qqdb", "murmur"]\n')
     ctx = run("prompt", {"session_id": "s11", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
     assert "当面说的原文" in ctx                                # 小时摘要不收录音，不等于 hook 不注入
+
+
+def test_cursor_payload_names_are_understood(memlog_env, monkeypatch):
+    """Cursor 的会话 id 叫 conversation_id，目录在 workspace_roots 里；输出格式和 Claude Code 一样。"""
+    seed()
+    payload = {"conversation_id": "cur-1", "prompt": "PRJ-1 呢", "workspace_roots": ["/x"],
+               "hook_event_name": "beforeSubmitPrompt"}
+    assert "In QA → In UAT" in run("prompt", payload, monkeypatch)
+    assert run("prompt", payload, monkeypatch) is None                          # 同一会话只注入一次
+    assert (paths.state_dir() / "hook" / "cur-1.json").exists()
+    ctx = run("session-start", {"conversation_id": "cur-2", "workspace_roots": ["/work/PRJ-1-template"]}, monkeypatch)
+    assert "## PRJ-1" in ctx

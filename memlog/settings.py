@@ -16,6 +16,8 @@ DEFAULTS = {
     "default_all_sources": [],   # 这些来源新发现的单元默认「全部」采集（如 agent session）；其余默认不采
     "default_dm_sources": [],    # 这些来源新发现的私聊默认「全部」采集（如 qqdb）；群仍按默认不采
     "mention_anywhere_sources": ["slack"],   # 这些来源里，没勾选的会话中 @我 的那一条也采（拉黑的除外），如 slack
+    "llm_provider": None,        # 归类用哪个模型来源（copilot / deepseek / claude-code …）；None = 用 config.toml 的
+    "llm_model": None,           # 模型名；None = 该来源的默认
 }
 DAILY_CHOICES = ("07:00", "07:30", "08:00", "09:00")   # 菜单栏给的几档；命令行可填任意 HH:MM
 BOOL_KEYS = {"notifications", "summary_enabled"}
@@ -109,6 +111,23 @@ def set_value(key: str, value) -> None:
     elif key == "daily_at":
         if not isinstance(value, str) or not TIME_RE.match(value):
             raise ValueError("daily_at 要写成 HH:MM，如 07:30")
+    elif key == "llm_provider":
+        from memlog.llm import PROVIDERS
+        if value not in PROVIDERS:
+            raise ValueError(f"llm_provider 只能是 {' / '.join(PROVIDERS)}")
+        data = _raw()
+        if data.get("llm_provider") != value:
+            data.pop("llm_model", None)          # 模型名是跟着来源的：换了来源，上一个来源的模型名作废
+        data[key] = value
+        _write(data)
+        return
+    elif key == "llm_model":
+        value = str(value).strip()
+        if not value or value in ("default", "默认"):
+            data = _raw()
+            data.pop("llm_model", None)          # 回到该来源的默认模型
+            _write(data)
+            return
     else:
         raise ValueError(f"不能在界面上设置 {key}")
     data = _raw()

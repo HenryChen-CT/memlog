@@ -26,7 +26,7 @@ def test_event_where_limits_to_conversations_and_excludes_sources(memlog_env):
     s = Store()
     put(s, "a", "迁移 active version", conv="Dana")
     put(s, "b", "迁移 active version", conv="kai", actor="kai")
-    put(s, "c", "迁移 active version", source="slack", conv="xm", kind="private", actor="Leo")
+    put(s, "c", "迁移 active version", source="slack", conv="team", kind="private", actor="Luca")
     only = search_raw(s.db, "迁移 version", convs=[("qqdb", "Dana")])
     assert [r["id"] for r in only] == ["a"]
     assert search_raw(s.db, "迁移 version", convs=[]) == []                 # 没有对得上的会话：什么都不命中
@@ -104,6 +104,41 @@ def test_list_conversations_labels_kinds_per_source_and_filters_by_person(memlog
     assert "没有符合条件" in mcp_server.list_conversations(person="Dana", since="2027-01-01")
 
 
+def test_unticked_conversation_is_named_instead_of_just_empty(memlog_env):
+    # 2026-12-03：QQ 群 acme portal load testing 没勾选，agent 按群名读、按关键词搜都只得到「没有记录」
+    s = Store()
+    put(s, "a", "压测准备好了吗", conv="Acme Portal", kind="group", actor="Noah")
+    s.touch_conversation("qqdb", {"id": "acme portal load testing", "name": "acme portal load testing",
+                                  "kind": "group"}, "pending")
+    s.touch_conversation("slack", {"id": "C9", "name": "load-test-alerts", "kind": "public"}, "denied")
+    s.touch_conversation("jira", {"id": "LOAD", "name": "LOAD", "kind": "project"}, "pending")
+
+    day = mcp_server.get_day("2026-11-02", conversation="Acme Portal Load Testing")
+    assert "没有会话" in day and "不在采集白名单里" in day and "「acme portal load testing」（QQ群）没勾选" in day
+    msgs = mcp_server.get_messages("acme portal load testing", "2026-11-01")
+    assert "没有记录" in msgs and "一条都没采" in msgs
+    scoped = mcp_server.search_memory("压测", conversation="acme portal load testing")
+    assert "acme portal load testing" in scoped and "一条都没采" in scoped
+
+    out = search_mod.search_memory(s.db, "load testing", layers={"chat": lambda: []})["text"]
+    assert "acme portal load testing" in out and "load-test-alerts" in out and "用户设了不采" in out
+    assert "LOAD" not in out                                     # Jira 项目不算
+    slack_only = search_mod.search_memory(s.db, "load testing", source="slack", layers={"chat": lambda: []})["text"]
+    assert "load-test-alerts" in slack_only and "acme portal load testing" not in slack_only
+
+    listed = mcp_server.list_conversations(source="qq")
+    assert "QQ · Acme Portal（群" in listed and "另有 1 个会话不在采集白名单里" in listed
+    assert "acme portal load testing（QQ）" in listed
+    assert "不在采集白名单" not in mcp_server.list_conversations(person="Noah")
+
+
+def test_get_day_conversation_ignores_case_like_get_messages(memlog_env):
+    s = Store()
+    put(s, "a", "压测准备好了", conv="acme portal load testing", kind="group", actor="Noah")
+    out = mcp_server.get_day("2026-11-02", conversation="Acme Portal Load Testing")
+    assert "共 1 条" in out and "压测准备好了" in out
+
+
 def test_get_person_reads_dm_both_ways_plus_channel_posts(memlog_env):
     s = Store()
     put(s, "dm1", "她还没确认", conv="Dana", actor="Dana", ts="2026-11-02T03:00:00+00:00")
@@ -130,3 +165,44 @@ def test_near_identical_notifications_collapse_to_one():
             hit("b1", "Dana Wu updated the description PRJ-103 Data migration plan v1", actor="Dana"),
             hit("e1", "")]
     assert [h["uid"] for h in search_mod._dedupe(hits)] == ["j1", "j3", "b1", "e1"]
+
+
+@pytest.mark.parametrize("alias", ["#10", "murmur#10", "murmur:10"])
+def test_recording_number_resolves_only_murmur(memlog_env, alias):
+    from memlog.conversations import find_conversations
+    s = Store()
+    put(s, "record", "录音原文", source="murmur", conv="rec-10", kind="audio", name="#10 研发例会")
+    put(s, "other", "别的录音", source="murmur", conv="rec-100", kind="audio", name="#100 另一条")
+    put(s, "session", "讨论 murmur#10", source="claude-session", conv=alias, kind="project")
+    assert [(r["source"], r["conv_id"]) for r in find_conversations(s.db, alias)] == [("murmur", "rec-10")]
+    result = mcp_server.get_messages(alias, "2026-11-02", "2026-11-02")
+    assert "录音原文" in result and "讨论 murmur" not in result and "别的录音" not in result
+
+
+def test_missing_recording_number_never_falls_back_to_agent_session(memlog_env):
+    from memlog.conversations import find_conversations
+    s = Store()
+    put(s, "session", "不是录音", source="claude-session", conv="murmur#99", kind="project")
+    assert find_conversations(s.db, "murmur#99") == []
+
+
+@pytest.mark.parametrize("alias", ["#10", "murmur#10", "murmur:10"])
+def test_context_recording_alias_returns_cleanup_not_session(memlog_env, alias, monkeypatch):
+    s = Store()
+    put(s, "rec-10:cleanup", "【AI 整理】会议结论", source="murmur", conv="rec-10", kind="audio", name="#10 研发例会", actor="AI 整理")
+    monkeypatch.setattr(mcp_server, "deja_ctx", lambda ref: pytest.fail("录音编号不能转去查 AI 会话"))
+    result = mcp_server.get_context(alias)
+    assert "会议结论" in result and "Murmur" in result and "AI 整理" in result
+    assert "rec-10" in result
+
+
+def test_context_missing_recording_does_not_fall_back(memlog_env, monkeypatch):
+    monkeypatch.setattr(mcp_server, "deja_ctx", lambda ref: pytest.fail("不应兜底到 AI 会话"))
+    assert "没有找到录音" in mcp_server.get_context("murmur:99")
+
+
+def test_context_recording_without_cleanup_explains_how_to_read_original(memlog_env):
+    s = Store()
+    put(s, "rec-10:1000", "原话", source="murmur", conv="rec-10", kind="audio", name="#10 研发例会")
+    result = mcp_server.get_context("#10")
+    assert "没有有效的整理稿" in result and "get_messages" in result and "rec-10" in result

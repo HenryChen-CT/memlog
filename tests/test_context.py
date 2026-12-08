@@ -25,7 +25,7 @@ def test_thread_returns_every_message_in_order(memlog_env):
     s = Store()
     put(s, "m1", "第一条", thread="C1:1", ts="2026-10-19T09:01:00+00:00")
     put(s, "m2", "根因是 sibling 同步", thread="C1:1", ts="2026-10-19T09:02:00+00:00")
-    put(s, "m3", "Sam 复现", thread="C1:1", ts="2026-10-19T09:03:00+00:00")
+    put(s, "m3", "Seth 复现", thread="C1:1", ts="2026-10-19T09:03:00+00:00")
     put(s, "other", "另一个 thread", thread="C1:2", ts="2026-10-19T09:04:00+00:00")
     assert [r["id"] for r in event_context(s.db, row(s, "m2"))] == ["m1", "m2", "m3"]
 
@@ -43,11 +43,27 @@ def test_without_thread_takes_three_each_side_by_order_key(memlog_env):
 
 def test_citation_format_and_text(memlog_env):
     s = Store()
-    put(s, "m1", "第一行\n第二行", actor="Sam Ortiz")
+    put(s, "m1", "第一行\n第二行", actor="Seth Ortiz")
     line = format_event(row(s, "m1"))
-    assert line.startswith("[Slack · c1 · Sam Ortiz · ")
+    assert line.startswith("[Slack · c1 · Seth Ortiz · ")
     assert "第一行 第二行" in line
     assert re.search(r"\[\w+ · c1 · .+ · \d{2}-\d{2} \d{2}:\d{2}\]", citation(row(s, "m1")))
+
+
+def test_citation_names_slack_workspace_other_than_home(memlog_env, monkeypatch):
+    from memlog import context
+    from memlog.context import source_phrase
+    monkeypatch.setattr(context, "home_workspace", lambda: "acme")
+    s = Store()
+    for id, team in (("w", "Acme"), ("l", "Globex")):
+        s.upsert(parse_event({"id": id, "conversation": {"id": f"C{id}", "name": "chat", "kind": "public"},
+                              "ts": "2026-12-08T01:56:00+00:00", "actor": {"id": "k", "name": "kaixu"},
+                              "text": "超时了", "extra": {"team": team}}, source="slack"))
+    assert citation(row(s, "w")).startswith("[Slack · chat · kaixu · ")
+    assert citation(row(s, "l")).startswith("[Slack Globex · chat · kaixu · ")
+    assert source_phrase(row(s, "l")) == "Slack Globex #chat"
+    monkeypatch.setattr(context, "home_workspace", lambda: None)   # 没配 workspace：不标
+    assert citation(row(s, "l")).startswith("[Slack · chat · ")
 
 
 def _put_image(s, id, atts, text="[图片]"):

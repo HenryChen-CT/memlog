@@ -91,3 +91,17 @@ print("ok")
     monkeypatch.setenv("MEMLOG_DEJA_BIN", script)
     deja_ctx("s1")
     assert out.read_text() == str(paths.home() / "deja-index")
+
+
+def test_extra_excluded_projects_come_from_config_and_env(memlog_env, monkeypatch):
+    # 后台进程和各 agent 起的 MCP 服务拿不到同一份环境变量，所以写在 config.toml 里
+    from memlog import paths
+    from memlog.deja import deja_env
+    from memlog.filters import session_project_excluded
+    assert not session_project_excluded("alice/scratch")
+    paths.home().mkdir(parents=True, exist_ok=True)
+    (paths.home() / "config.toml").write_text('[session]\nexclude = ["alice/scratch"]\n')
+    monkeypatch.setenv("MEMLOG_SESSION_EXCLUDE", "bob-notes")
+    assert session_project_excluded("alice/scratch") and session_project_excluded("-Users-alice-scratch")
+    assert session_project_excluded("x/bob-notes") and not session_project_excluded("alice/other")
+    assert "alice/scratch" in deja_env()["DEJA_EXCLUDE_PROJECTS"] and "bob-notes" in deja_env()["DEJA_EXCLUDE_PROJECTS"]

@@ -5,7 +5,7 @@
 - `scope/<source>.json`（`MEMLOG_SCOPE_FILE`）：`{conversation_id: "all"|"related"}`
   - `all`：拉该频道窗口内的全部消息（替代原来硬编码的重点频道）；
   - `related`：只收 @我、我发的、我参与的 thread。**不逐个翻历史**，靠搜索 + 跟踪我参与过的 thread
-    （2026-10-23：告警频道 prod-warnings 设成 related，休眠 16 小时后一轮要翻 294 页，整轮超时）；
+    （2026-10-23：告警频道 alerts-warn 设成 related，休眠 16 小时后一轮要翻 294 页，整轮超时）；
   - 私聊 / 群私聊：选中就按 `all` 处理。
 - 「@我」的搜索结果不限频道都输出：没勾选的频道里 @我 的消息留不留，由核心按白名单和
   `mention_anywhere_sources` 开关决定（被拉黑的频道照样丢）。
@@ -159,27 +159,68 @@ class Slack:
         return self.users[uid]
 
 
-def latest_by_conversation(slack) -> dict[str, float]:
-    """会话 → 最后一条消息的时间（users.counts，桌面端算未读用的接口）。
+COUNT_KEYS = ("channels", "groups", "ims", "mpims")
 
-    只返回拿到真实时间的会话：企业版里有不少会话不在结果里、或 latest 为 0，
-    调用方对这些照常拉历史（宁可多拉，不能漏）。接口出错时返回空。"""
+
+def fetch_counts(slack) -> dict:
+    """users.counts 的结果（桌面端算未读用的接口）：每个会话的 latest、last_read、has_unreads。
+    接口出错时返回空。"""
     try:
         r = slack.api("users.counts", simple_unreads="true", mpim_aware="true")
     except Exception:
         return {}
-    if not r.get("ok"):
-        return {}
+    return r if r.get("ok") else {}
+
+
+def _ts(value) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def latest_by_conversation(slack, counts=None) -> dict[str, float]:
+    """会话 → 最后一条消息的时间。
+
+    只返回拿到真实时间的会话：企业版里有不少会话不在结果里、或 latest 为 0，
+    调用方对这些照常拉历史（宁可多拉，不能漏）。"""
+    counts = fetch_counts(slack) if counts is None else counts
     out = {}
-    for key in ("channels", "groups", "ims", "mpims"):
-        for c in r.get(key) or []:
-            try:
-                ts = float(c.get("latest") or 0)
-            except (TypeError, ValueError):
-                continue
+    for key in COUNT_KEYS:
+        for c in counts.get(key) or []:
+            ts = _ts(c.get("latest"))
             if ts > 0:
                 out[c["id"]] = max(ts, out.get(c["id"], 0.0))
     return out
+
+
+def read_state(counts) -> dict[str, dict]:
+    """会话 → 我读到哪了（Slack 客户端自己记的 last_read），给核心算未读用（memlog/unread.py）。
+
+    只收有已读位置的会话；时间转成和事件 ts 同样的写法，核心直接比大小。thread 里的回复 Slack 另记已读，
+    这个接口不给。频道给 has_unreads，群私聊只给 unread_count，都没有就看 latest 是否晚于 last_read。"""
+    out = {}
+    for key in COUNT_KEYS:
+        for c in counts.get(key) or []:
+            last_read, latest = _ts(c.get("last_read")), _ts(c.get("latest"))
+            if last_read <= 0 or not c.get("id"):
+                continue
+            if "has_unreads" in c:
+                unread = bool(c["has_unreads"])
+            elif "unread_count" in c:
+                unread = bool(c["unread_count"])
+            else:
+                unread = latest > last_read
+            out[c["id"]] = {"last_read": datetime.fromtimestamp(last_read, timezone.utc).isoformat(),
+                            "has_unread": unread, "mentions": int(c.get("mention_count") or 0)}
+    return out
+
+
+def merge_read_state(into: dict, new: dict) -> None:
+    """企业版下同一个会话会出现在几个 workspace 里：取读得最靠后的那份。"""
+    for cid, state in new.items():
+        if cid not in into or state["last_read"] > into[cid]["last_read"]:
+            into[cid] = state
 
 
 def configured_workspaces() -> list[str] | None:
@@ -407,7 +448,7 @@ def has_new_replies(m, since):
 
 
 def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest=None, skipped=None,
-            context_todo=None):
+            context_todo=None, quick=False):
     """返回 {(会话ID, ts): (会话, 消息, 原因集合)}。
 
     只处理 `scopes` 里选中的会话；`watched` 记录我参与 / 被 @ 的 thread（只对 related 频道）。
@@ -415,6 +456,8 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
     `latest`：会话最后一条消息的时间；早于 since 的会话本轮不拉历史（首轮除外），跳过的记进 `skipped`。
     增量轮本来就只拉 since 之后的消息、旧 thread 的新回复靠搜索和 watched，所以跳过不会少采。
     `context_todo`：上一轮没拉完的上下文请求（游标里带过来）；本轮拉不完的原地留下，由调用方写回游标。
+    `quick`：get_unread 要的快速轮。只拉 users.counts 明确说 since 之后有新消息的会话；不搜索、
+    不跟 thread、不拉上下文，这些留给定时的完整轮。
     """
     latest = latest or {}
     after = (since - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -443,6 +486,8 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
             continue
         scanned.add(cid)
         c = convs[cid]
+        if quick and cid not in latest:
+            continue                                     # 不知道有没有新消息的会话留给完整轮
         if not first_run and cid in latest and latest[cid] < since.timestamp():
             if skipped is not None:
                 skipped.add(cid)
@@ -456,6 +501,14 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
 
     # 之前记下的、我参与过的 thread（只跟 related 频道）开头就知道，和拉历史、搜索同时跑：
     # Throttle 按接口限速，三段串行时一轮 50 秒，并行后取最慢的一段（2026-10-28）
+    if quick:
+        histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", channel=job[0],
+                                                            oldest=job[2], limit=200)), jobs)
+        for (cid, c, _, kind), messages in zip(jobs, histories):
+            for m in messages:
+                if kind == "dm" or float(m["ts"]) >= since.timestamp():
+                    hits.setdefault((cid, m["ts"]), (c, m, set()))[2].add(kind)
+        return hits
     early = []
     for key in list(watched):
         cid, tts = key.split(":", 1)
@@ -621,6 +674,13 @@ def main():
     except RateLimited as e:          # 同上：不推进游标，下一轮重试
         emit({"type": "error", "message": f"Slack 限流：{e}"})
         sys.exit(1)
+    except StaleToken as e:           # 快速轮没验证缓存的 token：报错退出，完整轮会重新取
+        emit({"type": "error", "message": str(e)})
+        sys.exit(1)
+
+
+class StaleToken(Exception):
+    pass
 
 
 def run():
@@ -628,9 +688,13 @@ def run():
     started = datetime.now(timezone.utc)
     since = since_for(started, cursor)
     scopes = load_scopes()
+    # 快速轮（get_unread 现查）：缓存的 token 不先验证（省一次 auth.test）、不限速（总共只有几次请求）、
+    # 不交游标。还没跑过完整轮就没什么可快的，照常跑完整轮
+    quick = os.environ.get("MEMLOG_QUICK") == "1" and bool(cursor.get("last_run")) and BACKFILL_DAYS <= 0
     try:
         cookie = d_cookie()
-        tokens = get_tokens(cookie, configured_workspaces())
+        only = configured_workspaces()
+        tokens = (load_cached_tokens(only) if quick else None) or get_tokens(cookie, only)
     except AuthError as e:
         emit({"type": "error", "message": str(e)})
         emit({"type": "alert", "key": "auth",
@@ -644,47 +708,66 @@ def run():
     watched = prune_watched(cursor.get("watched", {}), time.time())
     context_todo = list(cursor.get("context_todo") or [])
     seen, scanned, users, throttle = set(), set(), load_users_cache(), Throttle()
+    if quick:
+        throttle.DEFAULT_GAP = 0.0
     stats, latest, skipped = CallStats(), {}, set()
     reported: set[str] = set()
     try:
         _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
-                     seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo)
+                     seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick)
     finally:
         print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
-                            context_left=len(context_todo)),
+                            context_left=len(context_todo), **({"quick": 1} if quick else {})),
               file=sys.stderr, flush=True)
 
 
-def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
-                 seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo):
-    # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
-    # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
-    spaces = []
-    for token in tokens:
-        slack = Slack(token, cookie, users=users, throttle=throttle, stats=stats)
-        auth = slack.api("auth.test")
-        convs = {c["id"]: c for c in slack.paged(
+def _setup(slack):
+    """一个 workspace 开头的三次请求（我是谁、有哪些会话、各会话的最新 / 已读时间）同时发：
+    互不依赖，串行要约 2.8 秒，并行约 1.1 秒。"""
+    def conversations():
+        return {c["id"]: c for c in slack.paged(
             "users.conversations", "channels",
             types="public_channel,private_channel,mpim,im", exclude_archived="true", limit=200)}
-        for cid, ts in latest_by_conversation(slack).items():
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [pool.submit(slack.api, "auth.test"), pool.submit(conversations), pool.submit(fetch_counts, slack)]
+        return [j.result() for j in jobs]
+
+
+def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
+                 seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False):
+    # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
+    # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
+    spaces, read = [], {}
+    for token in tokens:
+        slack = Slack(token, cookie, users=users, throttle=throttle, stats=stats)
+        auth, convs, counts = _setup(slack)
+        if quick and not auth.get("ok"):           # 完整轮的 token 在 get_tokens 里验证过了
+            raise StaleToken(f"Slack token 失效（{auth.get('error')}），等下一个完整轮重新取")
+        for cid, ts in latest_by_conversation(slack, counts).items():
             latest[cid] = max(ts, latest.get(cid, 0.0))
+        merge_read_state(read, read_state(counts))
         spaces.append((slack, auth, convs))
+    if read:
+        # 已读位置先交出去：后面拉消息时断网，这份照样留下。接口没给（出错）时不交，保留上一轮的
+        emit({"type": "meta", "key": "read", "value": {"at": started.isoformat(), "conversations": read}})
     for slack, auth, convs in spaces:
-        warm_dm_names(slack, convs)
-        for cid, c in convs.items():
-            if cid in reported:
-                continue
-            reported.add(cid)
-            emit({"type": "conversation", "conversation": conversation_of(c, slack.name)})
-        for (cid, ts), (c, m, reasons) in collect(slack, auth["user_id"], since, first_run, watched,
-                                                  scanned, convs, scopes, latest, skipped, context_todo).items():
+        if not quick:
+            warm_dm_names(slack, convs)
+            for cid, c in convs.items():
+                if cid in reported:
+                    continue
+                reported.add(cid)
+                emit({"type": "conversation", "conversation": conversation_of(c, slack.name)})
+        for (cid, ts), (c, m, reasons) in collect(slack, auth["user_id"], since, first_run, watched, scanned, convs,
+                                                  scopes, latest, skipped, context_todo, quick=quick).items():
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
             emit({"type": "event", "event": to_event(m, c, auth["user_id"], auth["team"], slack.name, reasons)})
     save_users_cache(users)
-    emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched,
-                                      "context_todo": context_todo}})
+    if not quick:                                  # 快速轮不交游标：下一个完整轮照常从原位置采
+        emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched,
+                                          "context_todo": context_todo}})
 
 
 if __name__ == "__main__":

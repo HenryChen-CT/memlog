@@ -34,7 +34,7 @@ def test_qq_private_message_is_waiting_until_i_reply(memlog_env):
 
 def test_assigned_ticket_todo_until_worked_on(memlog_env):
     s = Store()
-    put(s, "j1", "Leo Ming assigned PRJ-109 [UAT][AFTER]Sync settings from parent project from Leo Ming ⟶ you",
+    put(s, "j1", "Luca Ming assigned PRJ-109 [UAT][AFTER]Sync settings from parent project from Luca Ming ⟶ you",
         source="slack", conv="dm:Jira", kind="dm", actor="Jira", extra={"is_bot": True})
     text = get_todo(s)
     assert "PRJ-109 [UAT][AFTER]Sync settings from parent project（" in text      # 标题里的 from 不能截掉
@@ -68,7 +68,7 @@ def test_reassigned_away_or_closed_ticket_is_not_todo(memlog_env):
                       "from Unassigned ⟶ you", "2026-10-22T12:00:00+00:00")
     assert "还没动的 ticket（3 个）" in get_todo(s)
     jira_bot(s, "j4", "Owen Jiayi assigned PRJ-110 Audit page: show recent changes… "
-                      "from you ⟶ Leo Ming", "2026-10-23T01:00:00+00:00")
+                      "from you ⟶ Luca Ming", "2026-10-23T01:00:00+00:00")
     jira_bot(s, "j5", "Owen Jiayi transitioned PRJ-106 [UAT][AFTER] clean up stale items from To Do ⟶ Cancelled",
              "2026-10-23T01:10:00+00:00")
     text = get_todo(s)
@@ -82,10 +82,10 @@ def test_jira_comment_mentioning_me_waits_for_reply(memlog_env):
     put(s, "PRJ-101:comment:2", "@Rowan Pak earlier note", source="jira", conv="PRJ-101", kind="ticket",
         thread="PRJ-101", actor="Rowan Pak", me=True, ts="2026-10-21T01:00:00+00:00")
     jira = dict(source="jira", conv="PRJ-101", kind="ticket", thread="PRJ-101", actor="Ethan Harper")
-    put(s, "PRJ-101:comment:3", "@Grace Zhou @Rowan Pak: five questions before they go to QA", **jira)
-    put(s, "PRJ-101:comment:4", "@Grace Zhou unrelated follow-up", ts="2026-10-23T02:20:00+00:00", **jira)
+    put(s, "PRJ-101:comment:3", "@Gwen Zhou @Rowan Pak: five questions before they go to QA", **jira)
+    put(s, "PRJ-101:comment:4", "@Gwen Zhou unrelated follow-up", ts="2026-10-23T02:20:00+00:00", **jira)
     text = get_todo(s)
     assert "five questions" in text and "unrelated follow-up" not in text
-    put(s, "PRJ-101:comment:5", "the list is owned by Grace", source="jira", conv="PRJ-101", kind="ticket",
+    put(s, "PRJ-101:comment:5", "the list is owned by Gwen", source="jira", conv="PRJ-101", kind="ticket",
         thread="PRJ-101", actor="Rowan Pak", me=True, ts="2026-10-23T03:00:00+00:00")
     assert "待我回复（0 条）" in get_todo(s)

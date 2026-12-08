@@ -48,21 +48,31 @@ def index_row(db, rowid: int, content_hash: str, text, conv_name, actor_name) ->
                "on conflict(rowid) do update set hash = excluded.hash", (rowid, content_hash))
 
 
-def sync(db, limit: int = 5000) -> int:
-    """补建缺失 / 内容变了的，删掉已删除事件的索引。返回处理条数。"""
+SYNC_BATCH = 200            # 每写这么多条 commit 一次，把写锁让出来
+
+
+def sync(db, limit: int = 5000, batch: int = SYNC_BATCH) -> int:
+    """补建缺失 / 内容变了的，删掉已删除事件的索引。返回处理条数。
+
+    两次查询各扫一遍全表，都在写之前做完；写分小批提交。原来先删再扫：只要有一条要删的，后面那次全表扫描
+    就拿着写锁（2026-12-01 库的缓存是冷的，这一步跑了 468 秒和 869 秒，期间三轮采集因为等不到锁作废）。"""
     gone = [r[0] for r in db.execute(
         "select s.rowid from events_bigram_src s left join events e on e.rowid = s.rowid "
         "where e.rowid is null limit ?", (limit,))]
-    for rowid in gone:
-        db.execute("delete from events_bigram where rowid = ?", (rowid,))
-        db.execute("delete from events_bigram_src where rowid = ?", (rowid,))
     todo = db.execute(
         "select e.rowid, e.content_hash, e.text, e.conv_name, e.actor_name from events e "
         "left join events_bigram_src s on s.rowid = e.rowid "
         "where s.rowid is null or s.hash != e.content_hash limit ?", (limit,)).fetchall()
-    for r in todo:
-        index_row(db, r[0], r[1], r[2], r[3], r[4])
-    db.commit()
+    batch = max(1, batch)
+    for i in range(0, len(gone), batch):
+        for rowid in gone[i:i + batch]:
+            db.execute("delete from events_bigram where rowid = ?", (rowid,))
+            db.execute("delete from events_bigram_src where rowid = ?", (rowid,))
+        db.commit()
+    for i in range(0, len(todo), batch):
+        for r in todo[i:i + batch]:
+            index_row(db, r[0], r[1], r[2], r[3], r[4])
+        db.commit()
     return len(gone) + len(todo)
 
 

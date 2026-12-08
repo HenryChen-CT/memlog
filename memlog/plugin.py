@@ -91,7 +91,10 @@ class Handler:
             conv = msg.get("conversation") or {}
             unit = conv.get("unit") if isinstance(conv.get("unit"), dict) else conv
             if unit.get("id") and unit.get("name") and unit.get("kind"):
-                self.whitelist.allowed_unit(self.m.name, unit)     # 让列表里先出现这个单元
+                allowed, _ = self.whitelist.allowed_unit(self.m.name, unit)
+                if (allowed and conv.get("id") != unit["id"]
+                        and all(isinstance(conv.get(k), str) and conv[k] for k in ("id", "name", "kind"))):
+                    self.store.touch_conversation(self.m.name, conv, "allowed")
         elif kind == "delete":
             # 插件删自己之前交过的事件（如 Murmur 重新转写后消失的句子）。只能删自己这个来源的；
             # 不看白名单：删自己的数据不涉及隐私边界，取消勾选之后也该删得掉。
@@ -231,24 +234,34 @@ def foreground(command: list[str]) -> list[str]:
     return FOREGROUND + list(command) if os.path.exists(TASKPOLICY) else list(command)
 
 
-def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent: bool = False) -> dict:
+QUICK_TIMEOUT = 60          # 快速轮最多跑这么久
+
+
+def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent: bool = False,
+             quick: bool = False) -> dict:
     """跑一轮 poll 插件。返回入库统计，另带 `outcome`：ok / partial / failed / timeout / killed，
     供核心决定下一轮什么时候跑（失败很快重试，见 Supervisor._run_poll）。
-    urgent：MCP refresh_sources 请求的这一轮，插件跳出后台限速跑（见 foreground）。"""
+    urgent：MCP refresh_sources 请求的这一轮，插件跳出后台限速跑（见 foreground）。
+    quick：get_unread 要的快速轮（MEMLOG_QUICK=1）：插件只采有新消息的会话和已读位置，不交游标，
+    所以下一个完整轮照常从原位置采；快速轮成功不记 last_ok，免得盖住完整轮一直失败的情况。"""
     handler = Handler(m, store, whitelist, alert)
     timed_out = False
     started = time.monotonic()
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
-        command = foreground(m.command) if urgent else m.command
-        proc = subprocess.Popen(command, cwd=m.dir, env=plugin_env(m, store.get_cursor(m.name)),
-                                stdout=subprocess.PIPE, stderr=log, text=True)
+        command = foreground(m.command) if urgent or quick else m.command
+        env = plugin_env(m, store.get_cursor(m.name))
+        timeout = m.timeout
+        if quick:
+            env["MEMLOG_QUICK"] = "1"
+            timeout = min(m.timeout, QUICK_TIMEOUT)
+        proc = subprocess.Popen(command, cwd=m.dir, env=env, stdout=subprocess.PIPE, stderr=log, text=True)
         try:
-            out, _ = proc.communicate(timeout=m.timeout)
+            out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             proc.kill()
             out, _ = proc.communicate()
-            store.health_update(m.name, last_error=f"timeout after {m.timeout}s", last_error_at=now())
+            store.health_update(m.name, last_error=f"timeout after {timeout}s", last_error_at=now())
     lines = [line for line in out.splitlines() if line.strip()]
     handler.batch_threads = _batch_threads(lines)
     for line in lines:
@@ -257,7 +270,8 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
     if proc.returncode == 0:
         if handler.cursor is not None:
             store.set_cursor(m.name, handler.cursor)
-        store.health_update(m.name, last_ok=now())
+        if not quick:
+            store.health_update(m.name, last_ok=now())
         outcome = "ok"
     elif proc.returncode == PARTIAL_EXIT:
         if handler.cursor is not None:
@@ -278,5 +292,5 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
     if handler.error and outcome != "ok":
         stats = f"{stats} 原因：{handler.error}".strip()
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
-        log.write(f"[core] {now()} {m.name}{"（立即采集）" if urgent else ""} {outcome} 用时 {time.monotonic() - started:.1f}s {stats}\n")
+        log.write(f"[core] {now()} {m.name}{"（快速）" if quick else "（立即采集）" if urgent else ""} {outcome} 用时 {time.monotonic() - started:.1f}s {stats}\n")
     return {**handler.stats, "outcome": outcome}

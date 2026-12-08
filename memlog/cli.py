@@ -65,13 +65,13 @@ def main(argv=None) -> int:
     once.add_argument("plugin")
     sub.add_parser("status", help="查看各源健康状态")
     sub.add_parser("doctor", help="一次检查采集、检索、hook / MCP 接线是否正常")
-    sub.add_parser("mcp", help="以 stdio 运行 MCP 服务（Claude Code 调用）")
+    sub.add_parser("mcp", help="以 stdio 运行 MCP 服务（agent 调用）")
     f = sub.add_parser("forget", help="彻底删除某个源 / 会话 / 时间段的数据")
     f.add_argument("--source", required=True)
     f.add_argument("--conversation")
     f.add_argument("--before", help="ISO 时间，删除此前的数据")
     f.add_argument("--dry-run", action="store_true")
-    sub.add_parser("whitelist-sync", help="立即同步 Obsidian 白名单")
+    sub.add_parser("whitelist-sync", help="立即同步白名单文件（<vault>/memlog/白名单.md）")
     sub.add_parser("whitelist-migrate",
                    help="统一白名单迁移：把 Slack / Jira / agent session 已有单元迁移为已勾选（先自动备份）")
     wl = sub.add_parser("whitelist", help="勾选 / 取消某个 QQ、微信会话（菜单栏调用）")
@@ -89,7 +89,12 @@ def main(argv=None) -> int:
     wm = sub.add_parser("whitelist-mentions", help="没勾选的会话里 @我 的消息也采（拉黑的除外）")
     wm.add_argument("source")
     wm.add_argument("state", choices=["on", "off"])
-    us = sub.add_parser("usage", help="使用报告：MCP 调用次数、搜空比例、hook 注入（M4 复盘用）")
+    ur = sub.add_parser("unread", help="我还没读的消息（按客户端记的已读位置；和 MCP 的 get_unread 一样）")
+    ur.add_argument("--source", help="只看某个来源：slack / qq")
+    ur.add_argument("--per-conversation", type=int, default=10, help="每个会话最多列最近几条")
+    ur.add_argument("--no-refresh", action="store_true", help="不现查，直接用上一次采到的状态")
+    ur.add_argument("--json", action="store_true", help="输出 JSON（菜单栏面板用；每个会话最多 3 条）")
+    us = sub.add_parser("usage", help="使用报告：MCP 调用次数、搜空比例、hook 注入")
     us.add_argument("--days", type=int, default=7)
     ev = sub.add_parser("eval-search", help="检索回归：冻结快照上重放真实查询，和基线比较（改检索前后跑）")
     ev.add_argument("action", choices=["freeze", "run"])
@@ -98,20 +103,34 @@ def main(argv=None) -> int:
     so = sub.add_parser("source", help="启用 / 停用某个数据源（菜单栏调用）")
     so.add_argument("name")
     so.add_argument("state", choices=["on", "off"])
-    st = sub.add_parser("setting", help="改菜单栏设置：notifications / summary on|off，daily_at HH:MM")
-    st.add_argument("key", choices=["notifications", "summary", "daily_at"])
+    st = sub.add_parser("setting", help="改菜单栏设置：notifications / summary on|off，daily_at HH:MM，"
+                                        "llm_provider copilot|deepseek|claude-code|anthropic|vertex，llm_model 模型名（default = 该来源默认）")
+    st.add_argument("key", choices=["notifications", "summary", "daily_at", "llm_provider", "llm_model"])
     st.add_argument("value")
+    lk = sub.add_parser("llm-key", help="把模型来源的 API key 存进钥匙串（从标准输入读，不回显、不进配置文件）")
+    lk.add_argument("provider", choices=["deepseek"])
+    lk.add_argument("--clear", action="store_true", help="删掉钥匙串里的 key")
+    lk.add_argument("--check", action="store_true", help="只看有没有（退出码 0 = 有）")
+    sub.add_parser("llm-test", help="用当前的模型来源发一句话试试，报告用时（界面的「测试连接」）")
     pz = sub.add_parser("pause", help="暂停全部采集（15m / 1h / forever）")
     pz.add_argument("duration", choices=sorted(PAUSE_MINUTES))
     sub.add_parser("resume", help="恢复采集")
-    au = sub.add_parser("audit", help="M1 抽查：对照当前窗口检查 QQ / 微信采集结果")
+    au = sub.add_parser("audit", help="抽查：对照当前窗口检查 QQ / 微信采集结果（需要对应的插件）")
     au.add_argument("source", choices=["qq", "wechat"])
     au.add_argument("--minutes", type=int, default=60)
-    cm = sub.add_parser("compare-models", help="M3：同一天的数据对比几个总结模型，报告写进 Obsidian")
+    cm = sub.add_parser("compare-models", help="同一天的数据对比几个归类模型，报告写进 vault")
     cm.add_argument("--date", required=True, help="本地日期 YYYY-MM-DD")
     cm.add_argument("--models", nargs="+", default=["claude-opus-5-5", "claude-sonnet-5-5"])
-    sm = sub.add_parser("summarize", help="M3：立即补跑小时摘要 / 日报（--since 把起点提前，用于回填）")
+    sm = sub.add_parser("summarize", help="立即补跑每小时的归类（--since 把起点提前，用于回填）")
     sm.add_argument("--since", help="本地日期 YYYY-MM-DD；从这一天 0 点重新开始总结")
+    from memlog import wiring
+    wi = sub.add_parser("install", help="把 memlog 接进 agent：注册 MCP、加主动注入 hook（不给名字 = 本机装了的全部）")
+    wi.add_argument("agents", nargs="*", choices=[[], *wiring.AGENTS], metavar="agent",
+                    help=" / ".join(wiring.AGENTS))
+    wi.add_argument("--no-hooks", action="store_true", help="只注册 MCP，不加 hook")
+    wu = sub.add_parser("uninstall", help="把 memlog 从 agent 里撤掉（MCP 和 hook；不动后台任务和数据）")
+    wu.add_argument("agents", nargs="*", choices=[[], *wiring.AGENTS], metavar="agent",
+                    help=" / ".join(wiring.AGENTS))
     inst = sub.add_parser("install-launchd", help="安装并启动核心与传感器的 LaunchAgent")
     inst.add_argument("--only", nargs="+", help="只安装这些（如 com.memlog.daemon）")
     sub.add_parser("uninstall-launchd", help="停止并移除所有 LaunchAgent")
@@ -158,6 +177,13 @@ def main(argv=None) -> int:
         from memlog import settings
         settings.set_mention_anywhere(args.source, args.state == "on")
         print(f"{args.source} 没勾选的会话里 @我 的消息：{'也采（拉黑的除外）' if args.state == 'on' else '不采'}")
+    elif args.cmd == "unread":
+        from memlog.unread import as_data, build
+        if args.json:
+            import json
+            print(json.dumps(as_data(Store().db, refresh=not args.no_refresh), ensure_ascii=False))
+        else:
+            print(build(Store().db, source=args.source, per_conv=args.per_conversation, refresh=not args.no_refresh))
     elif args.cmd == "usage":
         from memlog.usage import report
         print(report(args.days))
@@ -182,6 +208,34 @@ def main(argv=None) -> int:
             print(e)
             return 1
         print(f"{args.key} = {args.value}")
+    elif args.cmd == "llm-key":
+        from memlog import config
+        if args.check:
+            have = bool(config.llm_key(args.provider))
+            print(f"{args.provider} key：{'已保存' if have else '没有'}")
+            return 0 if have else 1
+        key = None if args.clear else sys.stdin.readline().strip()
+        if not args.clear and not key:
+            print("没有读到 key（从标准输入读一行）")
+            return 1
+        try:
+            config.set_llm_key(args.provider, key)
+        except (ValueError, RuntimeError) as e:
+            print(e)
+            return 1
+        print(f"{args.provider} key 已{'删除' if args.clear else '保存到钥匙串'}")
+    elif args.cmd == "llm-test":
+        import time
+        from memlog.llm import LLMError, from_config, selection
+        provider, model = selection()
+        started = time.monotonic()
+        try:
+            reply = from_config().complete("你在做连接测试。", "只回答两个字：正常", max_tokens=64)
+        except LLMError as e:
+            print(f"失败 · {provider} · {model} · {e}")
+            return 1
+        print(f"正常 · {provider} · {reply.model or model} · {time.monotonic() - started:.1f} 秒 · "
+              f"回复：{' '.join(reply.text.split())[:40]}")
     elif args.cmd == "pause":
         from memlog import pause
         p = pause.start(PAUSE_MINUTES[args.duration])
@@ -236,6 +290,17 @@ def main(argv=None) -> int:
         print(compare_day(Store(), {m: from_config(model=m) for m in args.models}, args.date))
     elif args.cmd == "summarize":
         return summarize(args.since)
+    elif args.cmd in ("install", "uninstall"):
+        if not (args.agents or wiring.detected()):
+            print("本机没找到 Claude Code、Cursor 或 Codex 的配置目录；装好其中一个再运行，"
+                  f"或者指定名字：memlog {args.cmd} {' | '.join(wiring.AGENTS)}")
+            return 1
+        lines = (wiring.install(args.agents, hooks=not args.no_hooks) if args.cmd == "install"
+                 else wiring.uninstall(args.agents))
+        print("\n".join(lines))
+        if args.cmd == "install":
+            print("已经开着的 agent 会话要重开（或重连 MCP）才能用上。")
+        return 1 if any(line.startswith("❌") for line in lines) else 0
     elif args.cmd == "install-launchd":
         install_launchd(args.only)
     elif args.cmd == "uninstall-launchd":

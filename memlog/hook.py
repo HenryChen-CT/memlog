@@ -1,4 +1,4 @@
-"""Claude Code hook：对话里出现 ticket 时，主动注入 memlog 里的原始记录（像 deja 的 recall 一样）。
+"""agent 的 hook（Claude Code / Cursor / Codex）：对话里出现 ticket 时，主动注入 memlog 里的原始记录（像 deja 的 recall 一样）。
 
 memlog 原来只能等 agent 调 MCP，实际很少被调用（2026-10-22 统计：正常工作中只有 2 个会话调过）。
 用户定的方向是做成像 deja 那样的数据整合层，所以只注入原文和出处，不注入机器总结。
@@ -13,9 +13,10 @@ memlog 原来只能等 agent 调 MCP，实际很少被调用（2026-10-22 统计
 同一会话里同一个 ticket 只注入一次；不列当前会话自己；只读本地库、不访问网络。
 任何异常都静默退出（exit 0、不输出），不能挡住对话。
 
-用法（~/.claude/settings.json 的 hooks）：
+接线由 ``memlog install`` 写进各 agent 的配置（见 memlog/wiring.py），命令是：
   {repo}/.venv/bin/python -I -m memlog.hook session-start
   {repo}/.venv/bin/python -I -m memlog.hook prompt
+三家的输入输出都按 Claude Code 的格式走；Cursor 的会话 id 叫 conversation_id、目录在 workspace_roots 里。
 """
 import json
 import re
@@ -47,6 +48,17 @@ DRY_RUN = ("dryrun", "test")                          # 手工试跑的 session_
 def typed_text(prompt: str) -> str:
     """用户这次自己写的字：去掉后台任务通知、IDE 附带内容等标签块，以及文件路径。"""
     return PATH.sub(" ", NOT_TYPED.sub(" ", prompt or ""))
+
+
+def session_of(payload: dict) -> str:
+    """会话 id：Claude Code / Codex 是 session_id，Cursor 是 conversation_id。"""
+    return str(payload.get("session_id") or payload.get("conversation_id") or "")
+
+
+def cwd_of(payload: dict) -> str:
+    """当前目录：Cursor 不给 cwd，项目目录在 workspace_roots 里。"""
+    roots = payload.get("workspace_roots")
+    return str(payload.get("cwd") or (roots[0] if isinstance(roots, list) and roots else "") or "")
 
 
 def in_worktree(cwd: str) -> bool:
@@ -191,14 +203,14 @@ def build(event: str, payload: dict) -> tuple[str, list[str]]:
     prefixes = known_prefixes()
     if not prefixes:
         return "", []
-    session = str(payload.get("session_id") or "")
+    session = session_of(payload)
     if event == "prompt":
         typed = typed_text(payload.get("prompt") or "")
         if "memlog" in typed.lower():
             return "", []
         keys = tickets_in(typed, prefixes)
     else:
-        cwd = str(payload.get("cwd") or "")
+        cwd = cwd_of(payload)
         keys = tickets_in(cwd, prefixes)
         if in_worktree(cwd):
             keys += tickets_in(git_branch(cwd), prefixes)
@@ -240,7 +252,7 @@ def main(argv=None) -> int:
         sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}},
                                     ensure_ascii=False))
         from memlog.usage import log
-        session = str(payload.get("session_id") or "")
+        session = session_of(payload)
         log("hook", event=event, tickets=keys, bytes=len(text.encode()), session=session,
             trigger=payload.get("source") or event, **({"dry_run": True} if session.startswith(DRY_RUN) else {}))
     except Exception:  # noqa: BLE001  hook 出错不能挡住对话

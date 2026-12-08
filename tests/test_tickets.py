@@ -24,7 +24,7 @@ def prefixes(*keys):
     f.write_text(json.dumps(list(keys)))
 
 
-def ev(id, ts, text, source="slack", conv="team-chat", kind="private", thread=None, actor="Sam Ortiz"):
+def ev(id, ts, text, source="slack", conv="team-chat", kind="private", thread=None, actor="Seth Ortiz"):
     return Event(id=id, source=source, conversation={"id": conv, "name": conv, "kind": kind}, ts=ts,
                  actor={"id": actor, "name": actor}, text=text, thread_id=thread)
 

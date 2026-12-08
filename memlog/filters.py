@@ -72,8 +72,19 @@ def dev_project(sep: str = "-") -> str:
 SESSION_EXCLUDED_PROJECTS = (dev_project(),)
 
 
-def session_project_excluded(project: str) -> bool:
+def extra_excluded() -> list[str]:
+    """用户自己要排除的项目（项目名的一部分就行）：config.toml 的 [session] exclude，加上环境变量
+    MEMLOG_SESSION_EXCLUDE（逗号分隔）。写在配置文件里，后台进程和各 agent 起的 MCP 服务才都读得到。"""
     import os
-    extra = [p for p in os.environ.get("MEMLOG_SESSION_EXCLUDE", "").split(",") if p]
+    from memlog import config
+    try:
+        own = config.load().get("session", {}).get("exclude") or []
+    except Exception:  # noqa: BLE001  配置文件写坏了不能让采集和检索跟着坏
+        own = []
+    env = [p for p in os.environ.get("MEMLOG_SESSION_EXCLUDE", "").split(",") if p]
+    return [str(p) for p in (*own, *env) if p]
+
+
+def session_project_excluded(project: str) -> bool:
     name = (project or "").replace("/", "-")
-    return any(p in name for p in (*SESSION_EXCLUDED_PROJECTS, *extra))
+    return any(p.replace("/", "-") in name for p in (*SESSION_EXCLUDED_PROJECTS, *extra_excluded()))

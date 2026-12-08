@@ -17,7 +17,7 @@ def test_status_change_and_comment_events():
          "items": [{"field": "status", "fromString": "a", "toString": "b"}]},
     ]}}
     comments = [{"id": "77", "updated": "2026-10-20T11:00:00.000+0800",
-                 "author": {"accountId": "bob", "displayName": "Bob"},
+                 "author": {"accountId": "noah", "displayName": "Noah"},
                  "body": {"type": "doc", "content": [{"type": "paragraph", "content": [
                      {"type": "text", "text": "看下 "}, {"type": "mention", "attrs": {"text": "@Rowan Park"}}]}]}}]
     evs = jp.events_from_issue(issue, comments, since=datetime(2026, 10, 19, tzinfo=timezone.utc), me_id="me")

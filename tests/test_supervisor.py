@@ -162,6 +162,54 @@ def test_refresh_request_runs_poll_now_and_reports(memlog_env, monkeypatch):
     assert sup.next_poll["qqdb"] > time.time() + 800              # 跑过就重新计周期
 
 
+def test_quick_request_runs_now_without_touching_the_schedule(memlog_env, monkeypatch):
+    # get_unread 的快速轮：马上跑、告诉插件 quick，不重排定时的完整轮，失败也不算进重试
+    import time
+    from memlog import refresh, supervisor
+    from memlog.plugin import Manifest
+    slack = Manifest(name="slack", kind="poll", command=["true"], dir=Path("."), interval=900)
+    monkeypatch.setattr(supervisor, "discover", lambda: [slack])
+    sup = supervisor.Supervisor(sensors=type("S", (), {"stop": lambda *a, **k: None,
+                                                       "start": lambda *a, **k: None})())
+    seen = []
+    monkeypatch.setattr(supervisor, "run_poll",
+                        lambda *a, **k: seen.append((k.get("urgent"), k.get("quick"))) or {"outcome": "failed"})
+    due = time.time() + 600
+    sup.next_poll["slack"] = due
+    rid = refresh.request("slack", quick=True)
+    assert refresh.is_quick(rid) and not refresh.is_quick(refresh.request("jira")) and not refresh.is_quick(None)
+    sup.tick()
+    sup.running_polls["slack"].join(timeout=5)
+    assert seen == [(True, True)]
+    assert refresh.wait({"slack": rid}, timeout=1)["slack"]["outcome"] == "failed"
+    assert sup.next_poll["slack"] == due and sup.poll_failures["slack"] == 0
+
+
+def test_nudge_only_signals_a_core_that_just_said_it_can_be_woken(memlog_env):
+    import signal
+    from memlog import refresh
+    sent = []
+    kill = lambda pid, sig: sent.append((pid, sig))
+    assert refresh.nudge(kill=kill) is False                              # 没有心跳
+    refresh.beat([], clock=lambda: 1000.0)
+    assert refresh.nudge(clock=lambda: 1001.0, kill=kill) is False        # 旧版核心：没装处理函数，发了会把它结束掉
+    refresh.beat([], clock=lambda: 1000.0, wake=True)
+    assert refresh.nudge(clock=lambda: 1030.0, kill=kill) is False        # 心跳太旧：进程号可能已经是别人的
+    assert refresh.nudge(clock=lambda: 1001.0, kill=kill) is True
+    import os
+    assert sent == [(os.getpid(), signal.SIGUSR1)]
+
+
+def test_quick_poll_sets_env_and_leaves_last_ok_alone(memlog_env):
+    from memlog.plugin import load_manifest, run_poll
+    s = Store()
+    m = load_manifest(Path(__file__).parent / "fixtures/plugins/echo")
+    assert run_poll(m, s, Whitelist(s, set()), quick=True)["outcome"] == "ok"
+    assert not any(r["last_ok"] for r in s.health() if r["plugin"] == "echo")
+    run_poll(m, s, Whitelist(s, set()))
+    assert next(r for r in s.health() if r["plugin"] == "echo")["last_ok"]
+
+
 def test_refresh_wait_times_out_when_nobody_claims(memlog_env):
     from memlog import refresh
     rid = refresh.request("slack")
