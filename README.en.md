@@ -22,6 +22,12 @@ Collects your work Slack chats and Jira activity into one local store, so agents
 | **Menu bar** | A panel with source status, unread messages, the whitelist and settings, plus one-click pause / resume of collection. |
 | **Whitelist** | A single Markdown file where you tick each conversation as "skip / all / relevant to me". By default only messages that @-mention you are collected; everything else is collected only after you tick it. |
 
+## Architecture
+
+![memlog architecture](docs/diagrams/architecture.en.svg)
+
+A background core process starts each plugin on a timer and reads the JSON lines it prints. Every message passes the whitelist first, and only what is allowed is written to the local SQLite store. On the agent side, each agent starts its own MCP server, which reads that store directly; the hook adds the related chat text to the context when you mention a ticket key. Everything inside the frame runs on your Mac, and raw chat text leaves the machine only if you turn on LLM classification.
+
 ## Where the data goes
 
 - **Everything stays on your machine by default**: the database is in `~/Library/Application Support/memlog/`, and the whitelist and other files are in `~/memlog-vault/` (change them with the environment variables `MEMLOG_HOME` and `MEMLOG_VAULT`).
@@ -80,7 +86,7 @@ To collect only some workspaces: set `[slack] workspaces = ["name or team id or 
 
 ## Optional: deja (agent session history)
 
-memlog handles "people and events" (chats, tickets); the history of code and errors is left to [deja-vu](https://github.com/vshulcz/deja-vu), which indexes your past sessions in Claude Code, Codex, and Cursor. With deja installed, memlog search gains a "session" layer of results, and `get_context("session:<id>")` can open a session directly.
+memlog handles "people and events" (chats, tickets); the history of code and errors is left to [deja-vu](https://github.com/vshulcz/deja-vu), which indexes your past sessions in Claude Code, Codex, and Cursor. The two stay separate: to search session content, use deja's own tools (`deja install --auto` wires it into your agents). With deja installed, memlog gains one thing: `get_context("session:<id>")` opens the digest of that session by its id. memlog's own search results do not include agent sessions: that needs the author's private agent-session plugin, which is not in the open-source version.
 
 ```bash
 brew install vshulcz/tap/deja-vu
@@ -88,11 +94,15 @@ brew install vshulcz/tap/deja-vu
 
 > ⚠️ The official Homebrew repository has another package also named `deja` (a zsh completion tool, unrelated), and the two compete for the same command name. **Always use the command above with the tap**; `brew install deja` installs the wrong one.
 
-memlog builds a separate index for deja (about 80MB, under the memlog data directory), so it does not contend for locks with your own deja. Everything works without deja, just without the session layer.
+memlog builds a separate index for deja (about 80MB, under the memlog data directory), so it does not contend for locks with your own deja. Everything works without deja; you just cannot open a session by its id.
 
 ## Install
 
 **Let your agent install it (recommended)**: clone this repo, open Claude Code, Cursor or Codex in the repo directory, and say "install memlog for me". It reads [AGENTS.md](AGENTS.md) and follows [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step (the guide is in Chinese; an agent can follow it in any language). A few steps need you in person, mainly: clicking "Always Allow" on the Keychain prompt, choosing which channels to collect, and (with Codex) confirming the hooks.
+
+![How an agent installs memlog](docs/diagrams/install.en.svg)
+
+The top row is what the agent runs itself; the bottom row is where it needs you in person.
 
 **Install it yourself**:
 

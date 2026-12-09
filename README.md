@@ -22,6 +22,12 @@
 | **菜单栏** | 一个面板：各来源状态、未读、白名单勾选、设置；可以一键暂停 / 恢复采集。 |
 | **白名单** | 一个 Markdown 文件，逐个会话勾「不采 / 全部 / 与我相关」。默认只采别人 @你 的那几条消息，其余要你勾了才采。 |
 
+## 架构
+
+![memlog 架构图](docs/diagrams/architecture.svg)
+
+后台的核心进程定时启动各个插件，读回它们输出的 JSON 行；每条消息先过白名单，放行的才写进本机的 SQLite 库。agent 这一侧，每个 agent 各起一个 MCP 服务直接读这个库；hook 在你提到 ticket 号时把相关原文加进上下文。框里的都在你的 Mac 上，只有打开「大模型归类」时聊天原文才会离开本机。
+
 ## 数据去哪了
 
 - **默认全部留在本机**：数据库在 `~/Library/Application Support/memlog/`，白名单等文件在 `~/memlog-vault/`（分别能用环境变量 `MEMLOG_HOME`、`MEMLOG_VAULT` 改）。
@@ -78,7 +84,7 @@ Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙�
 
 ## 可选：deja（agent 会话历史）
 
-memlog 管「人和事」（聊天、ticket），代码和报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)：它索引你在 Claude Code、Codex、Cursor 里的历史会话。装了 deja，memlog 的检索会多一层「session」结果，`get_context("session:<id>")` 也能直接打开会话。
+memlog 管「人和事」（聊天、ticket），代码和报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)：它索引你在 Claude Code、Codex、Cursor 里的历史会话。两者各管各的：要搜会话内容，用 deja 自己的工具（`deja install --auto` 把它接进 agent）。memlog 这边装了 deja 之后多一件事：`get_context("session:<id>")` 能按会话 id 打开那次会话的摘要。memlog 自己的检索结果里不会出现 agent 会话：那要靠作者自用的 agent 会话插件，公开版没带。
 
 ```bash
 brew install vshulcz/tap/deja-vu
@@ -86,11 +92,15 @@ brew install vshulcz/tap/deja-vu
 
 > ⚠️ Homebrew 官方源里另有一个同名的 `deja`（zsh 自动补全工具，与此无关），两者抢同一个命令名。**一定要用上面带 tap 的命令**，`brew install deja` 会装错。
 
-memlog 会给 deja 单独建一份索引（约 80MB，在 memlog 数据目录下），不和你自己用的 deja 抢锁。不装 deja 一切照常，只是没有 session 这一层。
+memlog 会给 deja 单独建一份索引（约 80MB，在 memlog 数据目录下），不和你自己用的 deja 抢锁。不装 deja 一切照常，只是不能按 id 打开会话。
 
 ## 安装
 
 **让 agent 装（推荐）**：clone 这个仓库，在仓库目录里打开 Claude Code、Cursor 或 Codex，对它说「帮我安装 memlog」。它会读 [AGENTS.md](AGENTS.md)，照 [AGENT_INSTALL.md](AGENT_INSTALL.md) 一步步做；中间有几处要你本人操作，主要是：钥匙串弹窗点「始终允许」、选要采集的频道、（用 Codex 的话）确认 hook。
+
+![让 agent 安装 memlog 的流程](docs/diagrams/install.svg)
+
+上面一行是 agent 自己执行的步骤，下面一行是要你本人操作的地方。
 
 **自己装**：
 

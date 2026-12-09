@@ -146,7 +146,7 @@ cd "$REPO" && .venv/bin/memlog doctor
 
 ## 可选：deja（agent 会话历史）
 
-memlog 管聊天和 ticket；代码、报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)。装了它，memlog 的检索会多一层 session 结果。
+memlog 管聊天和 ticket；代码、报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)。装了它，memlog 能按会话 id 打开 agent 会话（`get_context("session:<id>")`）。memlog 的检索结果里不会出现 agent 会话；要搜会话内容，用 deja 自己的工具（见本节最后一条）。
 
 ```bash
 brew install vshulcz/tap/deja-vu
