@@ -6,11 +6,27 @@ from memlog import paths
 KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9})-(\d{1,7})\b")
 
 
-def known_prefixes() -> set[str]:
-    f = paths.meta_file("jira", "projects")
-    if not f.exists():
+def configured_prefixes() -> set[str]:
+    """config.toml 的 [refs] prefixes：用户自己列的 ticket 前缀（如 ["PRJ", "OPS"]）。
+    没接 Jira 插件时，hook 和「按 ticket 查」靠这个识别 ticket 号。"""
+    import tomllib
+    try:
+        value = tomllib.loads((paths.home() / "config.toml").read_text()).get("refs", {}).get("prefixes")
+    except (OSError, ValueError):
         return set()
-    return set(json.loads(f.read_text()))
+    return {str(p).upper() for p in value} if isinstance(value, list) else set()
+
+
+def known_prefixes() -> set[str]:
+    """能识别的 ticket 前缀：Jira 插件采回来的真实项目，加上 config.toml [refs] prefixes。"""
+    prefixes = configured_prefixes()
+    f = paths.meta_file("jira", "projects")
+    if f.exists():
+        try:
+            prefixes |= set(json.loads(f.read_text()))
+        except (OSError, ValueError):
+            pass
+    return prefixes
 
 
 def extract_refs(text: str, conv_name: str = "") -> list[str]:

@@ -16,6 +16,8 @@
   不在 thread 里就拉前后各 `CONTEXT_EACH` 条（限前后 `CONTEXT_SPAN` 秒）。上下文事件带
   `extra.context_of = 锚点事件 id`，放不放由核心核对锚点决定。每轮最多 `CONTEXT_FETCHES` 次请求，
   剩下的记进游标 `context_todo` 下一轮接着拉。
+- 补历史（2026-12-09）：`config.toml` 的 `[slack] backfill_days` 大于 0 时，选中的私聊和「全部」频道
+  各补这么多天历史，每轮最多 `BACKFILL_SECONDS` 秒，进度记进游标 `backfill`（见 backfill）。
 """
 import json
 import os
@@ -45,6 +47,7 @@ SPECIAL_RE = re.compile(r"<!(?:subteam\^(?P<group>[A-Z0-9]+)|(?P<word>here|chann
 CONTEXT_EACH = 20          # 不在 thread 里的命中：前后各拉多少条
 CONTEXT_SPAN = 2 * 3600    # 只在前后这么多秒内找
 CONTEXT_FETCHES = 30       # 每轮最多为上下文发多少次请求（告警频道刷屏时不拖慢整轮）
+BACKFILL_SECONDS = 240     # 每轮最多花这么久给新勾选的会话补历史（[slack] backfill_days），没补完下一轮接着补
 SCOPES = ("all", "related")
 
 
@@ -375,13 +378,97 @@ def history_start(since, first_run):
     return since - timedelta(days=THREAD_LOOKBACK_DAYS) if first_run else since
 
 
+def configured_backfill_days() -> float:
+    """新勾选的会话往前补多少天历史：config.toml 的 [slack] backfill_days，没配或 0 就不补。
+    安装时让用户选「近 3 个月 / 1 个月 / 从现在起」就写这个值（见 backfill）。"""
+    state = os.environ.get("MEMLOG_STATE_DIR")
+    home = Path(state).parent if state else Path.home() / "Library/Application Support/memlog"
+    try:
+        value = tomllib.loads((home / "config.toml").read_text()).get("slack", {}).get("backfill_days")
+    except (OSError, ValueError):
+        return 0.0
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def since_for(started, cursor, backfill_days=None):
-    """回填时从 started 往前 N 天；否则沿用游标减 1 小时 / 首次 24 小时。"""
+    """回填时从 started 往前 N 天；否则沿用游标减 1 小时 / 首次 24 小时。
+
+    MEMLOG_BACKFILL_DAYS（环境变量）强制这一轮整体回填，手工补历史用，量大时会跑满超时；
+    安装时选的历史范围走 [slack] backfill_days，按会话分批补（见 backfill），不经过这里。"""
     days = BACKFILL_DAYS if backfill_days is None else backfill_days
     if days > 0:
         return started - timedelta(days=days)
     last = (cursor or {}).get("last_run")
-    return datetime.fromisoformat(last) - timedelta(hours=1) if last else started - timedelta(hours=24)
+    if last:
+        return datetime.fromisoformat(last) - timedelta(hours=1)
+    return started - timedelta(hours=24)
+
+
+def backfill_pending(state, scopes, convs, days) -> list[str]:
+    """还没补完历史的会话：选中的私聊 / 群私聊和「全部」频道。「与我相关」的频道不翻历史（见模块说明），不补。"""
+    out = []
+    for cid, scope in scopes.items():
+        c = convs.get(cid)
+        if c is None or float((state.get(cid) or {}).get("done") or 0) >= days:
+            continue
+        if c.get("is_im") or c.get("is_mpim") or scope == "all":
+            out.append(cid)
+    return out
+
+
+def backfill(slack, me, team, convs, scopes, state, days, started, deadline, seen, clock=time.monotonic) -> int:
+    """给选中的会话补 `days` 天历史（[slack] backfill_days），返回本轮输出的事件数。
+
+    增量轮只看游标之后的消息，所以装好后才勾选的会话没有历史。这里按会话从新往旧一页一页翻
+    （conversations.history 的 latest 往前挪），带回复的消息顺带拉 thread；每翻一页就输出，
+    进度记在 `state`（游标的 backfill）：`{"pos": 翻到哪}` 或 `{"done": 补过多少天}`。
+    到 `deadline` 就停，下一轮接着翻：三个月的全部频道一轮拉不完，整轮回填会跑满超时、一条都存不下。
+    把 backfill_days 调大，补过的会话会按新的天数重新翻一遍（重复的事件核心会去重）。"""
+    floor = f"{(started - timedelta(days=days)).timestamp():.6f}"
+    count = 0
+
+    def out(c, m, reasons):
+        nonlocal count
+        key = (c["id"], m["ts"])
+        if key in seen or m.get("subtype") in ("channel_join", "channel_leave"):
+            return
+        seen.add(key)
+        count += 1
+        emit({"type": "event", "event": to_event(m, c, me, team, slack.name, reasons)})
+
+    for cid in backfill_pending(state, scopes, convs, days):
+        c = convs[cid]
+        why = "dm" if c.get("is_im") or c.get("is_mpim") else "all"
+        progress = state.get(cid) or {}
+        pos = progress.get("pos") or f"{started.timestamp():.6f}"
+        while True:
+            if clock() >= deadline:
+                state[cid] = {"pos": pos}
+                return count
+            r = slack.api("conversations.history", channel=cid, latest=pos, oldest=floor, limit=200)
+            if not r.get("ok"):
+                # 读不了（被移出频道等）：连续 3 轮都这样就不再试，免得每轮白发一次请求
+                failed = int(progress.get("failed") or 0) + 1
+                state[cid] = {"done": days} if failed >= 3 else {"pos": pos, "failed": failed}
+                break
+            messages = r.get("messages") or []
+            parents = [m for m in messages if m.get("reply_count")]
+            threads = fetch_all(lambda m: slack.api("conversations.replies", channel=cid, ts=m["ts"], limit=200),
+                                parents)
+            for m in messages:
+                out(c, m, {why})
+            for t in threads:
+                for x in (t.get("messages") or [])[1:] if t.get("ok") else []:
+                    out(c, x, {why, "thread"})
+            if not messages or not r.get("has_more"):
+                state[cid] = {"done": days}
+                break
+            pos = min(messages, key=lambda m: float(m["ts"]))["ts"]
+            state[cid] = {"pos": pos}
+    return count
 
 
 def prune_watched(watched, now):
@@ -684,6 +771,7 @@ class StaleToken(Exception):
 
 
 def run():
+    begun = time.monotonic()
     cursor = json.loads(os.environ.get("MEMLOG_CURSOR") or "null") or {}
     started = datetime.now(timezone.utc)
     since = since_for(started, cursor)
@@ -712,9 +800,13 @@ def run():
         throttle.DEFAULT_GAP = 0.0
     stats, latest, skipped = CallStats(), {}, set()
     reported: set[str] = set()
+    # 补历史最晚到整轮超时的六成为止：最后一页可能还要拉上百个 thread，留出余量，别被核心杀掉丢了游标
+    history = {"days": 0.0 if quick else configured_backfill_days(), "state": dict(cursor.get("backfill") or {}),
+               "until": begun + 0.6 * float(os.environ.get("MEMLOG_TIMEOUT") or 600)}
     try:
         _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
-                     seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick)
+                     seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
+                     history=history)
     finally:
         print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
                             context_left=len(context_todo), **({"quick": 1} if quick else {})),
@@ -734,7 +826,8 @@ def _setup(slack):
 
 
 def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
-                 seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False):
+                 seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False,
+                 history=None):
     # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
     # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
     spaces, read = [], {}
@@ -764,10 +857,18 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
             emit({"type": "event", "event": to_event(m, c, auth["user_id"], auth["team"], slack.name, reasons)})
+    state = (history or {}).get("state") or {}
+    if history and history["days"] > 0:
+        deadline = min(time.monotonic() + BACKFILL_SECONDS, history["until"])
+        added = sum(backfill(slack, auth["user_id"], auth["team"], convs, scopes, state, history["days"],
+                             started, deadline, seen) for slack, auth, convs in spaces)
+        left = {cid for _, _, convs in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
+        if added or left:
+            print(f"[slack] 补历史 {added} 条，还有 {len(left)} 个会话没补完", file=sys.stderr, flush=True)
     save_users_cache(users)
     if not quick:                                  # 快速轮不交游标：下一个完整轮照常从原位置采
         emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched,
-                                          "context_todo": context_todo}})
+                                          "context_todo": context_todo, **({"backfill": state} if state else {})}})
 
 
 if __name__ == "__main__":

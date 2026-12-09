@@ -1,0 +1,7 @@
+name = "claude-session"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 300
+timeout = 300
+whitelist = "none"
+stale_after = 1800

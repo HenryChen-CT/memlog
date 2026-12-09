@@ -1,0 +1,8 @@
+name = "qqdb"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 900
+timeout = 1200
+whitelist = "required"
+stale_after = 3600
+permissions = ["keychain"]

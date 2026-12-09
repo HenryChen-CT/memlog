@@ -110,7 +110,7 @@ def check_qq_tools() -> list[Check]:
     r = subprocess.run(["security", "find-generic-password", "-s", "memlog-qq-db-key", "-a", "qq"],
                        capture_output=True, text=True)     # 不带 -w，不会输出 key 本身
     out.append(Check(OK, "QQ 数据库 key", "钥匙串里有") if r.returncode == 0 else
-               Check(FAIL, "QQ 数据库 key", "钥匙串里没有 memlog-qq-db-key，qqdb 读不了；见 qq-keycapture/CAPTURE-NOTES.md"))
+               Check(FAIL, "QQ 数据库 key", "钥匙串里没有 memlog-qq-db-key，qqdb 读不了；取 key 的方法见 README「可选：QQ」"))
     return out
 
 

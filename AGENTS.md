@@ -1,6 +1,6 @@
 # For coding agents
 
-memlog collects a user's work chat (Slack, optionally Jira) into a local SQLite store and serves it to coding agents over MCP. macOS only.
+memlog collects a user's work chat and agent sessions (Slack and Claude Code sessions by default; Jira optional; other sources via plugins) into a local SQLite store and serves it to coding agents over MCP. macOS only.
 
 ## The user asked you to install memlog
 
@@ -10,6 +10,7 @@ Things to know before you start:
 
 - Do not edit agent config files by hand. `memlog install` registers the MCP server and hooks for Claude Code, Cursor and Codex.
 - Some steps need the user at the screen (a Keychain prompt, choosing which channels to collect, confirming hooks in Codex). The guide marks them. Stop and wait for the user there.
+- The guide also marks questions to ask the user: how far back to collect history, whether to collect Claude Code sessions, and the optional parts (ticket prefixes, Jira, deja, Ollama, cloud LLM). Ask; do not decide for them.
 - memlog reads Slack through the desktop app's local login cookie. Tell the user this before installing; the guide says where.
 
 ## Working on the code

@@ -92,6 +92,97 @@ def test_backfill_days_override_cursor():
     assert sp.since_for(started, None) == started - timedelta(hours=24)
 
 
+def test_configured_backfill_days_does_not_widen_the_incremental_window(tmp_path, monkeypatch):
+    # 安装时选「近 3 个月」写进 config.toml：历史由 backfill 按会话分批补，增量轮的窗口不变
+    # （整轮回填 90 天会跑满超时，一条都存不下）
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = 90\n")
+    started = datetime(2026, 10, 21, tzinfo=timezone.utc)
+    assert sp.configured_backfill_days() == 90
+    assert sp.since_for(started, None) == started - timedelta(hours=24)
+    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = \"很多\"\n")
+    assert sp.configured_backfill_days() == 0
+    (tmp_path / "config.toml").write_text("")
+    assert sp.configured_backfill_days() == 0
+
+
+class HistorySlack:
+    """conversations.history 按 latest / oldest 从新往旧分页（每页 `page` 条），和真接口一样带 has_more。"""
+
+    def __init__(self, history, replies=None, page=2, broken=()):
+        self.history, self.replies, self.page, self.broken = history, replies or {}, page, set(broken)
+        self.calls = []
+
+    def api(self, method, **kw):
+        self.calls.append((method, kw["channel"]))
+        if kw["channel"] in self.broken:
+            return {"ok": False, "error": "channel_not_found"}
+        if method == "conversations.replies":
+            return {"ok": True, "messages": self.replies.get((kw["channel"], kw["ts"]), [])}
+        inside = sorted((m for m in self.history.get(kw["channel"], [])
+                         if float(kw["oldest"]) < float(m["ts"]) < float(kw["latest"])),
+                        key=lambda m: -float(m["ts"]))
+        return {"ok": True, "messages": inside[:self.page], "has_more": len(inside) > self.page}
+
+    def name(self, uid):
+        return NAMES.get(uid)
+
+
+def _backfilled(capsys):
+    return [json.loads(line)["event"] for line in capsys.readouterr().out.splitlines()]
+
+
+def test_backfill_pages_back_through_history_and_resumes_next_round(capsys):
+    started = datetime(2026, 10, 21, tzinfo=timezone.utc)
+    day = lambda n: started - timedelta(days=n)
+    convs = {"C-all": {"id": "C-all", "name": "team-chat"}, "C-rel": {"id": "C-rel", "name": "alerts"},
+             "D1": {"id": "D1", "is_im": True, "user": "U2"}}
+    scopes = {"C-all": "all", "C-rel": "related", "D1": "related", "C-gone": "all"}
+    parent = {**_msg(day(3), text="带回复的"), "reply_count": 1}
+    parent["thread_ts"] = parent["ts"]
+    reply = {**_msg(day(2), text="回复"), "thread_ts": parent["ts"]}
+    history = {"C-all": [_msg(day(1), text="一"), parent, _msg(day(20), text="三"), _msg(day(40), text="窗口外")],
+               "C-rel": [_msg(day(2), text="告警")],
+               "D1": [_msg(day(5), text="私聊")]}
+    replies = {("C-all", parent["ts"]): [parent, reply]}
+    slack = HistorySlack(history, replies)
+    state, seen = {}, set()
+
+    # 第一轮：翻完第一页就到点了，进度记下来
+    ticks = iter([0, 100])
+    n = sp.backfill(slack, "U1", "Acme", convs, scopes, state, 30, started, deadline=50, seen=seen,
+                    clock=lambda: next(ticks))
+    first = _backfilled(capsys)
+    assert n == 3 and [e["text"] for e in first] == ["一", "带回复的", "回复"]
+    assert first[2]["thread_id"] == f"C-all:{parent['ts']}" and first[2]["extra"]["reasons"] == ["all", "thread"]
+    assert state == {"C-all": {"pos": parent["ts"]}}
+
+    # 第二轮：从记下的位置接着翻，30 天以外的不要；私聊也补；「与我相关」的频道不翻历史
+    n = sp.backfill(slack, "U1", "Acme", convs, scopes, state, 30, started, deadline=50, seen=seen,
+                    clock=lambda: 0)
+    assert [e["text"] for e in _backfilled(capsys)] == ["三", "私聊"] and n == 2
+    assert state == {"C-all": {"done": 30}, "D1": {"done": 30}}
+    assert "C-rel" not in {cid for _, cid in slack.calls}
+
+    # 补完了：下一轮一次请求都不发；把天数调大，就按新的天数重新翻
+    slack.calls.clear()
+    assert sp.backfill(slack, "U1", "Acme", convs, scopes, state, 30, started, 50, seen, clock=lambda: 0) == 0
+    assert slack.calls == []
+    sp.backfill(slack, "U1", "Acme", convs, scopes, state, 60, started, 50, set(), clock=lambda: 0)
+    assert "窗口外" in [e["text"] for e in _backfilled(capsys)] and state["C-all"] == {"done": 60}
+
+
+def test_backfill_gives_up_on_a_conversation_it_cannot_read(capsys):
+    started = datetime(2026, 10, 21, tzinfo=timezone.utc)
+    convs = {"C1": {"id": "C1", "name": "left-channel"}}
+    slack = HistorySlack({}, broken={"C1"})
+    state = {}
+    for _ in range(3):
+        sp.backfill(slack, "U1", "Acme", convs, {"C1": "all"}, state, 30, started, 50, set(), clock=lambda: 0)
+    assert state == {"C1": {"done": 30}} and len(slack.calls) == 3
+    assert _backfilled(capsys) == []
+
+
 # ── collect：按 scope 只拉选中的会话 ──────────────────────────────────────
 
 def _msg(ts, user="U2", text="hi"):

@@ -2,7 +2,7 @@
 
 [English](README.en.md) | 中文
 
-把你工作里的 Slack 聊天、Jira 动态汇总到本机的一个库里，让 Claude Code、Cursor、Codex 这类 agent 能按「人、事、ticket、某一天」查回来。
+把你工作里的 Slack 聊天和 Claude Code 的 agent 会话汇总到本机的一个库里，让 Claude Code、Cursor、Codex 这类 agent 能按「人、事、ticket、某一天」查回来。
 
 > 「Dana 上次在 Slack 说的那件事是什么？」「PRJ-104 当时为什么这么定？」「我有哪些消息还没读？」
 > 这些问题 agent 自己答不了，因为答案在聊天记录里。memlog 就是把聊天记录变成 agent 能查的记忆。
@@ -13,11 +13,11 @@
 
 | 部分 | 作用 |
 |---|---|
-| **采集** | 后台每 15 分钟拉一次 Slack（你勾选的频道、私聊，以及任何地方 @你 的消息）。Jira 可选（默认停用，配好凭据后打开）：每 30 分钟拉一次和你相关的 ticket 的状态变化、评论。全部存在本机 SQLite。 |
+| **采集** | 后台每 15 分钟拉一次 Slack（你勾选的频道、私聊，以及任何地方 @你 的消息），并采集你的 Claude Code agent 会话。Jira 可选（见下）。全部存在本机 SQLite。 |
 | **检索** | 关键词 + 语义（可选，本地向量模型）混合检索，每条结果带出处：来源 · 会话 · 发送人 · 时间。 |
 | **MCP 服务** | 给 agent 提供 `search_memory`、`get_person`、`get_messages`、`get_topic`、`get_day`、`get_todo`、`get_unread` 等工具。 |
 | **未读** | `get_unread` 按 Slack 客户端自己记的已读位置，列出你还没读的消息，问的时候现查。 |
-| **主动注入（hook）** | 你在 agent 里提到 ticket 号时，自动把相关的聊天原文塞进上下文（需要接 Jira）。 |
+| **主动注入（hook）** | 你在 agent 里提到 ticket 号时，自动把相关的聊天原文塞进上下文（在 `config.toml` 配 `[refs] prefixes`、或接 Jira 后识别 ticket 号）。 |
 | **接进 agent** | `memlog install` 一条命令给本机的 Claude Code、Cursor、Codex 注册 MCP 和 hook，`memlog uninstall` 撤掉。 |
 | **菜单栏** | 一个面板：各来源状态、未读、白名单勾选、设置；可以一键暂停 / 恢复采集。 |
 | **白名单** | 一个 Markdown 文件，逐个会话勾「不采 / 全部 / 与我相关」。默认只采别人 @你 的那几条消息，其余要你勾了才采。 |
@@ -83,7 +83,7 @@ Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙�
 
 ## 可选：deja（agent 会话历史）
 
-memlog 管「人和事」（聊天、ticket），代码和报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)：它索引你在 Claude Code、Codex、Cursor 里的历史会话。两者各管各的：要搜会话内容，用 deja 自己的工具（`deja install --auto` 把它接进 agent）。memlog 这边装了 deja 之后多一件事：`get_context("session:<id>")` 能按会话 id 打开那次会话的摘要。memlog 自己的检索结果里不会出现 agent 会话：那要靠作者自用的 agent 会话插件，公开版没带。
+memlog 管「人和事」（聊天、ticket），代码和报错的历史交给 [deja-vu](https://github.com/vshulcz/deja-vu)：它索引你在 Claude Code、Codex、Cursor 里的历史会话。memlog 默认就采你的 Claude Code agent 会话，所以检索结果里本来就有它们；deja 补上其他工具（Codex、Cursor…）的会话，并且 `get_context("session:<id>")` 能按会话 id 打开任意会话的摘要。要跨工具搜会话内容，用 deja 自己的工具（`deja install --auto` 把它接进 agent）。
 
 ```bash
 brew install vshulcz/tap/deja-vu
@@ -95,7 +95,16 @@ memlog 会给 deja 单独建一份索引（约 80MB，在 memlog 数据目录下
 
 ## 安装
 
-**让 agent 装（推荐）**：clone 这个仓库，在仓库目录里打开 Claude Code、Cursor 或 Codex，对它说「帮我安装 memlog」。它会读 [AGENTS.md](AGENTS.md)，照 [AGENT_INSTALL.md](AGENT_INSTALL.md) 一步步做；中间有几处要你本人操作，主要是：钥匙串弹窗点「始终允许」、选要采集的频道、（用 Codex 的话）确认 hook。
+### 让 agent 帮你装（推荐）
+
+1. clone 这个仓库，用编辑器 / 终端在仓库目录里打开 Claude Code、Cursor 或 Codex。
+2. 对它说一句，比如：
+
+   > 这个仓库是 memlog。读一下 `AGENTS.md`，帮我把它装到我这台 Mac 上。
+
+3. 它会读 [AGENTS.md](AGENTS.md)，照 [AGENT_INSTALL.md](AGENT_INSTALL.md) 一步步做，每一步做完自己验证。
+
+这份安装文档就是写给 agent 照着执行的：每步都有命令、怎么算成功、失败了怎么办，接线（给各 agent 注册 MCP 和 hook）由 `memlog install` 完成，agent 不手改你的配置文件。中间有几处要你本人操作，agent 会停下来等你：钥匙串弹窗点「始终允许」、选要采集的频道和回填多久、（用 Codex 的话）确认 hook。
 
 ![让 agent 安装 memlog 的流程](docs/diagrams/install.svg)
 
@@ -108,11 +117,12 @@ git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜单栏
 .venv/bin/memlog once slack                    # 第一次读 Slack：钥匙串弹窗点「始终允许」
+.venv/bin/memlog whitelist-default claude-session on   # 采 Claude Code 的 agent 会话（不想采就跳过）
 .venv/bin/memlog install-launchd               # 后台运行核心和菜单栏
 .venv/bin/memlog install                       # 接进本机的 Claude Code / Cursor / Codex（MCP + hook）
 ```
 
-装好后等一两分钟，在 `~/memlog-vault/memlog/白名单.md`（或菜单栏面板的「白名单」页）里勾选要采集的频道，最后运行 `.venv/bin/memlog doctor`，没有 ❌ 就装好了。每一步怎么验证、失败了怎么办，以及 Jira、Ollama、deja 这些可选项，见 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
+装好后等一两分钟，在 `~/memlog-vault/memlog/白名单.md`（或菜单栏面板的「白名单」页）里勾选要采集的频道，最后运行 `.venv/bin/memlog doctor`，没有 ❌ 就装好了。默认从现在起采；要补近 1 个月或 3 个月的历史、每一步怎么验证、失败了怎么办，以及 Jira、Ollama、deja 这些可选项，见 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
 
 ## 常用命令
 
@@ -132,7 +142,26 @@ zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜�
 
 ## 其他来源
 
-核心是按插件设计的：`plugins/<名字>/manifest.toml` + 一个输出 JSON 行的脚本。作者自己还接了 QQ、微信、当面对话录音和 agent 会话，这些插件涉及非官方的本地数据读取或录音同意问题，**没有包含在开源版里**，所以代码和 `memlog --help` 里能看到这些来源的名字。不接入它们不影响任何功能。
+核心是按插件设计的：`plugins/<名字>/manifest.toml` + 一个输出 JSON 行的脚本。
+
+**Jira 可选**：配好 `[jira]` 凭据后，memlog 可以采它的 ticket 状态和评论历史，和聊天放进同一个记忆里搜；不想用也行，有 Jira MCP 就够了。`get_ticket` 读某个 ticket 的当前状态也用这份凭据。
+
+**QQ 可选，有风险**：`plugins/qqdb` 能读 QQ 桌面端在本机保存的加密聊天库，和 Slack 聊天放进同一个记忆里搜。这是非官方的做法、风险自负，见下面「可选：QQ」。
+
+作者自己还接了微信、当面对话录音，这些插件涉及非官方的本地数据读取或录音同意问题，**没有包含在开源版里**，所以代码和 `memlog --help` 里能看到这些来源的名字。不接入它们不影响任何功能。
+
+## 可选：QQ（读本地库，风险自负）
+
+`plugins/qqdb` 读 QQ 桌面端保存在本机的加密聊天库（`nt_msg.db`，SQLCipher 加密），按白名单勾选的群 / 私聊增量采进 memlog。装之前请读清楚下面几条：
+
+- **非官方、可能违反 QQ 的服务条款**。QQ 随时可能改数据库位置、解密参数或加密方式让它失效，升级一次就可能全部重来。用不用、风险都由你自己承担。
+- **数据库密钥要你自己拿到**，存进钥匙串（service `memlog-qq-db-key`、account `qq`）。取 key 要调试正在运行的 QQ 进程、对 QQ 重新签名，和具体 QQ 版本强绑定，**本仓库不提供这个步骤**——这是最敏感、最容易违反条款的一环，留给你自己决定怎么做。
+- **解密参数是写死的**（见 `plugins/qqdb/db.py`：`cipher_page_size`、`kdf_iter`、`HMAC_SHA512` 等），按作者本机的 QQ 版本实测得来，你的版本大概率不一样，打不开就对着自己的库调这些参数。
+- **明文不落盘**：memlog 在私有目录里留一份镜像，但镜像**仍是密文**（只去掉 QQ 自定义的文件头），只在内存里解密、过滤；只有白名单里勾选的会话才会写进库。
+- 依赖：`brew install sqlcipher`，然后 `PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'`。
+- 图片里的文字可选做本机 OCR（Apple Vision，不联网、不调大模型）：`zsh sensors/build.sh image_ocr`，不编译就只记 `[图片]` 占位。
+
+拿到 key、装好依赖后：`.venv/bin/memlog source qqdb on` 启用，等白名单文件里出现 QQ 会话再勾选（和 Slack 一样）。`.venv/bin/memlog doctor` 的「QQ 数据库 key」和「图片文字识别」会告诉你还缺什么。
 
 `~/memlog-vault/` 是一个普通目录，里面是 Markdown 文件；它的结构按 Obsidian 库来放，用 Obsidian 打开会更好看，不用也行。
 

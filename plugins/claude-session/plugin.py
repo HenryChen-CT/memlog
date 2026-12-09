@@ -1,0 +1,184 @@
+"""agent session 插件：增量读取 Claude Code 的会话记录。"""
+import glob
+import json
+import os
+import re
+import time
+from datetime import datetime
+
+from memlog.filters import session_project_excluded as excluded   # 开发 memlog 的会话不进索引
+
+ROOT = os.environ.get("MEMLOG_CLAUDE_ROOT") or os.path.expanduser("~/.claude/projects")
+BACKFILL_DAYS = float(os.environ.get("MEMLOG_BACKFILL_DAYS", "1"))
+MAX_CHARS = 8000
+SKIP_PREFIXES = ("<", "Base directory for this skill:")
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def session_name(cwd, branch, project, home=None):
+    """会话的可读名字：仓库 · 工作区 · 分支（工作区和分支相同时只写一次）。
+
+    原来直接用 Claude Code 的目录名（-Users-me-code-atlas-service--claude-worktrees-PRJ-105），
+    难读。没有 cwd 时退回目录名。工作区名常带 ticket 号，不能丢。
+    """
+    branch = (branch or "").split("/", 1)[-1] if "/" in (branch or "") else (branch or "")
+    if branch == "HEAD":
+        branch = ""
+    if not cwd:
+        return f"{project} · {branch}" if branch else project
+    home = (home or os.path.expanduser("~")).rstrip("/")
+    workspace = ""
+    if "/.claude/worktrees/" in cwd:
+        root, rest = cwd.split("/.claude/worktrees/", 1)
+        repo, workspace = os.path.basename(root), rest.split("/")[0]
+    elif cwd.startswith(f"{home}/orca/workspaces/"):
+        parts = cwd[len(f"{home}/orca/workspaces/"):].split("/")
+        repo, workspace = parts[0], parts[1] if len(parts) > 1 else ""
+    else:
+        repo = "~" if cwd.rstrip("/") == home else os.path.basename(cwd.rstrip("/"))
+    labels = [x for x in (workspace, branch) if x]
+    if len(labels) == 2 and labels[0].lower() == labels[1].lower():
+        labels = labels[:1]
+    return " · ".join([repo, *labels])
+
+
+def unit_of(cwd, session_id):
+    """采集单元 = 工作目录（同一目录下的所有 session 一起勾选）。"""
+    unit_id = cwd or session_id
+    parts = [p for p in (unit_id or "").split("/") if p]
+    name = " · ".join(parts[-2:]) if parts else (unit_id or "")
+    return {"id": unit_id, "name": name, "kind": "directory"}
+
+
+# 记下会改东西的动作（改文件、提交、推送、写 Jira / GitHub），挂到随后那条 agent 文字回复上：
+# 日报和 session 概览要写「做了什么 → 结果」，光有对话文字分不清哪些真的做完了（2026-10-23）
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+GIT_ACTION = re.compile(r"\b(git\s+(push|merge|cherry-pick|rebase|tag|revert)|gh\s+pr\s+(create|merge|edit))\b")
+COMMIT_MSG = re.compile(r"git\s+commit\b.*?-m\s+(?:\"([^\"]+)\"|'([^']+)')", re.S)
+COMMIT_HEREDOC = re.compile(r"git\s+commit\b.*?<<-?\s*'?EOF'?\s*\n\s*(.+)", re.S)
+MCP_WRITE = re.compile(r"(post|put|patch|create|update|merge|push|delete|transition|add_.*comment)", re.I)
+MAX_ACTIONS = 30
+COMMAND_END = re.compile(r"\s(?:&&|\|\||\||;|2>&1|>)\s|\s--body(?:-file)?\b|\$\(|\n")
+
+
+def short_command(cmd: str) -> str:
+    """只留动作本身：截到第一个管道 / && / 重定向 / PR 正文之前（PR 正文、tail 这些对「做了什么」没用）。"""
+    return " ".join(COMMAND_END.split(cmd, 1)[0].split())[:120]
+
+
+def actions_of(o) -> list[dict]:
+    if o.get("type") != "assistant" or o.get("isSidechain") or excluded(o.get("cwd") or ""):
+        return []
+    content = (o.get("message") or {}).get("content")
+    out = []
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict) or b.get("type") != "tool_use":
+            continue
+        name, inp = b.get("name") or "", b.get("input") or {}
+        if name in EDIT_TOOLS:
+            target = inp.get("file_path") or inp.get("notebook_path")
+            if target:
+                out.append({"kind": "edit", "target": target})
+        elif name == "Bash":
+            cmd = inp.get("command") or ""
+            m = COMMIT_MSG.search(cmd) or COMMIT_HEREDOC.search(cmd)
+            if m:
+                msg = next(g for g in m.groups() if g)
+                out.append({"kind": "commit", "target": msg.strip().splitlines()[0][:200]})
+            elif (g := GIT_ACTION.search(cmd)):
+                out.append({"kind": "command", "target": short_command(cmd[g.start():])})
+        elif name.startswith("mcp__") and MCP_WRITE.search(name.split("__")[-1]):
+            hint = inp.get("path") or inp.get("title") or inp.get("issue_number") or ""
+            out.append({"kind": "tool", "target": f"{name} {hint}".strip()[:200]})
+    return out
+
+
+def merge_actions(pending: list, new: list) -> list:
+    for a in new:
+        if a not in pending:                     # 同一文件改多次只记一次
+            pending.append(a)
+    return pending[-MAX_ACTIONS:]
+
+
+def to_event(o, project):
+    if o.get("type") not in ("user", "assistant") or o.get("isSidechain"):
+        return None
+    text = text_of((o.get("message") or {}).get("content")).strip()
+    if not text or text.startswith(SKIP_PREFIXES):
+        return None
+    if excluded(o.get("cwd") or ""):     # 会话开在别处、后来进入 memlog 仓库工作的部分也不采
+        return None
+    branch = o.get("gitBranch") or ""
+    me = o["type"] == "user"
+    return {
+        "id": o["uuid"],
+        "conversation": {"id": o["sessionId"], "name": session_name(o.get("cwd"), branch, project),
+                         "kind": "agent-session",
+                         "unit": unit_of(o.get("cwd"), o["sessionId"])},
+        "ts": datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).isoformat(),
+        "actor": {"id": "me" if me else "agent", "name": "我" if me else "agent", "is_me": me},
+        "text": text[:MAX_CHARS],
+        "thread_id": o["sessionId"],
+        "capture": "file",
+        "extra": {"cwd": o.get("cwd"), "branch": branch, "truncated": len(text) > MAX_CHARS},
+    }
+
+
+def main():
+    cursor = json.loads(os.environ.get("MEMLOG_CURSOR") or "null") or {"files": {}}
+    offsets = cursor["files"]
+    pending = cursor.get("pending") or {}         # 文件 → 还没挂到回复上的动作
+    cutoff = time.time() - BACKFILL_DAYS * 86400
+    reported_units = set()
+    for path in glob.glob(f"{ROOT}/*/*.jsonl"):          # 只取一层，自动跳过 subagent 子目录
+        if excluded(os.path.basename(os.path.dirname(path))):
+            continue
+        size = os.path.getsize(path)
+        start = offsets.get(path)
+        first_read = start is None
+        if first_read:
+            if os.path.getmtime(path) < cutoff:          # 首次运行不回填太早的文件
+                offsets[path] = size
+                continue
+            start = 0
+        if size < start:                                 # 文件被重写
+            start = 0
+        if size == start:
+            continue
+        with open(path, "rb") as f:
+            f.seek(start)
+            data = f.read()
+        end = data.rfind(b"\n") + 1                      # 只处理到最后一个完整行
+        project = os.path.basename(os.path.dirname(path))
+        for raw in data[:end].splitlines():
+            try:
+                o = json.loads(raw)
+                e = to_event(o, project)
+                acts = actions_of(o)
+            except (json.JSONDecodeError, KeyError, ValueError, AttributeError):
+                continue
+            if acts:
+                pending[path] = merge_actions(pending.get(path, []), acts)
+            if e and not e["actor"]["is_me"] and pending.get(path):
+                e["extra"]["actions"] = pending.pop(path)
+            if e and not (first_read and datetime.fromisoformat(e["ts"]).timestamp() < cutoff):
+                unit = e["conversation"]["unit"]
+                if unit["id"] not in reported_units:   # 让白名单列表里先出现这个工作目录
+                    reported_units.add(unit["id"])
+                    emit({"type": "conversation", "conversation": unit})
+                emit({"type": "event", "event": e})   # 首次读取的文件里，早于回填窗口的消息也跳过
+        offsets[path] = start + end
+    emit({"type": "cursor", "value": {"files": offsets, "pending": {k: v for k, v in pending.items() if v}}})
+
+
+if __name__ == "__main__":
+    main()
