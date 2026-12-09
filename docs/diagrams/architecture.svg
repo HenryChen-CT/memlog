@@ -458,14 +458,14 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-comet-2 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.914% { opacity: var(--flow-peak, 0.9); }
-  9.572% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.219%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  2.116% { opacity: var(--flow-peak, 0.9); }
+  10.579% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  14.226%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-2 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  9.572% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  30.084%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  10.579% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  31.091%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-3 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
@@ -514,13 +514,13 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 @keyframes archify-relay-comet-7 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
   2.735% { opacity: var(--flow-peak, 0.9); }
-  15.465% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  19.112%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  20.592% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  24.238%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-7 { 
-  0%, 4.64% { opacity: 0; }
-  15.465% { opacity: var(--flow-peak, 0.3); }
-  35.977%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 6.178% { opacity: 0; }
+  20.592% { opacity: var(--flow-peak, 0.3); }
+  41.103%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-8 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
@@ -602,13 +602,57 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 @keyframes archify-relay-comet-15 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
   2.735% { opacity: var(--flow-peak, 0.9); }
-  30.073% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  33.72%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  17.091% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.737%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-15 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  30.073% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  50.585%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  17.091% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  37.602%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-16 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.914% { opacity: var(--flow-peak, 0.9); }
+  9.572% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.219%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-16 { 
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  9.572% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  30.084%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-17 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  2.539% { opacity: var(--flow-peak, 0.9); }
+  12.695% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  16.342%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-17 { 
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  12.695% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  33.207%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-18 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.914% { opacity: var(--flow-peak, 0.9); }
+  9.572% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.219%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-18 { 
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  9.572% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  30.084%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-19 { 
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.914% { opacity: var(--flow-peak, 0.9); }
+  9.572% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.219%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-19 { 
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  9.572% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  30.084%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-node-0 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
@@ -636,15 +680,15 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-node-4 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  9.572% { filter: var(--ambient-node-base-filter, none); }
-  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  36.921% { filter: var(--ambient-node-base-filter, none); }
+  0% { filter: var(--ambient-node-base-filter, none); }
+  2.735%, 9.572% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  27.349% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-5 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  9.572% { filter: var(--ambient-node-base-filter, none); }
-  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  36.921% { filter: var(--ambient-node-base-filter, none); }
+  0% { filter: var(--ambient-node-base-filter, none); }
+  2.735%, 9.572% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  27.349% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-6 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
@@ -654,47 +698,71 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-node-7 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  9.572% { filter: var(--ambient-node-base-filter, none); }
+  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  36.921% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-8 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  9.572% { filter: var(--ambient-node-base-filter, none); }
+  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  36.921% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-9 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
   12.616% { filter: var(--ambient-node-base-filter, none); }
   15.351%, 22.188% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   39.965% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-8 { 
+@keyframes archify-relay-node-10 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  9.572% { filter: var(--ambient-node-base-filter, none); }
+  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  36.921% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-11 { 
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  9.572% { filter: var(--ambient-node-base-filter, none); }
+  12.307%, 19.144% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  36.921% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-12 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   26.013% { filter: var(--ambient-node-base-filter, none); }
   28.748%, 35.585% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   53.362% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-9 { 
+@keyframes archify-relay-node-13 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   21.423% { filter: var(--ambient-node-base-filter, none); }
   24.158%, 30.995% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   48.772% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-10 { 
+@keyframes archify-relay-node-14 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   21.423% { filter: var(--ambient-node-base-filter, none); }
   24.158%, 30.995% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   48.772% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-11 { 
+@keyframes archify-relay-node-15 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  27.316% { filter: var(--ambient-node-base-filter, none); }
-  30.051%, 36.888% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  54.665% { filter: var(--ambient-node-base-filter, none); }
+  32.443% { filter: var(--ambient-node-base-filter, none); }
+  35.178%, 42.015% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  59.792% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-12 { 
+@keyframes archify-relay-node-16 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   24.467% { filter: var(--ambient-node-base-filter, none); }
   27.202%, 34.04% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   51.816% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-13 { 
+@keyframes archify-relay-node-17 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   27.51% { filter: var(--ambient-node-base-filter, none); }
   30.245%, 37.083% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
   54.859% { filter: var(--ambient-node-base-filter, none); }
 }
-@keyframes archify-relay-node-14 { 
+@keyframes archify-relay-node-18 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   37.49% { filter: var(--ambient-node-base-filter, none); }
   40.224%, 47.062% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
@@ -1140,20 +1208,20 @@ opened. The complete license is preserved in
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 310 320 L 200 320" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="slackPlugin" data-edge-to="slack" data-edge-label="拉消息" data-edge-key="0" data-edge-id="slack-read" data-composition-points="310,320;200,320" data-composition-crossover="halo" data-composition-independent="true" d="M 310 320 L 200 320" class="a-default" data-animate="edge" style="--step: 0;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 310 290 L 200 290" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="slackPlugin" data-edge-to="slack" data-edge-label="拉消息" data-edge-key="0" data-edge-id="slack-read" data-composition-points="310,290;200,290" data-composition-crossover="halo" data-composition-independent="true" d="M 310 290 L 200 290" class="a-default" data-animate="edge" style="--step: 0;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 310 420 L 200 420" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="jiraPlugin" data-edge-to="jira" data-edge-label="拉 ticket 动态" data-edge-key="1" data-edge-id="jira-read" data-composition-points="310,420;200,420" data-composition-crossover="halo" data-composition-independent="true" d="M 310 420 L 200 420" class="a-default" data-animate="edge" style="--step: 1;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 310 380 L 200 380" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="jiraPlugin" data-edge-to="jira" data-edge-label="拉 ticket 动态" data-edge-key="1" data-edge-id="jira-read" data-composition-points="310,380;200,380" data-composition-crossover="halo" data-composition-independent="true" d="M 310 380 L 200 380" class="a-default" data-animate="edge" style="--step: 1;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 505 320 L 575 320" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="slackPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="2" data-edge-id="slack-lines" data-composition-points="505,320;575,320" data-composition-crossover="halo" data-composition-independent="true" d="M 505 320 L 575 320" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 505 290 L 532 290 Q 540 290 540 298 L 540 348 Q 540 356 548 356 L 575 356" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="slackPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="2" data-edge-id="slack-lines" data-composition-points="505,290;540,290;540,356;575,356" data-composition-crossover="halo" data-composition-independent="true" d="M 505 290 L 532 290 Q 540 290 540 298 L 540 348 Q 540 356 548 356 L 575 356" class="a-emphasis" data-animate="edge" style="--step: 2;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 505 420 L 575 420" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="jiraPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="3" data-edge-id="jira-lines" data-composition-points="505,420;575,420" data-composition-crossover="halo" data-composition-independent="true" d="M 505 420 L 575 420" class="a-default" data-animate="edge" style="--step: 3;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 505 380 L 532 380 Q 540 380 540 388 L 540 390 Q 540 398 548 398 L 575 398" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="jiraPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="3" data-edge-id="jira-lines" data-composition-points="505,380;540,380;540,398;575,398" data-composition-crossover="halo" data-composition-independent="true" d="M 505 380 L 532 380 Q 540 380 540 388 L 540 390 Q 540 398 548 398 L 575 398" class="a-default" data-animate="edge" style="--step: 3;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
           <path data-graph-role="automatic-crossover-underlay" d="M 799 290 L 799 222 Q 799 214 807 214 L 900 214" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -1164,12 +1232,12 @@ opened. The complete license is preserved in
           <path data-edge-from="core" data-edge-to="store" data-edge-label="放行的才写入" data-edge-key="5" data-edge-id="store-events" data-composition-points="815,378.05;915,378.05" data-composition-crossover="halo" data-composition-independent="true" d="M 815 378.05 L 915 378.05" class="a-emphasis" data-animate="edge" style="--step: 5;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
-          <path data-graph-role="automatic-crossover-underlay" d="M 684 290 L 684 230" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="ollama" data-edge-label="补算向量" data-edge-key="6" data-edge-id="embed-backlog" data-composition-points="684,290;684,230" data-composition-crossover="halo" data-composition-independent="true" d="M 684 290 L 684 230" class="a-dashed" data-animate="edge" style="--step: 6;" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 681 290 L 681 230" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="ollama" data-edge-label="补算向量" data-edge-key="6" data-edge-id="embed-backlog" data-composition-points="681,290;681,230" data-composition-crossover="halo" data-composition-independent="true" d="M 681 290 L 681 230" class="a-dashed" data-animate="edge" style="--step: 6;" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 761 290 L 761 100" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="core" data-edge-to="llm" data-edge-label="每小时发聊天原文" data-edge-key="7" data-edge-id="classify" data-composition-points="761,290;761,100" data-composition-crossover="halo" data-composition-independent="true" d="M 761 290 L 761 100" class="a-security" data-animate="edge" style="--step: 7;" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 709 290 L 709 78 Q 709 70 717 70 L 745 70" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="llm" data-edge-label="每小时发聊天原文" data-edge-key="7" data-edge-id="classify" data-composition-points="709,290;709,70;745,70" data-composition-crossover="halo" data-composition-independent="true" d="M 709 290 L 709 78 Q 709 70 717 70 L 745 70" class="a-security" data-animate="edge" style="--step: 7;" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:8">
           <path data-graph-role="automatic-crossover-underlay" d="M 775 670 L 775 590" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -1200,61 +1268,123 @@ opened. The complete license is preserved in
           <path data-edge-from="wiring" data-edge-to="agents" data-edge-label="写 MCP 和 hook 配置" data-edge-key="14" data-edge-id="wire-agents" data-composition-points="1055,707;900,707" data-composition-crossover="halo" data-composition-independent="true" d="M 1055 707 L 900 707" class="a-dashed" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:15">
-          <path data-graph-role="automatic-crossover-underlay" d="M 392.5 530 L 392.5 482 Q 392.5 474 400.5 474 L 680 474 Q 688 474 688 466 L 688 450" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="menubar" data-edge-to="core" data-edge-label="读状态 · 改设置" data-edge-key="15" data-edge-id="menubar-core" data-composition-points="392.5,530;392.5,474;688,474;688,450" data-composition-crossover="halo" data-composition-independent="true" d="M 392.5 530 L 392.5 482 Q 392.5 474 400.5 474 L 680 474 Q 688 474 688 466 L 688 450" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 469 530 L 469 515 Q 469 507 477 507 L 597 507 Q 605 507 605 499 L 605 450" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="menubar" data-edge-to="core" data-edge-label="读状态 · 改设置" data-edge-key="15" data-edge-id="menubar-core" data-composition-points="469,530;469,507;605,507;605,450" data-composition-crossover="halo" data-composition-independent="true" d="M 469 530 L 469 515 Q 469 507 477 507 L 597 507 Q 605 507 605 499 L 605 450" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:16">
+          <path data-graph-role="automatic-crossover-underlay" d="M 310 200 L 200 200" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="sessionPlugin" data-edge-to="sessions" data-edge-label="读会话文件" data-edge-key="16" data-edge-id="session-read" data-composition-points="310,200;200,200" data-composition-crossover="halo" data-composition-independent="true" d="M 310 200 L 200 200" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:17">
+          <path data-graph-role="automatic-crossover-underlay" d="M 489 230 L 489 238 Q 489 246 497 246 L 583 246 Q 591 246 591 254 L 591 290" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="sessionPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="17" data-edge-id="session-lines" data-composition-points="489,230;489,246;591,246;591,290" data-composition-crossover="halo" data-composition-independent="true" d="M 489 230 L 489 238 Q 489 246 497 246 L 583 246 Q 591 246 591 254 L 591 290" class="a-emphasis" data-animate="edge" style="--step: 12;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:18">
+          <path data-graph-role="automatic-crossover-underlay" d="M 310 470 L 200 470" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="qqdbPlugin" data-edge-to="qqStore" data-edge-label="剥头 · 解密" data-edge-key="18" data-edge-id="qq-read" data-composition-points="310,470;200,470" data-composition-crossover="halo" data-composition-independent="true" d="M 310 470 L 200 470" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:19">
+          <path data-graph-role="automatic-crossover-underlay" d="M 505 470 L 583 470 Q 591 470 591 462 L 591 450" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="qqdbPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="19" data-edge-id="qq-lines" data-composition-points="505,470;591,470;591,450" data-composition-crossover="halo" data-composition-independent="true" d="M 505 470 L 583 470 Q 591 470 591 462 L 591 450" class="a-default" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
         <g id="node-slack" data-node-id="slack" data-node-label="Slack" tabindex="0" role="button" aria-label="聚焦Slack，桌面端登录 cookie · Web API, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="桌面端登录 cookie · Web API" data-node-context="架构组件">
           <title>Slack · 桌面端登录 cookie · Web API · 架构组件</title>
-          <rect x="30" y="290" width="170" height="60" rx="8" class="c-mask"/>
-          <rect x="30" y="290" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 296) scale(0.6875)">
+          <rect x="30" y="260" width="170" height="60" rx="8" class="c-mask"/>
+          <rect x="30" y="260" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 266) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" x="115" y="318" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Slack</text>
-        <text x="115" y="334" class="t-muted" font-size="10" text-anchor="middle">桌面端登录 cookie · Web API</text>
+          <text data-node-label="" x="115" y="288" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Slack</text>
+        <text x="115" y="304" class="t-muted" font-size="10" text-anchor="middle">桌面端登录 cookie · Web API</text>
         </g>
 
         <g id="node-jira" data-node-id="jira" data-node-label="Jira Cloud" tabindex="0" role="button" aria-label="聚焦Jira Cloud，REST API, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="REST API" data-node-context="架构组件">
           <title>Jira Cloud · REST API · 架构组件</title>
-          <rect x="30" y="390" width="170" height="60" rx="8" class="c-mask"/>
-          <rect x="30" y="390" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-6;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 396) scale(0.6875)">
+          <rect x="30" y="350" width="170" height="60" rx="8" class="c-mask"/>
+          <rect x="30" y="350" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 356) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" x="115" y="418" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Jira Cloud</text>
-        <text x="115" y="434" class="t-muted" font-size="10.5" text-anchor="middle">REST API</text>
+          <text data-node-label="" x="115" y="378" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Jira Cloud</text>
+        <text x="115" y="394" class="t-muted" font-size="10.5" text-anchor="middle">REST API</text>
         </g>
 
         <g id="node-slackPlugin" data-node-id="slackPlugin" data-node-label="Slack 插件" tabindex="0" role="button" aria-label="聚焦Slack 插件，plugins/slack · 每 15 分钟一轮, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="plugins/slack · 每 15 分钟一轮" data-node-context="你的 Mac：数据默认不出本机">
           <title>Slack 插件 · plugins/slack · 每 15 分钟一轮 · 你的 Mac：数据默认不出本机</title>
-          <rect x="310" y="290" width="195" height="60" rx="8" class="c-mask"/>
-          <rect x="310" y="290" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 296) scale(0.6875)">
+          <rect x="310" y="260" width="195" height="60" rx="8" class="c-mask"/>
+          <rect x="310" y="260" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-0;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 266) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="407.5" y="318" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Slack 插件</text>
-        <text x="407.5" y="334" class="t-muted" font-size="10.3" text-anchor="middle">plugins/slack · 每 15 分钟一轮</text>
+          <text data-node-label="" x="407.5" y="288" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Slack 插件</text>
+        <text x="407.5" y="304" class="t-muted" font-size="10.3" text-anchor="middle">plugins/slack · 每 15 分钟一轮</text>
         </g>
 
-        <g id="node-jiraPlugin" data-node-id="jiraPlugin" data-node-label="Jira 插件" tabindex="0" role="button" aria-label="聚焦Jira 插件，可选 · 默认停用, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="可选 · 默认停用" data-node-context="你的 Mac：数据默认不出本机">
-          <title>Jira 插件 · 可选 · 默认停用 · 你的 Mac：数据默认不出本机</title>
-          <rect x="310" y="390" width="195" height="60" rx="8" class="c-mask"/>
-          <rect x="310" y="390" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 396) scale(0.6875)">
+        <g id="node-jiraPlugin" data-node-id="jiraPlugin" data-node-label="Jira 插件" tabindex="0" role="button" aria-label="聚焦Jira 插件，可选 · 默认不采, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="可选 · 默认不采" data-node-context="你的 Mac：数据默认不出本机">
+          <title>Jira 插件 · 可选 · 默认不采 · 你的 Mac：数据默认不出本机</title>
+          <rect x="310" y="350" width="195" height="60" rx="8" class="c-mask"/>
+          <rect x="310" y="350" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-1;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 356) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="407.5" y="418" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Jira 插件</text>
-        <text x="407.5" y="434" class="t-muted" font-size="10.5" text-anchor="middle">可选 · 默认停用</text>
+          <text data-node-label="" x="407.5" y="378" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Jira 插件</text>
+        <text x="407.5" y="394" class="t-muted" font-size="10.5" text-anchor="middle">可选 · 默认不采</text>
+        </g>
+
+        <g id="node-sessions" data-node-id="sessions" data-node-label="Claude Code 会话" tabindex="0" role="button" aria-label="聚焦Claude Code 会话，~/.claude/projects, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="~/.claude/projects" data-node-context="架构组件">
+          <title>Claude Code 会话 · ~/.claude/projects · 架构组件</title>
+          <rect x="30" y="170" width="170" height="60" rx="8" class="c-mask"/>
+          <rect x="30" y="170" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 176) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" x="115" y="198" class="t-primary" font-size="12.7" font-weight="600" text-anchor="middle">Claude Code 会话</text>
+        <text x="115" y="214" class="t-muted" font-size="10.5" text-anchor="middle">~/.claude/projects</text>
+        </g>
+
+        <g id="node-sessionPlugin" data-node-id="sessionPlugin" data-node-label="agent 会话插件" tabindex="0" role="button" aria-label="聚焦agent 会话插件，plugins/claude-session · 默认采, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="plugins/claude-session · 默认采" data-node-context="你的 Mac：数据默认不出本机">
+          <title>agent 会话插件 · plugins/claude-session · 默认采 · 你的 Mac：数据默认不出本机</title>
+          <rect x="310" y="170" width="195" height="60" rx="8" class="c-mask"/>
+          <rect x="310" y="170" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-4;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 176) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" x="407.5" y="198" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">agent 会话插件</text>
+        <text x="407.5" y="214" class="t-muted" font-size="10" text-anchor="middle">plugins/claude-session · 默认采</text>
+        </g>
+
+        <g id="node-qqStore" data-node-id="qqStore" data-node-label="QQ 本地加密库" tabindex="0" role="button" aria-label="聚焦QQ 本地加密库，nt_msg.db · SQLCipher, 架构组件" aria-pressed="false" data-node-kind="external" data-node-sublabel="nt_msg.db · SQLCipher" data-node-context="架构组件">
+          <title>QQ 本地加密库 · nt_msg.db · SQLCipher · 架构组件</title>
+          <rect x="30" y="440" width="170" height="60" rx="8" class="c-mask"/>
+          <rect x="30" y="440" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(36 446) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" x="115" y="468" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">QQ 本地加密库</text>
+        <text x="115" y="484" class="t-muted" font-size="10.5" text-anchor="middle">nt_msg.db · SQLCipher</text>
+        </g>
+
+        <g id="node-qqdbPlugin" data-node-id="qqdbPlugin" data-node-label="QQ 插件" tabindex="0" role="button" aria-label="聚焦QQ 插件，plugins/qqdb · 可选 · 风险自负, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="plugins/qqdb · 可选 · 风险自负" data-node-context="你的 Mac：数据默认不出本机">
+          <title>QQ 插件 · plugins/qqdb · 可选 · 风险自负 · 你的 Mac：数据默认不出本机</title>
+          <rect x="310" y="440" width="195" height="60" rx="8" class="c-mask"/>
+          <rect x="310" y="440" width="195" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(316 446) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" x="407.5" y="468" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">QQ 插件</text>
+        <text x="407.5" y="484" class="t-muted" font-size="10.3" text-anchor="middle">plugins/qqdb · 可选 · 风险自负</text>
         </g>
 
         <g id="node-core" data-node-id="core" data-node-label="核心进程" tabindex="0" role="button" aria-label="聚焦核心进程，memlog run · launchd 常驻 · 定时启动插件, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="memlog run · launchd 常驻 · 定时启动插件" data-node-context="你的 Mac：数据默认不出本机">
           <title>核心进程 · memlog run · launchd 常驻 · 定时启动插件 · 你的 Mac：数据默认不出本机</title>
           <rect x="575" y="290" width="240" height="160" rx="8" class="c-mask"/>
-          <rect x="575" y="290" width="240" height="160" rx="8" class="c-backend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-5;" stroke-width="1.5"/>
+          <rect x="575" y="290" width="240" height="160" rx="8" class="c-backend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(581 296) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
@@ -1265,7 +1395,7 @@ opened. The complete license is preserved in
         <g id="node-whitelist" data-node-id="whitelist" data-node-label="白名单" tabindex="0" role="button" aria-label="聚焦白名单，白名单.md · 不采 / 全部 / 与我相关, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="security" data-node-sublabel="白名单.md · 不采 / 全部 / 与我相关" data-node-context="你的 Mac：数据默认不出本机">
           <title>白名单 · 白名单.md · 不采 / 全部 / 与我相关 · 你的 Mac：数据默认不出本机</title>
           <rect x="900" y="170" width="215" height="60" rx="8" class="c-mask"/>
-          <rect x="900" y="170" width="215" height="60" rx="8" class="c-security" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-8;" stroke-width="1.5"/>
+          <rect x="900" y="170" width="215" height="60" rx="8" class="c-security" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(906 176) scale(0.6875)">
             <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
             <path d="m5.8 8 1.5 1.5 3-3"/>
@@ -1277,7 +1407,7 @@ opened. The complete license is preserved in
         <g id="node-store" data-node-id="store" data-node-label="SQLite 库" tabindex="0" role="button" aria-label="聚焦SQLite 库，消息 · 全文索引 · 向量, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="database" data-node-sublabel="消息 · 全文索引 · 向量" data-node-context="你的 Mac：数据默认不出本机">
           <title>SQLite 库 · 消息 · 全文索引 · 向量 · 你的 Mac：数据默认不出本机</title>
           <rect x="915" y="340" width="160" height="60" rx="8" class="c-mask"/>
-          <rect x="915" y="340" width="160" height="60" rx="8" class="c-database" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
+          <rect x="915" y="340" width="160" height="60" rx="8" class="c-database" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(921 346) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
@@ -1289,7 +1419,7 @@ opened. The complete license is preserved in
         <g id="node-ollama" data-node-id="ollama" data-node-label="Ollama bge-m3" tabindex="0" role="button" aria-label="聚焦Ollama bge-m3，可选 · 本机向量模型, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="external" data-node-sublabel="可选 · 本机向量模型" data-node-context="你的 Mac：数据默认不出本机">
           <title>Ollama bge-m3 · 可选 · 本机向量模型 · 你的 Mac：数据默认不出本机</title>
           <rect x="530" y="170" width="170" height="60" rx="8" class="c-mask"/>
-          <rect x="530" y="170" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-10;" stroke-width="1.5"/>
+          <rect x="530" y="170" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(536 176) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
@@ -1301,7 +1431,7 @@ opened. The complete license is preserved in
         <g id="node-llm" data-node-id="llm" data-node-label="大模型归类" tabindex="0" role="button" aria-label="聚焦大模型归类，可选 · 默认关, 架构组件" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="可选 · 默认关" data-node-context="架构组件">
           <title>大模型归类 · 可选 · 默认关 · 架构组件</title>
           <rect x="745" y="40" width="150" height="60" rx="8" class="c-mask"/>
-          <rect x="745" y="40" width="150" height="60" rx="8" class="c-cloud" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-11;" stroke-width="1.5"/>
+          <rect x="745" y="40" width="150" height="60" rx="8" class="c-cloud" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-15;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(751 46) scale(0.6875)">
             <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
           </g>
@@ -1312,7 +1442,7 @@ opened. The complete license is preserved in
         <g id="node-mcp" data-node-id="mcp" data-node-label="MCP 服务" tabindex="0" role="button" aria-label="聚焦MCP 服务，memlog mcp · stdio · 每个 agent 各起一个, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="memlog mcp · stdio · 每个 agent 各起一个" data-node-context="你的 Mac：数据默认不出本机">
           <title>MCP 服务 · memlog mcp · stdio · 每个 agent 各起一个 · 你的 Mac：数据默认不出本机</title>
           <rect x="560" y="530" width="255" height="60" rx="8" class="c-mask"/>
-          <rect x="560" y="530" width="255" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 9; --flow-node-name: archify-relay-node-12;" stroke-width="1.5"/>
+          <rect x="560" y="530" width="255" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 9; --flow-node-name: archify-relay-node-16;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(566 536) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
@@ -1323,7 +1453,7 @@ opened. The complete license is preserved in
         <g id="node-hook" data-node-id="hook" data-node-label="hook" tabindex="0" role="button" aria-label="聚焦hook，提到 ticket 号时注入聊天原文, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="backend" data-node-sublabel="提到 ticket 号时注入聊天原文" data-node-context="你的 Mac：数据默认不出本机">
           <title>hook · 提到 ticket 号时注入聊天原文 · 你的 Mac：数据默认不出本机</title>
           <rect x="860" y="530" width="190" height="60" rx="8" class="c-mask"/>
-          <rect x="860" y="530" width="190" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-13;" stroke-width="1.5"/>
+          <rect x="860" y="530" width="190" height="60" rx="8" class="c-backend" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-17;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(866 536) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
@@ -1334,7 +1464,7 @@ opened. The complete license is preserved in
         <g id="node-agents" data-node-id="agents" data-node-label="agent" tabindex="0" role="button" aria-label="聚焦agent，Claude Code / Cursor / Codex, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="external" data-node-sublabel="Claude Code / Cursor / Codex" data-node-context="你的 Mac：数据默认不出本机">
           <title>agent · Claude Code / Cursor / Codex · 你的 Mac：数据默认不出本机</title>
           <rect x="650" y="670" width="250" height="60" rx="8" class="c-mask"/>
-          <rect x="650" y="670" width="250" height="60" rx="8" class="c-external" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-7;" stroke-width="1.5"/>
+          <rect x="650" y="670" width="250" height="60" rx="8" class="c-external" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-9;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(656 676) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
@@ -1357,7 +1487,7 @@ opened. The complete license is preserved in
         <g id="node-deja" data-node-id="deja" data-node-label="deja-vu" tabindex="0" role="button" aria-label="聚焦deja-vu，可选 · agent 会话历史, 你的 Mac：数据默认不出本机" aria-pressed="false" data-node-kind="external" data-node-sublabel="可选 · agent 会话历史" data-node-context="你的 Mac：数据默认不出本机">
           <title>deja-vu · 可选 · agent 会话历史 · 你的 Mac：数据默认不出本机</title>
           <rect x="450" y="670" width="170" height="60" rx="8" class="c-mask"/>
-          <rect x="450" y="670" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-14;" stroke-width="1.5"/>
+          <rect x="450" y="670" width="170" height="60" rx="8" class="c-external" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-18;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(456 676) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
@@ -1382,20 +1512,20 @@ opened. The complete license is preserved in
 
         <!-- Connection labels -->
         <g data-edge-from="slackPlugin" data-edge-to="slack" data-edge-label="拉消息" data-edge-key="0" data-edge-id="slack-read">
-          <rect x="235.6" y="300" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="255" y="310" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">拉消息</text>
+          <rect x="235.6" y="270" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="255" y="280" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">拉消息</text>
         </g>
         <g data-edge-from="jiraPlugin" data-edge-to="jira" data-edge-label="拉 ticket 动态" data-edge-key="1" data-edge-id="jira-read">
-          <rect x="216.4" y="400" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="255" y="410" class="t-edge-default" font-size="9" font-weight="500" text-anchor="middle">拉 ticket 动态</text>
+          <rect x="216.4" y="360" width="77.2" height="14" rx="3" class="c-mask"/>
+          <text x="255" y="370" class="t-edge-default" font-size="9" font-weight="500" text-anchor="middle">拉 ticket 动态</text>
         </g>
         <g data-edge-from="slackPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="2" data-edge-id="slack-lines">
-          <rect x="518.2" y="330" width="43.6" height="14" rx="3" class="c-mask"/>
-          <text x="540" y="340" class="t-edge-emphasis" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
+          <rect x="518.2" y="303" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="540" y="313" class="t-edge-emphasis" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
         </g>
         <g data-edge-from="jiraPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="3" data-edge-id="jira-lines">
-          <rect x="518.2" y="400" width="43.6" height="14" rx="3" class="c-mask"/>
-          <text x="540" y="410" class="t-edge-default" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
+          <rect x="518.2" y="365.0232558139544" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="540" y="375.0232558139544" class="t-edge-default" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
         </g>
         <g data-edge-from="core" data-edge-to="whitelist" data-edge-label="逐条判断" data-edge-key="4" data-edge-id="check-whitelist">
           <rect x="825.3" y="194" width="48.4" height="14" rx="3" class="c-mask"/>
@@ -1406,12 +1536,12 @@ opened. The complete license is preserved in
           <text x="865" y="368.05" class="t-edge-emphasis" font-size="9.6" font-weight="500" text-anchor="middle">放行的才写入</text>
         </g>
         <g data-edge-from="core" data-edge-to="ollama" data-edge-label="补算向量" data-edge-key="6" data-edge-id="embed-backlog">
-          <rect x="659.8" y="270" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="684" y="280" class="t-edge-dashed" font-size="10" font-weight="500" text-anchor="middle">补算向量</text>
+          <rect x="626.5999999999999" y="253" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="650.8" y="263" class="t-edge-dashed" font-size="10" font-weight="500" text-anchor="middle">补算向量</text>
         </g>
         <g data-edge-from="core" data-edge-to="llm" data-edge-label="每小时发聊天原文" data-edge-key="7" data-edge-id="classify">
-          <rect x="668.2" y="140.5" width="86.8" height="14" rx="3" class="c-mask"/>
-          <text x="711.6" y="150.5" class="t-edge-security" font-size="9.4" font-weight="500" text-anchor="middle">每小时发聊天原文</text>
+          <rect x="715" y="173" width="86.8" height="14" rx="3" class="c-mask"/>
+          <text x="758.4" y="183" class="t-edge-security" font-size="9.4" font-weight="500" text-anchor="middle">每小时发聊天原文</text>
         </g>
         <g data-edge-from="agents" data-edge-to="mcp" data-edge-label="工具调用" data-edge-key="8" data-edge-id="tool-calls">
           <rect x="750.8" y="650" width="48.4" height="14" rx="3" class="c-mask"/>
@@ -1442,8 +1572,24 @@ opened. The complete license is preserved in
           <text x="977.5" y="727" class="t-edge-dashed" font-size="8.8" font-weight="500" text-anchor="middle">写 MCP 和 hook 配置</text>
         </g>
         <g data-edge-from="menubar" data-edge-to="core" data-edge-label="读状态 · 改设置" data-edge-key="15" data-edge-id="menubar-core">
-          <rect x="499.25" y="454" width="82" height="14" rx="3" class="c-mask"/>
-          <text x="540.25" y="464" class="t-edge-default" font-size="9.2" font-weight="500" text-anchor="middle">读状态 · 改设置</text>
+          <rect x="517" y="485.75" width="82" height="14" rx="3" class="c-mask"/>
+          <text x="558" y="495.75" class="t-edge-default" font-size="9.2" font-weight="500" text-anchor="middle">读状态 · 改设置</text>
+        </g>
+        <g data-edge-from="sessionPlugin" data-edge-to="sessions" data-edge-label="读会话文件" data-edge-key="16" data-edge-id="session-read">
+          <rect x="226" y="180" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="255" y="190" class="t-edge-default" font-size="9.8" font-weight="500" text-anchor="middle">读会话文件</text>
+        </g>
+        <g data-edge-from="sessionPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="17" data-edge-id="session-lines">
+          <rect x="518.2" y="256" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="540" y="266" class="t-edge-emphasis" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
+        </g>
+        <g data-edge-from="qqdbPlugin" data-edge-to="qqStore" data-edge-label="剥头 · 解密" data-edge-key="18" data-edge-id="qq-read">
+          <rect x="223.6" y="450" width="62.8" height="14" rx="3" class="c-mask"/>
+          <text x="255" y="460" class="t-edge-default" font-size="9.4" font-weight="500" text-anchor="middle">剥头 · 解密</text>
+        </g>
+        <g data-edge-from="qqdbPlugin" data-edge-to="core" data-edge-label="JSON 行" data-edge-key="19" data-edge-id="qq-lines">
+          <rect x="526.2" y="450" width="43.6" height="14" rx="3" class="c-mask"/>
+          <text x="548" y="460" class="t-edge-default" font-size="9.6" font-weight="500" text-anchor="middle">JSON 行</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
