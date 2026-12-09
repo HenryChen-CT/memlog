@@ -38,7 +38,7 @@ ls "$HOME/Library/Application Support/Slack/Cookies"    # Slack 桌面端装过�
 
 **【问用户】** 把下面两点讲给用户，得到确认再继续：
 
-1. memlog 读的是 Slack 桌面端保存在本机的登录 cookie。这不是 Slack 官方支持的接入方式，可能不符合用户公司的 IT 规定（见 README「关于 Slack 的登录方式」）。
+1. memlog 读的是 Slack 桌面端保存在本机的登录 cookie。这不是 Slack 官方支持的接入方式（见 README「关于 Slack 的登录方式」）。
 2. 数据默认只存在本机。
 
 ## 1. 安装 Python 包
