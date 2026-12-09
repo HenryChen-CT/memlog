@@ -202,7 +202,7 @@ workspaces = ["workspace 名字、team id 或域名"]   # 不写就采所有已�
 
 ## 可选：云端大模型归类（默认关）
 
-先向用户说明：打开后，memlog 每小时把聊天原文发给所选的大模型，做 ticket / 话题归类。要确认用户的公司允许这样做。用户同意才打开：
+先向用户说明：打开后，memlog 每小时把聊天原文发给所选的大模型，做 ticket / 话题归类。用户同意才打开：
 
 ```bash
 cd "$REPO" && .venv/bin/memlog setting summary on

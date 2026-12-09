@@ -38,8 +38,6 @@ A background core process starts each plugin on a timer and reads the JSON lines
 
 When turned on, memlog sends the **raw chat text** of each hour to the LLM you choose once an hour, and asks it to decide which ticket / topic each message belongs to and which messages you have already replied to. Search results then carry this classification, and `get_topic` and `get_todo` become more accurate. With it off, collection and search work normally.
 
-**Before turning it on, make sure your company allows sending work chats to an external LLM.**
-
 Turn it on:
 
 ```bash
@@ -79,7 +77,6 @@ model = "claude-opus-5-5"  # the model for the Claude providers; use "claude-son
 The Slack plugin **reads the login cookie stored locally by the Slack desktop app** (the decryption key comes from the Keychain) and uses it to get a session token for calling the Slack API. This avoids installing a Slack App in your workspace, but:
 
 - this is **not an officially supported way to integrate with Slack**, and Slack may change the mechanism and break it at any time;
-- it may **violate your company's IT / security policy**, so check first, especially for Enterprise workspaces;
 - the cookie is used only in memory; the token obtained is cached in `state/slack/tokens.json` (permissions 0600).
 
 To collect only some workspaces: set `[slack] workspaces = ["name or team id or domain"]` in `config.toml`.

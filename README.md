@@ -77,7 +77,6 @@ model = "claude-opus-5-5"  # Claude 系列用的模型；想省钱可换 "claude
 Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙串取解密密钥），用它换取会话 token 调 Slack API。这样不需要在你的 workspace 里装 Slack App，但：
 
 - 这**不是 Slack 官方支持的接入方式**，Slack 随时可能改变机制让它失效；
-- 可能**不符合你公司的 IT / 安全规定**，企业版 workspace 尤其要先确认；
 - cookie 只在内存里使用；换到的 token 缓存在 `state/slack/tokens.json`（权限 0600）。
 
 只想采集部分 workspace：在 `config.toml` 写 `[slack] workspaces = ["名字或 team id 或域名"]`。
