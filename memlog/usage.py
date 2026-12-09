@@ -32,7 +32,9 @@ def log(kind: str, **fields) -> None:
 
 
 def is_empty(text: str) -> bool:
-    return "没有找到相关记录" in text or text.lstrip().startswith(EMPTY_MARKERS)
+    # 语义检索没用上（没装 Ollama、超时）时搜空的说法不一样：「部分检索未完成，已完成的检索没有命中」
+    return ("没有找到相关记录" in text or "已完成的检索没有命中" in text
+            or text.lstrip().startswith(EMPTY_MARKERS))
 
 
 _detail: contextvars.ContextVar = contextvars.ContextVar("usage_detail", default=None)

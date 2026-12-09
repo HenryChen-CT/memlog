@@ -26,6 +26,16 @@ def test_mcp_calls_are_logged_with_empty_flag(memlog_env, monkeypatch):
     assert all("ms" in r and "cwd" in r and "ts" in r for r in rows)
 
 
+def test_empty_search_counts_as_empty_without_the_embedding_model(memlog_env, monkeypatch):
+    # 没装 Ollama 的机器上搜空的说法不同，原来不算搜空（2026-12-08 公开版的 CI 上才发现：本机一直开着 Ollama）
+    from memlog import search
+    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
+    monkeypatch.setattr(search, "embed", lambda *a, **kw: [])
+    Store()
+    text = mcp_server.search_memory("完全不存在的词汇组合")
+    assert "已完成的检索没有命中" in text and lines()[-1]["empty"] is True
+
+
 def test_logging_never_breaks_the_tool(memlog_env, monkeypatch):
     monkeypatch.setattr(usage, "_file", lambda: paths.state_dir())   # 指向目录：写不进去
     assert "检索" in mcp_server.search_memory("x")
