@@ -148,7 +148,7 @@ zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜�
 
 **QQ 可选，有风险**：`plugins/qqdb` 能读 QQ 桌面端在本机保存的加密聊天库，和 Slack 聊天放进同一个记忆里搜。这是非官方的做法、风险自负，见下面「可选：QQ」。
 
-作者自己还接了微信、当面对话录音，这些插件涉及非官方的本地数据读取或录音同意问题，**没有包含在开源版里**，所以代码和 `memlog --help` 里能看到这些来源的名字。不接入它们不影响任何功能。
+**可选：[Murmur](https://github.com/HenryChen-CT/murmur)**。安装独立的 macOS 录音应用后，可将历史及后续逐字稿和 AI 整理稿纳入检索。默认不采集，先征得参与者同意。参见 [安装步骤](AGENT_INSTALL.md#可选murmur)。微信插件仍不包含在本仓库。
 
 ## 可选：QQ（读本地库，风险自负）
 

@@ -148,7 +148,7 @@ The core is designed around plugins: `plugins/<name>/manifest.toml` plus a scrip
 
 **QQ is optional, and risky**: `plugins/qqdb` can read the encrypted QQ chat store kept locally by the QQ desktop app and search it alongside your Slack chats. This is an unofficial method; use it at your own risk. See "Optional: QQ" below.
 
-The author also connected WeChat and in-person conversation recordings. These plugins involve unofficial local data reading or recording-consent issues and are **not included in the open-source version**, which is why the names of these sources appear in the code and in `memlog --help`. Not connecting them does not affect any feature.
+**Optional: [Murmur](https://github.com/HenryChen-CT/murmur)** is a separate macOS recorder. With consent, opt in to indexing existing and future transcripts and AI notes. [Setup](AGENT_INSTALL.md#可选murmur). WeChat is not bundled.
 
 ## Optional: QQ (reads the local store, at your own risk)
 

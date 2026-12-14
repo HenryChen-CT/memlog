@@ -187,7 +187,22 @@ cd "$REPO" && .venv/bin/memlog doctor
 - **Jira**（采 ticket 状态 / 评论历史，或只让 `get_ticket` 读当前状态）
 - **deja**（搜其他工具 Codex / Cursor 的会话历史）、**语义检索**（Ollama）、**云端大模型归类**
 - **QQ**（读本机的 QQ 加密聊天库，非官方、有风险，要用户自己拿到数据库密钥；见「可选：QQ」）
-- memlog 还能接微信、当面对话录音，但那些插件涉及非官方的本地数据读取或录音同意问题，**不在这个开源版里**；用户要的话只能告诉他「作者自用、公开版没带」。
+- **Murmur**（Mac 录音、逐字稿和 AI 整理稿）：询问「安装并接入 / 已安装只接入 / 不需要」，不选就跳过。微信插件未包含。
+
+## 可选：Murmur
+
+1. 只接入时不重装。新安装请在独立目录获取 https://github.com/HenryChen-CT/murmur 并按其 `AGENT_INSTALL.md` 安装，完成后回到本节，不重复安装 Memlog。先打开一次 Murmur，确认本机已有数据库；更新 Memlog 插件后按第 5 步重新加载后台服务。
+2. **另行征得用户同意**：仅在有权记录和处理对话时接入。下列命令允许读取本机全部已有及未来的逐字稿、说话人姓名、时间、音频路径及有效 AI 整理稿，不复制音频或声纹向量。检索、hook 等可能把文字带入外部 Agent 上下文。拒绝或没有答复就不要执行。
+3. 在 Memlog 仓库执行，失败即停：
+
+```bash
+cd "$REPO" && .venv/bin/memlog source murmur on && \
+  .venv/bin/memlog once murmur && \
+  .venv/bin/memlog whitelist murmur murmur:recordings all && \
+  .venv/bin/memlog once murmur
+```
+
+第一轮登记采集单元，第二轮同步，检查 `outcome` 为 `ok`。没有转写时 `stored=0` 正常。经用户允许，可用一条测试录音的编号执行 `get_context(id="murmur:1")`（替换数字）。未整理时应提示读取逐句原文。停用：`.venv/bin/memlog whitelist murmur murmur:recordings off && .venv/bin/memlog source murmur off`。停用不删除已入库内容。
 
 ## 可选：ticket 前缀（让 hook 识别 ticket 号）
 
