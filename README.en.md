@@ -78,6 +78,7 @@ The top row is what the agent runs itself; the bottom row is where it needs you 
 git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar          # build the Keychain reader and the menu bar app
+.venv/bin/memlog source slack on               # enable the Slack source (fresh installs only enable agent sessions by default)
 .venv/bin/memlog once slack                    # first Slack read: click "Always Allow" on the Keychain prompt
 .venv/bin/memlog whitelist-default claude-session on   # collect your Claude Code agent sessions (skip if unwanted)
 .venv/bin/memlog install-launchd               # run the core and menu bar in the background

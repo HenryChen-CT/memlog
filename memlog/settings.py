@@ -7,8 +7,12 @@ import json
 
 from memlog import paths
 
+# 只有 agent session 和 memlog 绑定：装上就采。其余来源（Slack、Jira、QQ…）都要用户自己打开，
+# 不装、不开都不影响别的功能（2026-12-09 用户定）。见 adopt_sources。
+BASE_SOURCES = ("claude-session",)
+
 DEFAULTS = {
-    "disabled_sources": ["jira"],   # 停用的数据源：不采集，对应的读取程序也卸载。Jira 要先配凭据，默认停用
+    "disabled_sources": ["jira"],   # 停用的数据源：不采集，对应的读取程序也卸载。还没跑过 adopt_sources 时的兜底值
     "notifications": True,       # 关掉后不弹系统通知，仍记进「最近提醒」
     "default_all_sources": [],   # 这些来源新发现的单元默认「全部」采集（如 agent session）；其余默认不采
     "default_dm_sources": [],    # 这些来源新发现的私聊默认「全部」采集（如 qqdb）；群仍按默认不采
@@ -49,11 +53,39 @@ def source_enabled(name: str) -> bool:
 
 def set_source(name: str, enabled: bool) -> None:
     data = _raw()
-    disabled = [s for s in data.get("disabled_sources", []) if s != name]
+    # 从生效的清单改起：文件里还没有这一项时，默认停用的来源不能因为动了别的来源就被打开
+    disabled = [s for s in load()["disabled_sources"] if s != name]
     if not enabled:
         disabled.append(name)
     data["disabled_sources"] = sorted(disabled)
     _write(data)
+
+
+def adopt_sources(names, worked=()) -> list[str]:
+    """没见过的来源默认停用，用户打开才采；只有 BASE_SOURCES 装上就采。返回这次停用了哪些。
+
+    names 是现有的全部插件，worked 是以前成功采到过的来源。settings.json 的 known_sources 记着处理过哪些，
+    所以只在第一次运行、或者以后多出一个插件目录时动 disabled_sources；用户之后开还是关，这里不再管。
+    成功采到过的来源保持原样：从旧版本升级上来（还没有 known_sources）时，不替用户关掉正在用的来源。
+    """
+    data = _raw()
+    seen = set(data.get("known_sources") or [])
+    fresh = [n for n in names if n not in seen]
+    if not fresh and "known_sources" in data:
+        return []
+    disabled = set(load()["disabled_sources"])
+    keep = set(BASE_SOURCES) | set(worked)
+    off = sorted(n for n in fresh if n not in keep and n not in disabled)
+    data["disabled_sources"] = sorted(disabled | set(off))
+    data["known_sources"] = sorted(seen | set(names))
+    _write(data)
+    return off
+
+
+def adopt(store, manifests) -> list[str]:
+    """adopt_sources 的入口：从健康表里找出成功过的来源。核心启动、doctor、memlog source 都先调它。"""
+    worked = {r["plugin"] for r in store.health() if r["last_ok"] or r["last_heartbeat"]}
+    return adopt_sources([m.name for m in manifests], worked)
 
 
 def default_all(source: str) -> bool:

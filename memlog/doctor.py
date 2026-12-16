@@ -148,11 +148,12 @@ def check_disk(path: Path | None = None) -> Check:
 def run_checks() -> list[Check]:
     store = Store()
     manifests = discover()
+    settings.adopt(store, manifests)       # 第一次运行时把没打开过的来源记成停用，下面才不会把它们报成「坏了」
     checks = [check_core()]
     checks += check_sources(store, manifests)
     checks += check_agents()
     checks += check_whitelist(manifests)
-    if any((REPO / "plugins" / n).is_dir() for n in ("qq", "qqdb")):   # 没接 QQ 插件就不查
+    if any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests):   # 没打开 QQ 就不查
         checks += check_qq_tools()
     checks += check_vectors(store)
     checks.append(check_people(store))

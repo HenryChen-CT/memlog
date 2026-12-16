@@ -78,6 +78,7 @@ memlog 会给 deja 单独建一份索引（约 80MB，在 memlog 数据目录下
 git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜单栏
+.venv/bin/memlog source slack on               # 启用 Slack 来源（全新安装默认只开 agent 会话）
 .venv/bin/memlog once slack                    # 第一次读 Slack：钥匙串弹窗点「始终允许」
 .venv/bin/memlog whitelist-default claude-session on   # 采 Claude Code 的 agent 会话（不想采就跳过）
 .venv/bin/memlog install-launchd               # 后台运行核心和菜单栏

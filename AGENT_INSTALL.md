@@ -64,7 +64,7 @@ cd "$REPO" && zsh sensors/build.sh keychain menubar
 ## 3. 第一次读 Slack
 
 ```bash
-cd "$REPO" && .venv/bin/memlog once slack
+cd "$REPO" && .venv/bin/memlog source slack on && .venv/bin/memlog once slack
 ```
 
 **【用户操作】** 这条命令会弹出钥匙串对话框：「memlog-keychain 想访问 Slack Safe Storage」。请用户输入 Mac 登录密码，点 **「始终允许」**（英文系统是 **Always Allow**）。点「拒绝」或只点「允许」，后台采集会一直失败或反复弹窗。

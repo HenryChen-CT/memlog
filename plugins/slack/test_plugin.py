@@ -70,7 +70,9 @@ def test_lookback_only_on_first_run():
 def test_watched_threads_pruned_after_lookback():
     now = 1_800_000_000.0
     watched = {"C1:1.0": now - 3600, "C2:2.0": now - 8 * 86400}
-    assert sp.prune_watched(watched, now) == {"C1:1.0": now - 3600}
+    pruned = sp.prune_watched(watched, now)
+    assert set(pruned) == {"C1:1.0"}
+    assert pruned["C1:1.0"] == {"at": now - 3600, "checked": 0.0, "mine": True, "replies": 1}
 
 
 def test_throttle_is_per_method():
@@ -190,13 +192,16 @@ def _msg(ts, user="U2", text="hi"):
 
 
 class FakeSlack:
-    def __init__(self, history=None, replies=None, search_results=None):
+    def __init__(self, history=None, replies=None, search_results=None, probe_history=None):
         self.history = history or {}
+        self.probe_history = probe_history if probe_history is not None else self.history
         self.replies = replies or {}
-        self.search_results = search_results or {}   # {"mention"|"mine": [搜索命中]}
+        self.search_results = search_results or {}   # {"mention"|"mine"|"thread_hint": [搜索命中]}
         self.users = {}
         self.searches = []
         self.history_calls = []
+        self.probe_calls = []
+        self.reply_calls = []
 
     def paged(self, method, key, **kw):
         assert method == "conversations.history"
@@ -205,12 +210,17 @@ class FakeSlack:
 
     def api(self, method, **kw):
         if method == "conversations.replies":
+            self.reply_calls.append((kw["channel"], kw["ts"]))
             return {"ok": True, "messages": self.replies.get((kw["channel"], kw["ts"]), [])}
+        if method == "conversations.history" and "oldest" not in kw:
+            self.probe_calls.append(kw["channel"])
+            return {"ok": True, "messages": self.probe_history.get(kw["channel"], [])[:kw.get("limit", 200)]}
         return {"ok": True, "messages": []}
 
-    def search(self, q):
-        self.searches.append(q)
-        return iter(self.search_results.get("mine" if q.startswith("from:") else "mention", []))
+    def search(self, q, max_pages=10):
+        self.searches.append((q, max_pages))
+        key = "mine" if q.startswith("from:") else ("thread_hint" if q.startswith("is:thread") else "mention")
+        return iter(self.search_results.get(key, []))
 
     def name(self, uid):
         return self.users.get(uid)
@@ -257,8 +267,8 @@ def test_collect_scopes_all_related_dm_and_unselected():
     assert got[("C-dm", t(8))] == {"dm"}
     assert got[("C-off", t(9))] == {"mention"}                     # 没勾选频道里 @我：输出，由核心决定留不留
     assert ("C-off", t(11)) not in got                             # 没勾选频道里我发的：不输出
-    assert len(slack.searches) == 2
-    assert set(watched) == {f"C-rel:{t(6)}", f"C-rel:{t(7)}"}      # 只跟 related 频道的 thread
+    assert len(slack.searches) == 3                                # mention + mine + is:thread（有 all 频道时）
+    assert set(watched) == {f"C-rel:{t(6)}", f"C-rel:{t(7)}", f"C-dm:{t(8)}"}  # related + DM 候选都进追踪表
 
 
 def test_mpim_name_and_dm_name_cache(tmp_path, monkeypatch):
@@ -305,7 +315,7 @@ def test_run_reports_all_conversations(tmp_path, monkeypatch, capsys):
         def name(self, uid):
             return self.users.get(uid)
 
-        def search(self, q):
+        def search(self, q, max_pages=10):
             return iter(())
 
     monkeypatch.setattr(sp, "Slack", FakeClient)
@@ -377,7 +387,7 @@ def test_collect_incremental_does_not_look_back_seven_days():
         def api(self, method, **kw):
             return {"ok": True, "messages": []}
 
-        def search(self, q):
+        def search(self, q, max_pages=10):
             return iter(())
 
         def name(self, uid):
@@ -692,9 +702,11 @@ class ContextSlack(FakeSlack):
     def api(self, method, **kw):
         self.calls.append((method, kw.get("channel"), kw.get("ts")))
         if method == "conversations.history":
-            lo, hi = float(kw["oldest"]), float(kw["latest"])
-            return {"ok": True, "messages": [m for m in self.window.get(kw["channel"], [])
-                                             if lo <= float(m["ts"]) <= hi]}
+            if "oldest" in kw and "latest" in kw:
+                lo, hi = float(kw["oldest"]), float(kw["latest"])
+                return {"ok": True, "messages": [m for m in self.window.get(kw["channel"], [])
+                                                 if lo <= float(m["ts"]) <= hi]}
+            return {"ok": True, "messages": self.probe_history.get(kw["channel"], [])[:kw.get("limit", 200)]}
         return super().api(method, **kw)
 
 
@@ -864,3 +876,193 @@ def test_files_are_marked_in_text():
     ev = sp.to_event({**m, "text": "看下这个", "files": m["files"][:1]}, {"id": "D1", "is_im": True, "user": "U2"},
                      "U1", "Acme", lambda u: "Kai", set())
     assert ev["text"] == "看下这个\n[图片]"
+
+
+# ── Thread 采集机制（B + C + D，2026-12-16）──────────────────────────────────
+
+def test_all_channel_my_parent_gets_late_reply_without_mention():
+    """验收 1：all 频道 T0 发 0 回复父消息 → T1 采走推进游标 → T2(>since) 他人在 thread 回复且不 @我 → T3 必须采到。"""
+    t0 = datetime(2026, 12, 14, 7, 7, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(minutes=4)
+    t2 = t0 + timedelta(hours=2)
+    t3 = t2 + timedelta(minutes=15)
+    convs = {"C-all": {"id": "C-all", "name": "team-chat", "is_private": False}}
+    scopes = {"C-all": "all"}
+    parent = _msg(t0, user="U1", text="PR 可以直接合吗")
+    reply = {**_msg(t2, user="U2", text="没问题直接合"), "thread_ts": parent["ts"]}
+
+    watched, probed = {}, {}
+    # T1：采走 0 回复的父消息，写入 watched 候选
+    slack1 = FakeSlack(history={"C-all": [parent]}, probe_history={"C-all": [parent]})
+    sp.collect(slack1, "U1", t1 - timedelta(hours=1), first_run=False, watched=watched,
+               scanned=set(), convs=convs, scopes=scopes, probed=probed, now=t1.timestamp())
+    assert f"C-all:{parent['ts']}" in watched
+    assert watched[f"C-all:{parent['ts']}"]["replies"] == 0
+
+    # T3：since = t3 - 1h，父消息已超出 since，conversations.history 看不到它，但 watched 主动拉出回复
+    since3 = t3 - timedelta(hours=1)
+    slack3 = FakeSlack(history={"C-all": []}, probe_history={"C-all": []},
+                       replies={("C-all", parent["ts"]): [parent, reply]})
+    hits3 = sp.collect(slack3, "U1", since3, first_run=False, watched=watched,
+                       scanned=set(), convs=convs, scopes=scopes, probed=probed, now=t3.timestamp())
+    assert ("C-all", reply["ts"]) in hits3
+    assert "thread" in hits3[("C-all", reply["ts"])][2]
+    assert watched[f"C-all:{parent['ts']}"]["replies"] == 1
+
+
+def test_all_channel_others_old_parent_discovered_by_probe_and_search():
+    """验收 2：all 频道他人发的旧父消息（超出 since）后续有他人回复，单页探针和 is:thread 搜索都能采到。"""
+    t0 = datetime(2026, 12, 14, 5, 0, tzinfo=timezone.utc)
+    t_reply = t0 + timedelta(hours=3)
+    t_run = t_reply + timedelta(minutes=10)
+    since = t_run - timedelta(hours=1)
+    convs = {"C-all": {"id": "C-all", "name": "team-chat", "is_private": False}}
+    scopes = {"C-all": "all"}
+
+    # 路径 1：单页探针发现最近 50 条里的旧父消息 latest_reply 更新
+    parent = {**_msg(t0, user="U2", text="别人发起的讨论"), "reply_count": 1, "latest_reply": f"{t_reply.timestamp():.6f}"}
+    reply = {**_msg(t_reply, user="U3", text="别人的回复"), "thread_ts": parent["ts"]}
+    watched = {}
+    slack = FakeSlack(history={"C-all": []}, probe_history={"C-all": [parent]},
+                      replies={("C-all", parent["ts"]): [parent, reply]})
+    hits = sp.collect(slack, "U1", since, first_run=False, watched=watched,
+                      scanned=set(), convs=convs, scopes=scopes, probed={}, now=t_run.timestamp())
+    assert ("C-all", reply["ts"]) in hits
+    assert f"C-all:{parent['ts']}" in watched
+
+    # 路径 2：超老父消息不在探针 50 条里，靠 is:thread 搜索（1 页）兜底发现
+    ancient_ts = f"{(t0 - timedelta(days=30)).timestamp():.6f}"
+    ancient_parent = {"ts": ancient_ts, "user": "U2", "text": "上个月的旧帖"}
+    ancient_reply = {**_msg(t_reply, user="U3", text="挖坟回复"), "thread_ts": ancient_ts}
+    hint = {**_hit("C-all", t_reply, user="U3", text="挖坟回复", name="team-chat"),
+            "permalink": f"https://x/archives/C-all/p1?thread_ts={ancient_ts}"}
+    watched2 = {}
+    slack2 = FakeSlack(history={"C-all": []}, probe_history={"C-all": []},
+                       search_results={"thread_hint": [hint]},
+                       replies={("C-all", ancient_ts): [ancient_parent, ancient_reply]})
+    hits2 = sp.collect(slack2, "U1", since, first_run=False, watched=watched2,
+                       scanned=set(), convs=convs, scopes=scopes, probed={}, now=t_run.timestamp())
+    assert ("C-all", ancient_reply["ts"]) in hits2
+    assert f"C-all:{ancient_ts}" in watched2
+    assert any(q.startswith("is:thread") and pages == 1 for q, pages in slack2.searches)
+
+
+def test_quiet_all_channel_skipped_by_counts_still_checks_watched_and_probes():
+    """验收 3：all 频道超过 2 小时无新主消息（users.counts.latest < since），watched 和冷却探针仍能抓到新回复。"""
+    t0 = datetime(2026, 12, 14, 5, 0, tzinfo=timezone.utc)
+    t_reply = t0 + timedelta(hours=3)
+    t_run = t_reply + timedelta(minutes=10)
+    since = t_run - timedelta(hours=1)
+    convs = {"C-quiet": {"id": "C-quiet", "name": "ops", "is_private": False}}
+    scopes = {"C-quiet": "all"}
+    latest = {"C-quiet": (since - timedelta(hours=2)).timestamp()}
+
+    # 场景 A：已在 watched 里的旧 thread 不受 skipped 影响
+    parent = _msg(t0, user="U1", text="旧帖")
+    reply = {**_msg(t_reply, user="U2", text="安静频道里的新回复"), "thread_ts": parent["ts"]}
+    watched = {f"C-quiet:{parent['ts']}": {"at": t0.timestamp(), "checked": 0.0, "mine": True, "replies": 0}}
+    probed = {"C-quiet": t_run.timestamp() - 60}       # 刚探过，本轮不重复探
+    skipped = set()
+    slack = FakeSlack(replies={("C-quiet", parent["ts"]): [parent, reply]})
+    hits = sp.collect(slack, "U1", since, first_run=False, watched=watched, scanned=set(),
+                      convs=convs, scopes=scopes, latest=latest, skipped=skipped,
+                      probed=probed, now=t_run.timestamp())
+    assert skipped == {"C-quiet"}
+    assert slack.history_calls == []
+    assert slack.probe_calls == []
+    assert ("C-quiet", reply["ts"]) in hits
+
+    # 场景 B：冷却时间到了（>= PROBE_INTERVAL），即使 skipped 也会做 1 次单页探针发现他人旧 thread
+    parent2 = {**_msg(t0, user="U2", text="他人旧帖"), "reply_count": 1, "latest_reply": f"{t_reply.timestamp():.6f}"}
+    reply2 = {**_msg(t_reply, user="U3", text="安静频道探针抓到的回复"), "thread_ts": parent2["ts"]}
+    probed2 = {"C-quiet": t_run.timestamp() - sp.PROBE_INTERVAL - 10}
+    slack2 = FakeSlack(probe_history={"C-quiet": [parent2]},
+                       replies={("C-quiet", parent2["ts"]): [parent2, reply2]})
+    hits2 = sp.collect(slack2, "U1", since, first_run=False, watched={}, scanned=set(),
+                       convs=convs, scopes=scopes, latest=latest, skipped=set(),
+                       probed=probed2, now=t_run.timestamp())
+    assert slack2.probe_calls == ["C-quiet"]
+    assert ("C-quiet", reply2["ts"]) in hits2
+
+
+def test_dm_and_group_dm_late_thread_reply_collected():
+    """验收 4：DM / Group DM 对 2 小时前的消息开 thread 回复（即使主时间线无新消息），必须采到。"""
+    t0 = datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(minutes=5)
+    t2 = t0 + timedelta(hours=2)
+    t3 = t2 + timedelta(minutes=10)
+    convs = {
+        "D1": {"id": "D1", "is_im": True, "user": "U2"},
+        "G1": {"id": "G1", "is_mpim": True, "name": "mpdm-a--b-1"},
+    }
+    scopes = {"D1": "all", "G1": "related"}
+    dm_parent = _msg(t0, user="U2", text="私聊原消息")
+    mpim_parent = _msg(t0, user="U2", text="群私聊原消息")
+    dm_reply = {**_msg(t2, user="U2", text="私聊 thread 回复"), "thread_ts": dm_parent["ts"]}
+    mpim_reply = {**_msg(t2, user="U3", text="群私聊 thread 回复"), "thread_ts": mpim_parent["ts"]}
+
+    watched = {}
+    # T1 采走父消息，两者均进入 watched 候选
+    slack1 = FakeSlack(history={"D1": [dm_parent], "G1": [mpim_parent]})
+    sp.collect(slack1, "U1", t1 - timedelta(hours=1), first_run=False, watched=watched,
+               scanned=set(), convs=convs, scopes=scopes, now=t1.timestamp())
+    assert {f"D1:{dm_parent['ts']}", f"G1:{mpim_parent['ts']}"} <= set(watched)
+
+    # T3：users.counts.latest 仍停在 t0（< since），主消息跳过，但 watched 仍拉回两边的 thread 回复
+    since3 = t3 - timedelta(hours=1)
+    latest3 = {"D1": t0.timestamp(), "G1": t0.timestamp()}
+    slack3 = FakeSlack(replies={("D1", dm_parent["ts"]): [dm_parent, dm_reply],
+                                ("G1", mpim_parent["ts"]): [mpim_parent, mpim_reply]})
+    hits3 = sp.collect(slack3, "U1", since3, first_run=False, watched=watched,
+                       scanned=set(), convs=convs, scopes=scopes, latest=latest3, now=t3.timestamp())
+    assert ("D1", dm_reply["ts"]) in hits3
+    assert ("G1", mpim_reply["ts"]) in hits3
+
+
+def test_high_volume_alert_channel_skips_redundant_probe_and_watched_tiers_cap():
+    """性能与配额安全：高噪音频道满页新消息不发额外探针；watched 分级衰减与单轮上限生效。"""
+    now = 1_800_000_000.0
+    since = datetime.fromtimestamp(now - 3600, timezone.utc)
+    convs = {"C-alert": {"id": "C-alert", "name": "alerts", "is_private": True}}
+    scopes = {"C-alert": "all"}
+    # 满 PROBE_LIMIT 条告警消息（无回复、非我发）：不进 watched，也不触发额外探针
+    alerts = [_msg(since + timedelta(seconds=i), user="B1", text=f"alert {i}") for i in range(sp.PROBE_LIMIT)]
+    watched = {}
+    slack = FakeSlack(history={"C-alert": alerts})
+    sp.collect(slack, "U1", since, first_run=False, watched=watched, scanned=set(),
+               convs=convs, scopes=scopes, now=now)
+    assert slack.probe_calls == []
+    assert watched == {}
+
+    # 分级衰减：24h 内每轮查；1–3 天 1h 内不重复查；3–7 天 4h 内不重复查；0 回复候选超过 48h 淘汰
+    w = {
+        "C-alert:1": {"at": now - 1000, "checked": now - 60, "mine": True, "replies": 1},      # 24h 内：到期
+        "C-alert:2": {"at": now - 2 * 86400, "checked": now - 600, "mine": True, "replies": 1},  # 2 天前刚查过：跳过
+        "C-alert:3": {"at": now - 2 * 86400, "checked": now - 4000, "mine": False, "replies": 1},  # 2 天前 >1h 未查：到期
+        "C-alert:4": {"at": now - 5 * 86400, "checked": now - 7200, "mine": False, "replies": 1},  # 5 天前 2h 前查过：跳过
+        "C-alert:5": {"at": now - 50 * 3600, "checked": 0.0, "mine": True, "replies": 0},      # 0 回复超 48h：淘汰
+    }
+    pruned = sp.prune_watched(w, now)
+    assert "C-alert:5" not in pruned
+    due = sp.due_watched(pruned, now, scopes, convs, set(), limit=10)
+    assert due == [("C-alert", "1"), ("C-alert", "3")]
+
+
+def test_fetch_replies_paginates_long_threads():
+    """超过 200 条回复的长 thread 自动翻页，不截断末尾新回复。"""
+    pages = [
+        {"ok": True, "messages": [{"ts": "1.0"}, {"ts": "2.0"}], "has_more": True,
+         "response_metadata": {"next_cursor": "p2"}},
+        {"ok": True, "messages": [{"ts": "3.0"}], "has_more": False, "response_metadata": {}},
+    ]
+    calls = []
+
+    class PagedSlack:
+        def api(self, method, **kw):
+            calls.append(kw.get("cursor", ""))
+            return pages[len(calls) - 1]
+
+    r = sp.fetch_replies(PagedSlack(), "C1", "1.0")
+    assert r["ok"] and [m["ts"] for m in r["messages"]] == ["1.0", "2.0", "3.0"]
+    assert calls == ["", "p2"]
+

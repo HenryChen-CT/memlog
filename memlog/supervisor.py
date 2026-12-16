@@ -104,6 +104,7 @@ class Supervisor:
     def __init__(self, sensors=None):
         self.store = Store()
         self.manifests = discover()
+        settings.adopt(self.store, self.manifests)     # 没见过的来源先停用，用户打开才采（agent session 除外）
         required = {m.name for m in self.manifests if m.whitelist == "required"}
         self.whitelist = Whitelist(self.store, required)
         self.health = Health(self.store, self.manifests)

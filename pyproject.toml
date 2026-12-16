@@ -22,3 +22,4 @@ packages = ["memlog"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "plugins"]
 addopts = "--import-mode=importlib"   # 各插件目录都有 test_plugin.py，默认导入方式会撞名
+markers = ["fresh_install: 按全新安装来测（来源还没被用户打开）"]

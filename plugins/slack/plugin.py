@@ -18,6 +18,18 @@
   剩下的记进游标 `context_todo` 下一轮接着拉。
 - 补历史（2026-12-09）：`config.toml` 的 `[slack] backfill_days` 大于 0 时，选中的私聊和「全部」频道
   各补这么多天历史，每轮最多 `BACKFILL_SECONDS` 秒，进度记进游标 `backfill`（见 backfill）。
+- Thread 采集机制（2026-12-16，B + C + D 组合）：
+  - **B（全 scope 活跃 thread 追踪表 `watched`）**：覆盖 `all` / `related` / DM / Group DM。我发的消息、
+    `@` 我的消息（含 `reply_count=0`，候选期 48h）以及 `all` / DM / Group DM 中已有回复的 thread
+    （含 `backfill` 补到的近 7 天 thread）都记入 `watched`；按最后活跃时间分级轮询（24h 内每轮、
+    1–3 天每 1h、3–7 天每 4h），上限 `WATCHED_MAX` 条、单轮上限 `WATCHED_POLL_LIMIT` 次；
+    `conversations.replies` 支持翻页，不截断 200+ 回复的长 thread。
+  - **C（`all` 频道单页探针 + 解耦 `users.counts` 跳过）**：`users.counts.latest < since` 只跳过主消息
+    增量拉取，不阻断 `watched` 检查；对非 DM 的 `all` 频道，活跃但本轮不足 `PROBE_LIMIT` 条时顺手拉最近
+    `PROBE_LIMIT` 条单页（绝不翻页），安静频道按 `PROBE_INTERVAL`（60m）冷却低频探 1 页，发现旧父消息
+    的 `latest_reply` 更新。
+  - **D（`search.messages` `is:thread` 辅助）**：每 workspace 每轮 1 页 `is:thread after:<yesterday>`，
+    发现 `all` 频道里超老父消息的新回复并转入 `watched`。
 """
 import json
 import os
@@ -37,6 +49,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I 模式不�
 from slack_api import AuthError, NoWorkspace, RateLimited, call, d_cookie, workspace_tokens  # noqa: E402
 
 THREAD_LOOKBACK_DAYS = 7
+CANDIDATE_HOURS = 48        # 0 回复的候选父消息（我发的 / @我 / DM）保留多久等待首条回复
+WATCHED_MAX = 200           # watched 活跃 thread 追踪表上限（优先保留与我相关和最近活跃的）
+WATCHED_POLL_LIMIT = 30     # 单轮最多主动轮询多少条 watched thread，超额按最久未查留给下一轮
+WATCHED_TIERS = (           # 按距最后活跃时间分级轮询：(活跃窗口秒数, 最小轮询间隔秒数)
+    (24 * 3600, 0),         # 24h 内：每轮查
+    (3 * 86400, 3600),      # 1–3 天：每 1 小时查一次
+    (7 * 86400, 4 * 3600),  # 3–7 天：每 4 小时查一次
+)
+PROBE_LIMIT = 50            # all 频道单页 thread 探针拉最近多少条主消息（绝不翻页）
+PROBE_INTERVAL = 3600       # 安静的 all 频道每隔多久做一次单页探针
 DM_NAMES_PER_RUN = 40
 WORKERS = 4         # 拉历史 / thread 回复的并发数；总速率由共享的 Throttle 控制
 BACKFILL_DAYS = float(os.environ.get("MEMLOG_BACKFILL_DAYS") or 0)
@@ -419,7 +441,8 @@ def backfill_pending(state, scopes, convs, days) -> list[str]:
     return out
 
 
-def backfill(slack, me, team, convs, scopes, state, days, started, deadline, seen, clock=time.monotonic) -> int:
+def backfill(slack, me, team, convs, scopes, state, days, started, deadline, seen, clock=time.monotonic,
+             watched=None) -> int:
     """给选中的会话补 `days` 天历史（[slack] backfill_days），返回本轮输出的事件数。
 
     增量轮只看游标之后的消息，所以装好后才勾选的会话没有历史。这里按会话从新往旧一页一页翻
@@ -428,6 +451,7 @@ def backfill(slack, me, team, convs, scopes, state, days, started, deadline, see
     到 `deadline` 就停，下一轮接着翻：三个月的全部频道一轮拉不完，整轮回填会跑满超时、一条都存不下。
     把 backfill_days 调大，补过的会话会按新的天数重新翻一遍（重复的事件核心会去重）。"""
     floor = f"{(started - timedelta(days=days)).timestamp():.6f}"
+    watch_floor = started.timestamp() - THREAD_LOOKBACK_DAYS * 86400
     count = 0
 
     def out(c, m, reasons):
@@ -456,13 +480,21 @@ def backfill(slack, me, team, convs, scopes, state, days, started, deadline, see
                 break
             messages = r.get("messages") or []
             parents = [m for m in messages if m.get("reply_count")]
-            threads = fetch_all(lambda m: slack.api("conversations.replies", channel=cid, ts=m["ts"], limit=200),
-                                parents)
+            threads = fetch_all(lambda m: fetch_replies(slack, cid, m["ts"]), parents)
             for m in messages:
                 out(c, m, {why})
-            for t in threads:
-                for x in (t.get("messages") or [])[1:] if t.get("ok") else []:
+            for parent, t in zip(parents, threads):
+                msgs = (t.get("messages") or []) if t.get("ok") else []
+                for x in msgs[1:]:
                     out(c, x, {why, "thread"})
+                if watched is not None:
+                    last_at = max((_ts(x.get("ts")) for x in msgs),
+                                  default=_ts(parent.get("latest_reply")) or _ts(parent["ts"]))
+                    if last_at >= watch_floor:
+                        touch_watched(watched, cid, parent["ts"], at=last_at,
+                                      mine=is_anchor(parent, me) or any(is_anchor(x, me) for x in msgs),
+                                      replies=max(int(parent.get("reply_count") or 0), max(0, len(msgs) - 1)),
+                                      checked=started.timestamp())
             if not messages or not r.get("has_more"):
                 state[cid] = {"done": days}
                 break
@@ -471,8 +503,116 @@ def backfill(slack, me, team, convs, scopes, state, days, started, deadline, see
     return count
 
 
-def prune_watched(watched, now):
-    return {k: t for k, t in watched.items() if now - t < THREAD_LOOKBACK_DAYS * 86400}
+def fetch_replies(slack, cid, ts) -> dict:
+    """拉取单个 thread 的全部消息（自动翻页，避免 200+ 回复的长 thread 被截断）。"""
+    messages, cursor = [], ""
+    while True:
+        params = {"channel": cid, "ts": ts, "limit": 200}
+        if cursor:
+            params["cursor"] = cursor
+        r = slack.api("conversations.replies", **params)
+        if not r.get("ok"):
+            return {"ok": True, "messages": messages} if messages else r
+        messages.extend(r.get("messages") or [])
+        cursor = (r.get("response_metadata") or {}).get("next_cursor") or ""
+        if not cursor or not r.get("has_more"):
+            return {"ok": True, "messages": messages}
+
+
+def normalize_watched(raw) -> dict[str, dict]:
+    """兼容旧游标格式 `{key: float_ts}` → `{key: {"at", "checked", "mine", "replies"}}`。"""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if isinstance(v, (int, float)):
+            out[str(k)] = {"at": float(v), "checked": 0.0, "mine": True, "replies": 1}
+        elif isinstance(v, dict):
+            at = _ts(v.get("at"))
+            if at > 0:
+                out[str(k)] = {
+                    "at": at,
+                    "checked": _ts(v.get("checked")),
+                    "mine": bool(v.get("mine")),
+                    "replies": int(v.get("replies") or 0),
+                }
+    return out
+
+
+def prune_watched(watched, now, limit=WATCHED_MAX) -> dict[str, dict]:
+    """清理过期的追踪项（0 回复候选保留 CANDIDATE_HOURS，有回复保留 THREAD_LOOKBACK_DAYS）并按优先级截断上限。"""
+    norm = normalize_watched(watched)
+    kept = {}
+    for k, entry in norm.items():
+        ttl = THREAD_LOOKBACK_DAYS * 86400 if entry["replies"] > 0 else CANDIDATE_HOURS * 3600
+        if now - entry["at"] < ttl:
+            kept[k] = entry
+    if len(kept) <= limit:
+        return kept
+    # 优先保留与我相关的，其次按最后活跃时间从新到旧
+    ranked = sorted(kept.items(), key=lambda kv: (kv[1]["mine"], kv[1]["at"]), reverse=True)
+    return dict(ranked[:limit])
+
+
+def touch_watched(watched: dict, cid: str, tts: str, *, at: float, mine: bool = False,
+                  replies: int = 0, checked: float | None = None) -> None:
+    """新增或更新一条活跃 thread 追踪记录。"""
+    key = f"{cid}:{tts}"
+    prev = watched.get(key)
+    if isinstance(prev, (int, float)):
+        prev = {"at": float(prev), "checked": 0.0, "mine": True, "replies": 1}
+    if prev:
+        entry = {
+            "at": max(prev["at"], float(at)),
+            "checked": max(prev["checked"], float(checked)) if checked is not None else prev["checked"],
+            "mine": prev["mine"] or bool(mine),
+            "replies": max(prev["replies"], int(replies)),
+        }
+    else:
+        entry = {
+            "at": float(at),
+            "checked": float(checked) if checked is not None else 0.0,
+            "mine": bool(mine),
+            "replies": int(replies),
+        }
+    watched[key] = entry
+
+
+def due_watched(watched: dict, now: float, selected: dict, convs: dict, scanned: set,
+                limit: int = WATCHED_POLL_LIMIT) -> list[tuple[str, str]]:
+    """挑出本轮到期该轮询的 watched thread（全 scope：all / related / DM / Group DM），
+    按衰减分级过滤、最久未查优先，单轮最多 limit 条。"""
+    candidates = []
+    for key, raw in watched.items():
+        if ":" not in key:
+            continue
+        cid, tts = key.split(":", 1)
+        if cid not in selected or cid not in convs or f"thread:{cid}:{tts}" in scanned:
+            continue
+        entry = raw if isinstance(raw, dict) else {"at": float(raw), "checked": 0.0, "mine": True, "replies": 1}
+        age = max(0.0, now - entry["at"])
+        interval = WATCHED_TIERS[-1][1]
+        for window, step in WATCHED_TIERS:
+            if age <= window:
+                interval = step
+                break
+        if now - entry["checked"] < interval:
+            continue
+        # 与我相关且最久未查的优先
+        candidates.append((0 if entry["mine"] else 1, entry["checked"], cid, tts))
+    candidates.sort()
+    chosen = [(cid, tts) for _, _, cid, tts in candidates[:limit]]
+    for cid, tts in chosen:
+        scanned.add(f"thread:{cid}:{tts}")
+    return chosen
+
+
+def prune_probed(probed, now) -> dict[str, float]:
+    """清理过期的单页探针时间记录（保留最近 7 天，避免已删频道无限堆积）。"""
+    if not isinstance(probed, dict):
+        return {}
+    return {str(k): float(v) for k, v in probed.items()
+            if isinstance(v, (int, float)) and now - float(v) < THREAD_LOOKBACK_DAYS * 86400}
 
 
 def thread_ts_of(match):
@@ -535,22 +675,25 @@ def has_new_replies(m, since):
 
 
 def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest=None, skipped=None,
-            context_todo=None, quick=False):
+            context_todo=None, quick=False, probed=None, now=None):
     """返回 {(会话ID, ts): (会话, 消息, 原因集合)}。
 
-    只处理 `scopes` 里选中的会话；`watched` 记录我参与 / 被 @ 的 thread（只对 related 频道）。
+    只处理 `scopes` 里选中的会话；`watched` 是全 scope（all / related / DM / Group DM）的活跃 thread
+    追踪表（见模块说明）。`probed` 记录安静的 all 频道上次单页探针时间，避免每轮重探。
     `scanned` 在多个 workspace 之间共享：企业版下私聊等会话是同一批，只扫一次。
-    `latest`：会话最后一条消息的时间；早于 since 的会话本轮不拉历史（首轮除外），跳过的记进 `skipped`。
-    增量轮本来就只拉 since 之后的消息、旧 thread 的新回复靠搜索和 watched，所以跳过不会少采。
+    `latest`：会话最后一条消息的时间；早于 since 的会话跳过主消息增量拉取（记进 `skipped`），
+    但**不跳过**该会话在 `watched` 中的活跃 thread，且安静的 all 频道会按冷却做单页探针。
     `context_todo`：上一轮没拉完的上下文请求（游标里带过来）；本轮拉不完的原地留下，由调用方写回游标。
     `quick`：get_unread 要的快速轮。只拉 users.counts 明确说 since 之后有新消息的会话；不搜索、
     不跟 thread、不拉上下文，这些留给定时的完整轮。
     """
     latest = latest or {}
+    probed = probed if probed is not None else {}
+    now = time.time() if now is None else float(now)
     after = (since - timedelta(days=1)).strftime("%Y-%m-%d")
 
     def replies_of(t):
-        return slack.api("conversations.replies", channel=t[0], ts=t[1], limit=200)
+        return fetch_replies(slack, t[0], t[1])
 
     hits = {}
     threads = defaultdict(set)
@@ -563,31 +706,50 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
         elif has_new_replies(m, since):
             threads[(cid, m["ts"])].add(why)
 
+    def track_history_msg(cid, c, m, kind):
+        """把历史里的父消息 / 活跃 thread 写入全 scope 追踪表 watched。"""
+        is_reply = bool(m.get("thread_ts") and m["thread_ts"] != m["ts"])
+        if is_reply:
+            touch_watched(watched, cid, m["thread_ts"], at=_ts(m["ts"]),
+                          mine=is_anchor(m, me), replies=1)
+            return
+        rc = int(m.get("reply_count") or 0)
+        if rc > 0:
+            at = max(_ts(m.get("latest_reply")), _ts(m["ts"]))
+            touch_watched(watched, cid, m["ts"], at=at, mine=is_anchor(m, me), replies=rc)
+        elif kind == "dm" or is_anchor(m, me):
+            # 0 回复的候选父消息（私聊/群私聊的全部消息，或 all 频道里我发/@我的消息）保留 48h 等首条回复
+            touch_watched(watched, cid, m["ts"], at=_ts(m["ts"]), mine=is_anchor(m, me), replies=0)
+
     oldest = f"{since.timestamp():.6f}"
     # 首轮回看 7 天找「旧 thread 里的新回复」；之后只看 since 之后的消息（否则每轮拉 7 天，
     # 迁移后选中 159 个频道时一轮会跑满 900 秒 poll 超时）
     lookback = f"{history_start(since, first_run).timestamp():.6f}"
-    jobs = []
+    jobs, probe_cids = [], []
+    has_all_channel = False
     for cid, scope in selected.items():
         if cid in scanned:
             continue
         scanned.add(cid)
         c = convs[cid]
+        is_dm = bool(c.get("is_im") or c.get("is_mpim"))
+        if not is_dm and scope == "all":
+            has_all_channel = True
         if quick and cid not in latest:
             continue                                     # 不知道有没有新消息的会话留给完整轮
         if not first_run and cid in latest and latest[cid] < since.timestamp():
             if skipped is not None:
                 skipped.add(cid)
+            if not quick and not is_dm and scope == "all" and now - probed.get(cid, 0.0) >= PROBE_INTERVAL:
+                probe_cids.append(cid)                   # 安静的 all 频道按冷却做单页探针，发现旧 thread 新回复
             continue
-        if c.get("is_im") or c.get("is_mpim"):
+        if is_dm:
             # 私聊 / 群私聊：选中就全部拉（scope related 也按 all 处理，避免漏私聊）
             jobs.append((cid, c, oldest, "dm"))
         elif scope == "all":
             jobs.append((cid, c, lookback, "all"))
         # related：不翻历史，由下面的搜索 + watched thread 负责（见模块说明）
 
-    # 之前记下的、我参与过的 thread（只跟 related 频道）开头就知道，和拉历史、搜索同时跑：
-    # Throttle 按接口限速，三段串行时一轮 50 秒，并行后取最慢的一段（2026-10-28）
     if quick:
         histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", channel=job[0],
                                                             oldest=job[2], limit=200)), jobs)
@@ -596,48 +758,90 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
                 if kind == "dm" or float(m["ts"]) >= since.timestamp():
                     hits.setdefault((cid, m["ts"]), (c, m, set()))[2].add(kind)
         return hits
-    early = []
-    for key in list(watched):
-        cid, tts = key.split(":", 1)
-        if selected.get(cid) == "related" and cid in convs and f"thread:{cid}:{tts}" not in scanned:
-            scanned.add(f"thread:{cid}:{tts}")
-            early.append((cid, tts))
-    searches = (("mention", f"<@{me}> after:{after}"), ("mine", f"from:<@{me}> after:{after}"))
+
+    # 到期该查的 watched thread（全 scope）和搜索、拉历史同时跑：
+    # Throttle 按接口限速，三段串行时一轮 50 秒，并行后取最慢的一段（2026-10-28）
+    early = due_watched(watched, now, selected, convs, scanned)
+    searches = [("mention", f"<@{me}> after:{after}", 10), ("mine", f"from:<@{me}> after:{after}", 10)]
+    if has_all_channel:
+        searches.append(("thread_hint", f"is:thread after:{after}", 1))
+
+    def run_searches():
+        return [(why, list(slack.search(q) if pages == 10 else slack.search(q, max_pages=pages)))
+                for why, q, pages in searches]
+
     with ThreadPoolExecutor(max_workers=2) as stage:
         early_job = stage.submit(fetch_all, replies_of, early)
-        search_job = stage.submit(lambda: [(why, list(slack.search(q))) for why, q in searches])
+        search_job = stage.submit(run_searches)
         # 拉历史并发跑（总速率由共享 Throttle 控制）；结果按原顺序在主线程里处理
         histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", channel=job[0],
                                                             oldest=job[2], limit=200)), jobs)
         early_results, found = early_job.result(), search_job.result()
+
     for (cid, c, _, kind), messages in zip(jobs, histories):
         for m in messages:
             if kind == "dm":
                 keep(cid, c, m, "dm")
+                track_history_msg(cid, c, m, "dm")
             elif float(m["ts"]) >= since.timestamp():
                 keep(cid, c, m, "all")
+                track_history_msg(cid, c, m, "all")
             elif has_new_replies(m, since):
                 threads[(cid, m["ts"])].add("all")
+                track_history_msg(cid, c, m, "all")
+            elif m.get("reply_count"):
+                track_history_msg(cid, c, m, "all")
+        # 活跃但本轮新消息不足一页的 all 频道：顺手做 1 页探针（绝不翻页），覆盖最近 50 条父消息的 latest_reply
+        if not first_run and kind == "all" and len(messages) < PROBE_LIMIT:
+            probe_cids.append(cid)
 
-    # 搜索：@我 不限频道（没勾选的频道由核心决定留不留）；我发的只要 related 频道。
-    # 企业版搜索结果不稳定，all 频道和私聊仍逐个拉历史兜底；thread 只跟 related 频道
+    # 机制 C：all 频道单页 thread 探针（绝不翻页，防高噪音告警频道爆炸）
+    if probe_cids:
+        probe_results = fetch_all(
+            lambda cid: slack.api("conversations.history", channel=cid, limit=PROBE_LIMIT), probe_cids)
+        for cid, r in zip(probe_cids, probe_results):
+            probed[cid] = now
+            if not r.get("ok"):
+                continue
+            for m in r.get("messages") or []:
+                if has_new_replies(m, since):
+                    threads[(cid, m["ts"])].add("all")
+                    track_history_msg(cid, convs[cid], m, "all")
+                elif m.get("reply_count"):
+                    last_at = max(_ts(m.get("latest_reply")), _ts(m["ts"]))
+                    if now - last_at < THREAD_LOOKBACK_DAYS * 86400:
+                        track_history_msg(cid, convs[cid], m, "all")
+
+    # 搜索：@我 不限频道（没勾选的频道由核心决定留不留）；我发的覆盖全部选中会话的 thread；
+    # is:thread（机制 D，每 workspace 仅 1 页）兜底发现 all 频道里超老父消息的新回复。
     for why, matches in found:
         for m in matches:                                # 每个 workspace 各搜一次，重复的由 seen 去掉
             if float(m["ts"]) < since.timestamp():
                 continue
             cid = m["channel"]["id"]
-            if why == "mine" and selected.get(cid) != "related":
+            if why == "thread_hint":
+                c = convs.get(cid)
+                if selected.get(cid) != "all" or not c or c.get("is_im") or c.get("is_mpim"):
+                    continue
+                tts = thread_ts_of(m) or m.get("thread_ts")
+                if tts:
+                    threads[(cid, tts)].add("all")
+                    touch_watched(watched, cid, tts, at=_ts(m["ts"]), mine=is_anchor(m, me), replies=1)
+                continue
+            if why == "mine" and cid not in selected:
                 continue
             c = convs.get(cid) or m["channel"]
-            hits.setdefault((cid, m["ts"]), (c, m, set()))[2].add(why)
-            if selected.get(cid) == "related":
-                threads[(cid, thread_ts_of(m) or m["ts"])].add(why)
+            if why == "mention" or selected.get(cid) == "related":
+                hits.setdefault((cid, m["ts"]), (c, m, set()))[2].add(why)
+            if cid in selected:
+                tts = thread_ts_of(m) or m.get("thread_ts") or m["ts"]
+                if selected.get(cid) == "related" or tts != m["ts"]:
+                    threads[(cid, tts)].add(why)
+                touch_watched(watched, cid, tts, at=_ts(m["ts"]), mine=True,
+                              replies=1 if tts != m["ts"] else int(m.get("reply_count") or 0))
 
     for cid, tts in early:
         threads[(cid, tts)].add("watched")
-    for (cid, tts), why in threads.items():
-        if selected.get(cid) == "related" and why & {"mine", "mention"}:
-            watched[f"{cid}:{tts}"] = time.time()
 
     todo = []
     for (cid, tts), why in threads.items():
@@ -652,7 +856,14 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
         why = threads[(cid, tts)]
         replies = r.get("messages", []) if r.get("ok") else []
         pulled[(cid, tts)] = replies
-        if not any(float(x["ts"]) >= since.timestamp() for x in replies):
+        has_real_reply = len(replies) > 1 or (len(replies) == 1 and replies[0]["ts"] != tts)
+        if f"{cid}:{tts}" in watched or (cid in selected and has_real_reply):
+            last_at = max((_ts(x["ts"]) for x in replies), default=_ts(tts))
+            reply_cnt = max(0, len(replies) - 1) if (replies and replies[0]["ts"] == tts) else len(replies)
+            touch_watched(watched, cid, tts, at=last_at,
+                          mine=any(is_anchor(x, me) for x in replies) or bool(why & {"mine", "mention"}),
+                          replies=reply_cnt, checked=now)
+        if not has_real_reply or not any(float(x["ts"]) >= since.timestamp() for x in replies):
             continue
         c = convs.get(cid) or {"id": cid}
         for x in replies:
@@ -735,7 +946,7 @@ def add_context(slack, me, hits, selected, convs, scanned, pulled, todo, budget=
         budget -= 1
         done.add(tag)
         if kind == "thread":
-            r = slack.api("conversations.replies", channel=cid, ts=req["tts"], limit=200)
+            r = fetch_replies(slack, cid, req["tts"])
             msgs = r.get("messages", []) if r.get("ok") else []
             if len(msgs) > 1:
                 put(cid, c, msgs, req["anchor"])
@@ -793,7 +1004,9 @@ def run():
         sys.exit(1)
 
     first_run = not cursor.get("last_run") or BACKFILL_DAYS > 0
-    watched = prune_watched(cursor.get("watched", {}), time.time())
+    now = time.time()
+    watched = prune_watched(cursor.get("watched", {}), now)
+    probed = prune_probed(cursor.get("probed", {}), now)
     context_todo = list(cursor.get("context_todo") or [])
     seen, scanned, users, throttle = set(), set(), load_users_cache(), Throttle()
     if quick:
@@ -806,10 +1019,11 @@ def run():
     try:
         _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                      seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
-                     history=history)
+                     history=history, probed=probed)
     finally:
         print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
-                            context_left=len(context_todo), **({"quick": 1} if quick else {})),
+                            watched=len(watched), context_left=len(context_todo),
+                            **({"quick": 1} if quick else {})),
               file=sys.stderr, flush=True)
 
 
@@ -827,9 +1041,10 @@ def _setup(slack):
 
 def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                  seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False,
-                 history=None):
+                 history=None, probed=None):
     # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
     # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
+    probed = probed if probed is not None else {}
     spaces, read = [], {}
     for token in tokens:
         slack = Slack(token, cookie, users=users, throttle=throttle, stats=stats)
@@ -852,7 +1067,8 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                 reported.add(cid)
                 emit({"type": "conversation", "conversation": conversation_of(c, slack.name)})
         for (cid, ts), (c, m, reasons) in collect(slack, auth["user_id"], since, first_run, watched, scanned, convs,
-                                                  scopes, latest, skipped, context_todo, quick=quick).items():
+                                                  scopes, latest, skipped, context_todo, quick=quick,
+                                                  probed=probed).items():
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
@@ -861,14 +1077,19 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
     if history and history["days"] > 0:
         deadline = min(time.monotonic() + BACKFILL_SECONDS, history["until"])
         added = sum(backfill(slack, auth["user_id"], auth["team"], convs, scopes, state, history["days"],
-                             started, deadline, seen) for slack, auth, convs in spaces)
+                             started, deadline, seen, watched=watched) for slack, auth, convs in spaces)
         left = {cid for _, _, convs in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
         if added or left:
             print(f"[slack] 补历史 {added} 条，还有 {len(left)} 个会话没补完", file=sys.stderr, flush=True)
     save_users_cache(users)
     if not quick:                                  # 快速轮不交游标：下一个完整轮照常从原位置采
-        emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched,
-                                          "context_todo": context_todo, **({"backfill": state} if state else {})}})
+        now = time.time()
+        watched_out = prune_watched(watched, now)
+        probed_out = prune_probed(probed, now)
+        emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched_out,
+                                          "context_todo": context_todo,
+                                          **({"probed": probed_out} if probed_out else {}),
+                                          **({"backfill": state} if state else {})}})
 
 
 if __name__ == "__main__":

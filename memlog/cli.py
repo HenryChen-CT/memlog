@@ -170,6 +170,12 @@ def main(argv=None) -> int:
             return 0 if ok else 1
     elif args.cmd == "source":
         from memlog import settings
+        from memlog.plugin import discover
+        manifests = discover()
+        settings.adopt(Store(), manifests)             # 先把其余没打开过的来源记成停用，再改这一个
+        if args.name not in {m.name for m in manifests}:
+            print(f"没有叫 {args.name} 的来源；现有：{'、'.join(m.name for m in manifests)}")
+            return 1
         settings.set_source(args.name, args.state == "on")
         print(f"{args.name} 已{'启用' if args.state == 'on' else '停用'}（核心进程几秒内生效）")
     elif args.cmd == "setting":

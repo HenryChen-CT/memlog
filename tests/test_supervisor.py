@@ -1,12 +1,22 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from memlog.plugin import load_manifest
 from memlog.store import Store
 from memlog.supervisor import StreamProcess, backoff_seconds
 from memlog.whitelist import Whitelist
 
 FLAKY = Path(__file__).parent / "fixtures/plugins/flaky"
+
+
+@pytest.fixture(autouse=True)
+def sources_already_turned_on(request, monkeypatch):
+    """这里测的是调度：假设用户已经把这些来源打开了。全新安装只跑 agent session 的规则另测（见文件末尾）。"""
+    if "fresh_install" not in request.keywords:
+        from memlog import settings
+        monkeypatch.setattr(settings, "adopt", lambda store, manifests: [])
 
 
 def test_backoff_grows_and_caps():
@@ -329,6 +339,30 @@ def test_store_closes_connections_left_by_finished_threads(memlog_env):
         t.start()
         t.join()
     assert len(os.listdir("/dev/fd")) - before < 5
+
+
+@pytest.mark.fresh_install
+def test_fresh_install_only_polls_agent_sessions(memlog_env, monkeypatch):
+    # 全新安装：只有 agent session 装上就采；Slack、QQ 这些要用户自己打开，之前一轮都不跑
+    from memlog import settings, supervisor
+    from memlog.plugin import Manifest
+    names = ("claude-session", "qqdb", "slack")
+    monkeypatch.setattr(supervisor, "discover", lambda: [
+        Manifest(name=n, kind="poll", command=["true"], dir=Path("."), interval=900) for n in names])
+    sup = supervisor.Supervisor(sensors=type("S", (), {"stop": lambda *a, **k: None,
+                                                       "start": lambda *a, **k: None})())
+    ran = []
+    monkeypatch.setattr(supervisor, "run_poll", lambda m, *a, **k: ran.append(m.name) or {"outcome": "ok"})
+    sup.tick()
+    for t in list(sup.running_polls.values()):
+        t.join(timeout=5)
+    assert ran == ["claude-session"]
+    settings.set_source("slack", True)                     # 用户打开 Slack：下一拍就采
+    sup.tick()
+    for t in list(sup.running_polls.values()):
+        t.join(timeout=5)
+    assert sorted(ran) == ["claude-session", "slack"]
+
 
 def test_run_wakes_on_sigusr1_storm_without_deadlock(memlog_env, monkeypatch):
     """高频 SIGUSR1 打在主循环等待窗口里不能自死锁，SIGTERM 能干净退出。"""
