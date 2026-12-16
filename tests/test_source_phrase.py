@@ -29,11 +29,8 @@ def test_search_output_starts_with_source_summary(memlog_env):
         "chat": lambda: [
             {"uid": "qqdb:1", "layer": "x", "id": "1", "text": "这个我觉得可以上uat了", **row("qqdb", "private", "kai")},
             {"uid": "slack:2", "layer": "x", "id": "2", "text": "ok", **row("slack", "private", "team-chat")}],
-        "summary": lambda: [{"uid": "summary:day:2026-10-19", "layer": "summary", "kind": "day", "id": "day:2026-10-19",
-                             "title": "10-19 日报", "text": "- 结论"}],
     }
     text = search_memory(None, "uat", layers=layers)["text"]
     first = text.splitlines()[1]
     assert first.startswith("本次结果来自：")
     assert "QQ 与 kai 的私聊（1 条）" in first and "Slack #team-chat（1 条）" in first
-    assert "机器总结 · day 2026-10-19（1 条）" in first

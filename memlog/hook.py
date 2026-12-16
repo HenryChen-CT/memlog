@@ -121,7 +121,7 @@ def ticket_context(db, key: str, current_session: str, since_mine: str | None = 
     # 只取人发的消息：Slack 里 Jira 机器人的通知和 Jira 状态重复，机器总结也不算原文
     # 提到 ticket 的消息加上它们所在 thread 的回复（后续讨论通常不再写 ticket 号）。
     # 分两步：回复按 (source, conv_id) 走索引取；写成一条关联子查询要 12 秒（2026-10-22 实测）
-    # 不主动注入的来源（config [hook] exclude_sources，默认 QQ）；录音可以注入，所以不再沿用小时摘要的 local_only_sources
+    # 不主动注入的来源（config [hook] exclude_sources，默认为空）
     human = "coalesce(json_extract(extra, '$.is_bot'), 0) = 0"
     local = tuple(config.load()["hook"]["exclude_sources"])
     skip = ("jira", "claude-session", *local)

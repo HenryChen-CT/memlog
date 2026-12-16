@@ -1,5 +1,5 @@
 from memlog.events import Event
-from memlog.replies import candidates, mark_inferred, pending, refresh
+from memlog.replies import candidates, pending, refresh
 from memlog.store import Store
 
 ME = "Rowan Park"
@@ -65,15 +65,6 @@ def test_qq_uses_configured_names(memlog_env):
     (home / "config.toml").write_text('[qq]\nmy_names = ["Rowan"]\n')
     s.upsert(ev("q", "2026-10-20T05:00:00+00:00", "@Rowan 看下", "quinn", conv="g", kind="group", source="qq"))
     assert [r["id"] for r in candidates(s.db, since="2026-10-19T00:00:00+00:00")] == ["q"]
-
-
-def test_inferred_reply_sticks(memlog_env):
-    s = Store()
-    seed(s)
-    refresh(s.db, now="2026-10-21T00:00:00+00:00")
-    mark_inferred(s.db, "slack", "b", "我在别的群里答复了")
-    refresh(s.db, now="2026-10-21T01:00:00+00:00")
-    assert pending(s.db) == []
 
 
 def test_older_than_seven_days_is_ignored(memlog_env):

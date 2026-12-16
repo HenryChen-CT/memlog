@@ -1,15 +1,14 @@
-"""get_topic 的输出（计划 Task 5、6）：是什么 → 原文时间线 → 参与的人 / 待我回复 → 机器总结。
+"""get_topic 的输出（计划 Task 5、6）：是什么 → 原文时间线 → 参与的人 / 待我回复。
 
-有持久话题时按话题归属拼；没有时用检索即时拼（命中 + 同 thread），并说明这是即时拼的。
+ticket 号按规则收集相关消息（topics.topic_rows）；一句话描述用检索即时拼（命中 + 同 thread），并说明这是即时拼的。
 Jira 只存 30 天，当前状态、经办人、描述一律实时查（查不到就注明）。
 """
 import json
-import re
 
 from memlog import replies
 from memlog.context import format_event, local_time
 from memlog.session_results import actions_text, all_actions, conclusion
-from memlog.topics import HOW_LABELS, get_topic_row, resolve, tickets_in, topic_rows
+from memlog.topics import HOW_LABELS, ticket_key, tickets_in, topic_rows
 
 MAX_BYTES = 8192
 LINE = 300
@@ -45,8 +44,6 @@ def _timeline(rows, how_of=None) -> tuple[list[str], list[str]]:
             continue
         how = how_of(r) if how_of else r.get("how")
         tag = HOW_LABELS.get(how, how or "")
-        if how == "inferred" and r.get("how_reason"):
-            tag += f"：{r['how_reason'][:60]}"
         chat.append(f"{format_event(r)[:LINE]}  (id={r['source']}:{r['id']}{' · ' + tag if tag else ''})")
     session_lines = []
     for cid, items in sessions.items():
@@ -101,19 +98,16 @@ def _fit(head: list[str], chat: list[str], tail: list[str]) -> str:
 
 
 def assemble(db, query: str, jira_fn=None, search_fn=None) -> str:
-    """2026-11-02 起不再附机器总结（不再生成，见 docs/decisions.md）。"""
     if jira_fn is None:
         from memlog.jira_client import JiraClient
         client = JiraClient(timeout=3.0)
         jira_fn = client.issue
-    found = resolve(db, query)
-    if found["topic"] is None:
-        return instant(db, query, found["candidates"], jira_fn, search_fn)
-    tid = found["topic"]
-    topic = get_topic_row(db, tid)
-    rows = topic_rows(db, tid)
-    keys = ([tid] if topic["kind"] == "ticket" else []) + [k for k in tickets_in(rows) if k != tid]
-    head = [f"# {topic['title']}" + (f"（话题 {tid}）" if tid.startswith("t-") else "")]
+    key = ticket_key(query)
+    if key is None:
+        return instant(db, query, jira_fn, search_fn)
+    rows = topic_rows(db, key)
+    keys = [key] + [k for k in tickets_in(rows) if k != key]
+    head = [f"# {key}"]
     jira = _jira_lines(keys[:3], jira_fn)
     if jira:
         head += ["\n是什么："] + jira
@@ -126,15 +120,14 @@ def assemble(db, query: str, jira_fn=None, search_fn=None) -> str:
     extra = _people_and_waiting(db, rows)
     if extra:
         tail += [""] + extra
-    if found["candidates"]:
-        tail.append("\n相近的其他话题：" + "、".join(f"{t}（{i}）" for i, t in found["candidates"]))
-    tail.append("\n归属说明：直接提到 = 原文里有 ticket 号；同 thread = 和它在同一个 thread；推断 = 模型判断，可能有错。"
+    tail.append("\n归属说明：直接提到 = 原文里有 ticket 号；同 thread = 和它在同一个 thread。"
+                "没写 ticket 号的讨论不在这里，用 search_memory 按关键词找。"
                 "Jira 只存 30 天，更早的 Jira 历史请查 Jira。")
     return _fit(head, chat, tail)
 
 
-def instant(db, query: str, candidates, jira_fn, search_fn=None) -> str:
-    """没有持久话题：检索命中 + 同 thread 即时拼一条时间线。"""
+def instant(db, query: str, jira_fn, search_fn=None) -> str:
+    """一句话描述：检索命中 + 同 thread 即时拼一条时间线。"""
     if search_fn is None:
         from memlog.search import chat_hits, session_hits
 
@@ -155,7 +148,7 @@ def instant(db, query: str, candidates, jira_fn, search_fn=None) -> str:
                                 (r["source"], r["conv_id"], r["thread_id"])):
                 rows.setdefault((t["source"], t["id"]), dict(t))
     ordered = sorted(rows.values(), key=lambda r: (r["ts"], r["id"]))
-    head = [f"# {query}（没有持久话题，按检索即时拼的）"]
+    head = [f"# {query}（按检索即时拼的）"]
     jira = _jira_lines(tickets_in(ordered), jira_fn)
     if jira:
         head += ["\n涉及的 ticket："] + jira
@@ -168,8 +161,6 @@ def instant(db, query: str, candidates, jira_fn, search_fn=None) -> str:
     extra = _people_and_waiting(db, ordered)
     if extra:
         tail += [""] + extra
-    if candidates:
-        tail.append("\n名字相近的已有话题：" + "、".join(f"{t}（{i}）" for i, t in candidates))
     tail.append("\n这是即时拼的：命中 = 检索直接命中，thread = 命中消息所在 thread 的其他消息。"
                 "ticket 号查询会得到更完整的话题。")
     return _fit(head, chat, tail)

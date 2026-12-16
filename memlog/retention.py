@@ -1,7 +1,7 @@
 """统一保留期：manifest 里写了 retention_days 的来源，核心每天清理一次过期的原始事件。
 
 第一次清理前用 SQLite backup API 备份一次；每次清理追加一行到 logs/retention.log。
-只删原始事件和派生索引（digests / replies / topic_events …），不删总结。
+只删原始事件和派生数据（replies 等）。
 """
 import json
 import sqlite3

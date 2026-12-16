@@ -8,7 +8,6 @@ from memlog import paths
 from memlog.events import Event
 from memlog.bigram import ensure_bigram, index_row as bigram_index_row
 from memlog.index import ensure_index
-from memlog.summaries import ensure_summaries
 from memlog.vector import ensure_vector
 from memlog.redact import redact
 from memlog.refs import extract_refs
@@ -88,11 +87,11 @@ class Store:
         from memlog.people import ensure_people   # people 引用 store.now，放这里避免循环导入
         ensure_people(self.db)          # 人员对应（persons / handles）；首次打开时迁移旧的 people 表
         ensure_vector(self.db)
-        ensure_summaries(self.db)
         self.lock = threading.Lock()
         self._migrate_utc()
         self._migrate_columns()
         self._migrate_unit_id()
+        self._drop_llm_tables()
         self.optimize(all_tables=True)
 
     def optimize(self, all_tables: bool = False) -> None:
@@ -175,6 +174,21 @@ class Store:
         if rows:
             self.db.commit()
 
+    LLM_TABLES = ("summaries_fts", "summaries", "digests", "attributions", "topic_events", "topics")
+
+    def _drop_llm_tables(self) -> None:
+        """2026-12-10 去掉了云端大模型：机器总结、每小时归类（ticket / 话题归属）没有人再读，表和总结的向量一起删掉。"""
+        found = {r[0] for r in self.db.execute("select name from sqlite_master where type='table'")}
+        drop = [t for t in self.LLM_TABLES if t in found]
+        if not drop:
+            return
+        for table in drop:
+            self.db.execute(f"drop table {table}")
+        self.db.execute("delete from embeddings where source='summary'")
+        self.db.execute("delete from cursors where plugin='summarizer'")
+        self.db.execute("delete from health where plugin='summarizer'")
+        self.db.commit()
+
     # ---- events ----
     def _tombstoned(self, e: Event) -> bool:
         rows = self.db.execute("select conv_id, before from tombstones where source=?", (e.source,)).fetchall()
@@ -254,25 +268,24 @@ class Store:
     def purge_unit(self, source: str, unit_id: str) -> int:
         """用户取消勾选并选择「同时删除历史」：删掉这个单元已采的事件和派生数据。
 
-        不写 tombstone：之后重新勾选可以再从源头采。总结（summaries）不动，里面可能仍提到这些内容。
-        FTS 和向量由 events 上的触发器跟着删。
+        不写 tombstone：之后重新勾选可以再从源头采。FTS 和向量由 events 上的触发器跟着删。
         """
         return self._delete_events(source, "unit_id=?", (unit_id,))
 
     def purge_before(self, source: str, before: str) -> int:
-        """保留期清理：删 ts < before 的事件和派生数据。不写 tombstone（过期不代表用户不要）；总结不动。"""
+        """保留期清理：删 ts < before 的事件和派生数据。不写 tombstone（过期不代表用户不要）。"""
         return self._delete_events(source, "ts < ?", (to_utc(before),))
 
     def delete_events(self, source: str, ids: list[str]) -> int:
         """插件交上来的「删除」：只删这个来源自己的、按 id 指定的事件，连同派生数据；不写 tombstone
-        （插件之后再交同一个 id 就是重新入库）。总结不动，里面可能仍提到这些内容。返回实际删掉几条。"""
+        （插件之后再交同一个 id 就是重新入库）。返回实际删掉几条。"""
         deleted = 0
         for i in range(0, len(ids), 500):                  # SQLite 变量数有上限
             chunk = ids[i:i + 500]
             deleted += self._delete_events(source, f"id in ({','.join('?' * len(chunk))})", tuple(chunk))
         return deleted
 
-    DERIVED_TABLES = ("digests", "replies", "attributions", "topic_events")
+    DERIVED_TABLES = ("replies",)
 
     def _delete_events(self, source: str, cond: str, args: tuple) -> int:
         """按条件删某来源的事件，连同引用它们的派生表；FTS 和向量由 events 上的触发器跟着删。"""

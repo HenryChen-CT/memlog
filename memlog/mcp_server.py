@@ -1,5 +1,4 @@
 """memlog MCP 服务（stdio）：search_memory / get_context / get_day / get_ticket。"""
-import json
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,7 +21,6 @@ from memlog.judgements import label, lookup, mark
 from memlog.search import search_memory as run_search
 from memlog.session_results import actions_text, all_actions, conclusion, turns
 from memlog.store import Store
-from memlog.summaries import get_summary
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,9}-\d+$")
 SESSION_RADIUS = 2   # get_context 取 session 消息时前后各几条
@@ -31,7 +29,7 @@ DAY_PAGE_SIZE = 40   # get_day 按会话分页时每页条数
 DAY_PREVIEW = 3      # get_day 概览里每个会话显示最近几条
 RANGE_PAGE_SIZE = 100   # get_messages 每页条数
 SESSION_TURNS = 12      # session 概览列最近几轮提问 → 结果
-PREFIXES = set(SOURCE_LABELS) | {"claude-session", "jira", "session", "summary"}
+PREFIXES = set(SOURCE_LABELS) | {"claude-session", "jira", "session"}
 # 同一个应用换过采集方式：旧来源名下找不到时再去新来源找（qq 读屏 → qqdb 本地库）
 SOURCE_ALIASES = {"qq": ("qqdb",), "qqdb": ("qq",)}
 
@@ -53,7 +51,7 @@ INSTRUCTIONS = """memlog 存的是用户工作里的聊天、ticket 和 agent se
 【怎么读结果】
 每条结果都带 [来源 · 会话 · 发送人 · 本地时间]，回答时保留出处；回答开头或结论旁用一句话说明数据来自哪里，
 例如「以下来自 QQ 上和 kai 的私聊、Slack #team-chat」，搜索结果第一行「本次结果来自」就是这个汇总，
-区分私聊 / 群 / 频道。归属标「推断」的是模型判断，可能有错，重要结论先用 get_context 查原文。
+区分私聊 / 群 / 频道。
 结果里 agent session 是用户和 agent 的对话，是转述不是当事人的原话，要核对原话先读聊天原文；
 只想看聊天可以传 exclude_sources="claude-session"。
 memlog 只存用户在白名单里勾选的会话（没勾选的只留 @我 的消息和它的上下文），搜不到不代表原处没有；
@@ -170,7 +168,7 @@ def get_context(id: str) -> str:
     """按出处取一条记录的完整前后文。
 
     id 用搜索结果里的出处标识：slack:<id> / qqdb:<id>（qq:<id> 也行） / wechat:<id> /
-    jira:<TICKET> / session:<session id> / claude-session:<消息 id> / summary:<id>。
+    jira:<TICKET> / session:<session id> / claude-session:<消息 id>。
     Murmur 录音编号支持 #10 / murmur#10 / murmur:10，直接返回该录音的 AI 整理稿；
     没有有效整理稿时说明原因并给逐句原文的读取入口，不会转查 agent session。
     聊天返回原文和前后文；session:<id> 给会话概览，claude-session:<消息 id> 给该消息前后文；
@@ -208,14 +206,6 @@ def _get_context(db, id: str) -> str:
         if msg:
             return render_context(event_context(db, msg, radius=SESSION_RADIUS), max_line=SESSION_LINE)
         return deja_ctx(ident) or f"没有找到 session {ident}。"   # memlog 没存的工具才问 deja
-    if source == "summary":
-        summary = get_summary(db, ident)
-        if not summary:
-            return f"没有找到总结 {ident}。"
-        sources = "、".join(json.loads(summary["sources"] or "[]"))
-        edited = "（用户改过）" if summary["edited"] else "（机器总结，可能有错，重要结论请核对出处）"
-        return f"[总结 · {summary['kind']} · {summary['title']}]{edited}\n{summary['body']}" + \
-            (f"\n出处：{sources}" if sources else "")
     if source == "jira":
         return _ticket_text(ident, db)
 
@@ -301,7 +291,8 @@ def get_topic(query: str) -> str:
     """一件事的完整上下文：是什么（关联 ticket 的实时 Jira）→ 跨来源的原文时间线（每条带 id 和归属方式）
     → 参与的人 / 待我回复。
 
-    query 是 ticket 号（PRJ-104）或一句话描述（「登录页报错」）；没有现成话题时按检索即时拼。
+    query 是 ticket 号（PRJ-104）或一句话描述（「登录页报错」）。ticket 号收集提到它的原文和同 thread 的消息；
+    一句话描述按检索命中和所在 thread 即时拼。
     问某件事的来龙去脉用它；只问 ticket 当前状态 / 负责人用 Jira MCP。
     """
     from memlog.topic_view import assemble

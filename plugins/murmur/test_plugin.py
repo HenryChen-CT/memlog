@@ -44,16 +44,16 @@ def make_db(home, rec_title=None, status="done"):
     db.executescript(SCHEMA)
     db.execute("insert into recordings values (?,?,?,?,?,?,?,?,?,?,?)",
                (REC, "2026-10-30T10:00:00+08:00", None, 900.0, "/a/b.m4a", rec_title, status, None, None, 1, T0))
-    db.execute("insert into people values ('Alex', 1), ('Sam', 0)")
+    db.execute("insert into people values ('Avery', 1), ('Blair', 0)")
     db.execute("insert into speakers values (?,?,?,?,?,?,?)",
-               (REC, "S1", 100.0, 5, None, "Alex", json.dumps({"Alex": 0.84, "Sam": 0.4})))
+               (REC, "S1", 100.0, 5, None, "Avery", json.dumps({"Avery": 0.84, "Blair": 0.4})))
     db.execute("insert into speakers values (?,?,?,?,?,?,?)",
-               (REC, "S2", 20.0, 2, None, None, json.dumps({"Alex": 0.47, "Sam": 0.45})))
+               (REC, "S2", 20.0, 2, None, None, json.dumps({"Avery": 0.47, "Blair": 0.45})))
     db.commit()
     return db
 
 
-def utt(db, start, text, label="S1", name="Alex", at=None, end=None, updated="2026-10-30T02:01:00.000001+00:00"):
+def utt(db, start, text, label="S1", name="Avery", at=None, end=None, updated="2026-10-30T02:01:00.000001+00:00"):
     at = at or f"2026-10-30T10:00:{int(start):02d}+08:00"
     db.execute("insert into utterances values (?,?,?,?,?,?,?,?,?)",
                (f"{REC}:{round(start * 1000)}", REC, start, end if end is not None else start + 2.0, at, label, name,
@@ -102,7 +102,7 @@ def test_named_utterance_maps_to_an_event(tmp_path):
                                  "unit": {"id": "murmur:recordings", "name": "Murmur 录音", "kind": "audio"}}
     assert e["thread_id"] == REC
     assert e["ts"] == "2026-10-30T10:00:03+08:00" and e["ts_end"] == "2026-10-30T10:00:05+08:00"
-    assert e["actor"] == {"id": "voice:Alex", "name": "Alex", "is_me": True}
+    assert e["actor"] == {"id": "voice:Avery", "name": "Avery", "is_me": True}
     assert e["capture"] == "asr" and e["confidence"] == 0.84 and e["text"] == "好的。"
     assert e["attachments"] == [{"type": "audio", "path": "/a/b.m4a", "start": 3.0, "end": 5.0}]
     assert e["extra"] == {"speaker_label": "S1", "recording_id": REC, "pipeline_version": 1, "engine": "local"}
@@ -170,12 +170,12 @@ def test_unnamed_and_unknown_speakers(tmp_path):
 
 def test_a_speaker_the_user_named_is_fully_trusted(tmp_path):
     db = make_db(tmp_path)
-    db.execute("update speakers set name='Sam', scores=? where label='S2'", (json.dumps({"Alex": 0.47}),))
-    db.execute("insert into meta values (?, ?)", (f"confirmed:{REC}:S2", "Sam"))
+    db.execute("update speakers set name='Blair', scores=? where label='S2'", (json.dumps({"Avery": 0.47}),))
+    db.execute("insert into meta values (?, ?)", (f"confirmed:{REC}:S2", "Blair"))
     db.commit()
-    utt(db, 3, "是我。", label="S2", name="Sam")
+    utt(db, 3, "是我。", label="S2", name="Blair")
     e = events(run(tmp_path))[0]
-    assert e["actor"] == {"id": "voice:Sam", "name": "Sam", "is_me": False} and e["confidence"] == 1.0
+    assert e["actor"] == {"id": "voice:Blair", "name": "Blair", "is_me": False} and e["confidence"] == 1.0
 
 
 def test_ts_end_crosses_a_minute_boundary(tmp_path):
@@ -207,10 +207,10 @@ def test_renaming_a_speaker_re_emits_only_those_rows(tmp_path):
     utt(db, 3, "一。", label="S2", name=None)
     utt(db, 9, "二。", updated="2026-10-30T02:01:00.000002+00:00")
     cur = cursor_of(run(tmp_path))
-    db.execute("update utterances set name='Sam', updated_at='2026-10-30T02:05:00.000000+00:00' where start=3")
+    db.execute("update utterances set name='Blair', updated_at='2026-10-30T02:05:00.000000+00:00' where start=3")
     db.commit()
     again = events(run(tmp_path, cur))
-    assert [e["id"] for e in again] == [f"{REC}:3000"] and again[0]["actor"]["name"] == "Sam"
+    assert [e["id"] for e in again] == [f"{REC}:3000"] and again[0]["actor"]["name"] == "Blair"
 
 
 def test_changing_the_title_re_emits_the_whole_recording(tmp_path):

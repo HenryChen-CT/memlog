@@ -26,51 +26,13 @@
 
 ![memlog 架构图](docs/diagrams/architecture.svg)
 
-后台的核心进程定时启动各个插件，读回它们输出的 JSON 行；每条消息先过白名单，放行的才写进本机的 SQLite 库。agent 这一侧，每个 agent 各起一个 MCP 服务直接读这个库；hook 在你提到 ticket 号时把相关原文加进上下文。框里的都在你的 Mac 上，只有打开「大模型归类」时聊天原文才会离开本机。
+后台的核心进程定时启动各个插件，读回它们输出的 JSON 行；每条消息先过白名单，放行的才写进本机的 SQLite 库。agent 这一侧，每个 agent 各起一个 MCP 服务直接读这个库；hook 在你提到 ticket 号时把相关原文加进上下文。框里的都在你的 Mac 上，memlog 自己不调用任何云端大模型；agent 通过 MCP 读到的原文，会随对话发给那个 agent 用的模型。
 
 ## 数据去哪了
 
 - **默认全部留在本机**：数据库在 `~/Library/Application Support/memlog/`，白名单等文件在 `~/memlog-vault/`（分别能用环境变量 `MEMLOG_HOME`、`MEMLOG_VAULT` 改）。
 - **语义检索**用本机的 [Ollama](https://ollama.com) 跑 `bge-m3`，不出本机。不装 Ollama 也能用，只是退回关键词检索。
-- **云端大模型归类默认关闭**，见下一节。
-
-## 云端大模型（可选，默认关）
-
-打开后，memlog 每小时把这一小时的**聊天原文**发给你选的大模型，让它判断每条消息属于哪个 ticket / 话题、哪些消息你已经回复过。检索结果会因此带上归类，`get_topic`、`get_todo` 更准。不打开时采集和检索完全正常。
-
-打开：
-
-```bash
-memlog setting summary on      # 关：memlog setting summary off
-```
-
-选用哪家模型（五选一）。可以在菜单栏面板的「设置」页里选，也可以写在 `~/Library/Application Support/memlog/config.toml`：
-
-```toml
-[llm]
-provider = "claude-code"   # 经本机 `claude -p` 调用，用 Claude Code 的登录，不用另配 key（默认）
-# provider = "copilot"     # 经本机 GitHub Copilot CLI（`copilot -p`），用已登录的 Copilot 账号
-# provider = "deepseek"    # DeepSeek 或任何 OpenAI 兼容接口；key 用 `memlog llm-key deepseek` 存进钥匙串
-# provider = "anthropic"   # 直接调 Anthropic API
-# provider = "vertex"      # 经 Google Cloud Vertex AI
-
-[summary]
-model = "claude-opus-5-5"  # Claude 系列用的模型；想省钱可换 "claude-sonnet-5-5"
-
-[deepseek]                 # provider = "deepseek" 时；接别家的 OpenAI 兼容接口就改 base_url
-# base_url = "https://api.deepseek.com"
-
-[anthropic]                # provider = "anthropic" 时；不填则读 ANTHROPIC_API_KEY
-# api_key = "sk-ant-..."
-
-[vertex]                   # provider = "vertex" 时；不填则读 ANTHROPIC_VERTEX_PROJECT_ID / CLOUD_ML_REGION
-# project = "my-gcp-project"
-# region = "global"
-```
-
-- **发出去的是什么**：每小时一批新消息的原文（带发送人、会话名、时间），加上最近的话题列表。`[summary] local_only_sources` 里的来源只在本地检索，不发。
-- **大概多少钱**：按作者实际用量估算，一周约 1000 条 Slack 消息、67 个有消息的小时：Opus 5.5 约 **$2 / 周**，Sonnet 5.5 约 **$1 / 周**。消息越多越贵，大致成正比。
-- 配好后运行 `memlog llm-test` 发一句话试试。调用连续失败会在菜单栏和通知里提醒，不影响采集。
+- **不调用云端大模型**：没有自动总结、自动归类。归纳、总结交给你正在用的 agent 读原文时现做。
 
 ## 关于 Slack 的登录方式（请读）
 
@@ -137,8 +99,6 @@ zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜�
 | `memlog once slack` | 立刻采一轮 Slack |
 | `memlog pause 1h` / `memlog resume` | 暂停 / 恢复采集 |
 | `memlog forget …` | 彻底删除某个来源 / 会话 / 时间段的数据 |
-| `memlog setting summary on\|off` | 开关云端大模型归类 |
-| `memlog llm-test` | 用当前选的模型发一句话，看能不能通 |
 
 ## 其他来源
 
@@ -155,13 +115,30 @@ zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜�
 `plugins/qqdb` 读 QQ 桌面端保存在本机的加密聊天库（`nt_msg.db`，SQLCipher 加密），按白名单勾选的群 / 私聊增量采进 memlog。装之前请读清楚下面几条：
 
 - **非官方、可能违反 QQ 的服务条款**。QQ 随时可能改数据库位置、解密参数或加密方式让它失效，升级一次就可能全部重来。用不用、风险都由你自己承担。
-- **数据库密钥要你自己拿到**，存进钥匙串（service `memlog-qq-db-key`、account `qq`）。取 key 要调试正在运行的 QQ 进程、对 QQ 重新签名，和具体 QQ 版本强绑定，**本仓库不提供这个步骤**——这是最敏感、最容易违反条款的一环，留给你自己决定怎么做。
-- **解密参数是写死的**（见 `plugins/qqdb/db.py`：`cipher_page_size`、`kdf_iter`、`HMAC_SHA512` 等），按作者本机的 QQ 版本实测得来，你的版本大概率不一样，打不开就对着自己的库调这些参数。
+- **取 key 由仓库里的脚本完成，但这一步必须你本人操作**：`plugins/qqdb/get_key.py` 会让你退出 QQ，打开一个 QQ 副本窗口，用手机扫码登录；它会在登录瞬间把数据库 key 存进钥匙串（service `memlog-qq-db-key`、account `qq`），并校验能解密。原版 `/Applications/QQ.app` 不会被改动。需要 Xcode 命令行工具（`xcode-select --install`，装 memlog 的传感器本来也要）和 macOS 版 QQ 桌面端。
+  - 用 agent 安装时：agent 可以在你同意后帮你启动这个脚本，但扫码必须你本人；**如果 agent 出于原则不愿意执行获取密钥的命令，完全没问题**——你自己在终端运行下面「获取 key」那条命令即可，不影响安装的其他步骤。
+- **解密参数是写死的**（见 `plugins/qqdb/db.py`：`cipher_page_size`、`kdf_iter`、`HMAC_SHA512` 等），按作者本机的 QQ 版本（7.0.2 / 53644）实测得来，你的版本不一样就打不开，需要对着自己的库调这些参数。
 - **明文不落盘**：memlog 在私有目录里留一份镜像，但镜像**仍是密文**（只去掉 QQ 自定义的文件头），只在内存里解密、过滤；只有白名单里勾选的会话才会写进库。
-- 依赖：`brew install sqlcipher`，然后 `PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'`。
 - 图片里的文字可选做本机 OCR（Apple Vision，不联网、不调大模型）：`zsh sensors/build.sh image_ocr`，不编译就只记 `[图片]` 占位。
 
-拿到 key、装好依赖后：`.venv/bin/memlog source qqdb on` 启用，等白名单文件里出现 QQ 会话再勾选（和 Slack 一样）。`.venv/bin/memlog doctor` 的「QQ 数据库 key」和「图片文字识别」会告诉你还缺什么。
+步骤：
+
+```bash
+# 1) 先装依赖（agent 可以代做）
+brew install sqlcipher
+PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'
+
+# 2) 获取 key（用户本人操作；会退出 QQ 并打开副本窗口扫码）
+.venv/bin/python plugins/qqdb/get_key.py
+# 只检查状态（不退出 QQ、不抓取）：
+.venv/bin/python plugins/qqdb/get_key.py --check
+
+# 3) 启用并采一轮，然后按白名单勾选 QQ 会话（和 Slack 一样）
+.venv/bin/memlog source qqdb on
+.venv/bin/memlog once qqdb
+```
+
+`.venv/bin/memlog doctor` 的「QQ 数据库 key」和「图片文字识别」会告诉你还缺什么。如果 key 抓到了但解不开，说明 QQ 版本不同、解密参数要调（见 `plugins/qqdb/db.py`）；第一次读 key 时如果钥匙串弹窗，点「始终允许」。
 
 `~/memlog-vault/` 是一个普通目录，里面是 Markdown 文件；它的结构按 Obsidian 库来放，用 Obsidian 打开会更好看，不用也行。
 
@@ -172,7 +149,7 @@ zsh sensors/build.sh keychain menubar          # 编译钥匙串读取器和菜�
 .venv/bin/pytest -q
 ```
 
-代码注释和提示词是中文的。测试数据都是虚构的，请保持这样：测试和注释里不要出现真实的人名、频道名、票号。
+代码注释是中文的。测试数据都是虚构的，请保持这样：测试和注释里不要出现真实的人名、频道名、票号。
 
 这个仓库由作者的工作副本整理后发布，所以提交历史是一批一批的。欢迎提 issue 和 PR；PR 会由作者手工合进工作副本，再随下一次发布出现在这里。
 

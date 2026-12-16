@@ -47,7 +47,8 @@ def key() -> str:
     r = subprocess.run(["security", "find-generic-password", "-s", "memlog-qq-db-key",
                         "-a", "qq", "-w"], capture_output=True, text=True)
     if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError("钥匙串里取不到 QQ 数据库 key（service=memlog-qq-db-key / account=qq）")
+        raise RuntimeError("钥匙串里取不到 QQ 数据库 key（service=memlog-qq-db-key / account=qq）。"
+                           "运行 .venv/bin/python plugins/qqdb/get_key.py 获取（需要你本人操作）")
     return r.stdout.strip()
 
 

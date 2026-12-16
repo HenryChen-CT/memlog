@@ -2,7 +2,7 @@ import argparse
 import os
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from memlog import paths
@@ -41,22 +41,6 @@ def uninstall_launchd() -> None:
         print(f"removed {target}")
 
 
-def summarize(since: str | None) -> int:
-    from memlog import config
-    from memlog.llm import from_config
-    from memlog.summarizer import Summarizer
-    store = Store()
-    if since:
-        floor = datetime.strptime(since, "%Y-%m-%d").astimezone().astimezone(timezone.utc).isoformat()
-        store.set_cursor("summarizer", {"floor": floor, "hour": None, "day": None})
-    cfg = config.load()
-    cfg["summary"]["max_hours_per_tick"] = 24 * 60          # 一次补完
-    sm = Summarizer(store, from_config(cfg), alert=lambda key, message: print(message), cfg=cfg)
-    sm.tick()
-    print(store.get_cursor("summarizer"))
-    return 0 if sm.failures == 0 else 1
-
-
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="memlog")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -80,7 +64,7 @@ def main(argv=None) -> int:
     wl.add_argument("state", choices=["off", "all", "related", "on", "deny"],
                     help="三档：off / all / related；on 是 all 的旧写法；deny 拉黑（@我 也不采）")
     wl.add_argument("--purge", action="store_true",
-                    help="切到 off 时同时删除该单元已采历史（事件/向量/digest；总结里仍可能提到）")
+                    help="切到 off 时同时删除该单元已采历史（事件、向量和派生数据）")
     wd = sub.add_parser("whitelist-default", help="某个来源新发现的单元默认全部采集（菜单栏调用）")
     wd.add_argument("source")
     wd.add_argument("state", choices=["on", "off"])
@@ -103,26 +87,15 @@ def main(argv=None) -> int:
     so = sub.add_parser("source", help="启用 / 停用某个数据源（菜单栏调用）")
     so.add_argument("name")
     so.add_argument("state", choices=["on", "off"])
-    st = sub.add_parser("setting", help="改菜单栏设置：notifications / summary on|off，daily_at HH:MM，"
-                                        "llm_provider copilot|deepseek|claude-code|anthropic|vertex，llm_model 模型名（default = 该来源默认）")
-    st.add_argument("key", choices=["notifications", "summary", "daily_at", "llm_provider", "llm_model"])
+    st = sub.add_parser("setting", help="改菜单栏设置：notifications on|off")
+    st.add_argument("key", choices=["notifications"])
     st.add_argument("value")
-    lk = sub.add_parser("llm-key", help="把模型来源的 API key 存进钥匙串（从标准输入读，不回显、不进配置文件）")
-    lk.add_argument("provider", choices=["deepseek"])
-    lk.add_argument("--clear", action="store_true", help="删掉钥匙串里的 key")
-    lk.add_argument("--check", action="store_true", help="只看有没有（退出码 0 = 有）")
-    sub.add_parser("llm-test", help="用当前的模型来源发一句话试试，报告用时（界面的「测试连接」）")
     pz = sub.add_parser("pause", help="暂停全部采集（15m / 1h / forever）")
     pz.add_argument("duration", choices=sorted(PAUSE_MINUTES))
     sub.add_parser("resume", help="恢复采集")
     au = sub.add_parser("audit", help="抽查：对照当前窗口检查 QQ / 微信采集结果（需要对应的插件）")
     au.add_argument("source", choices=["qq", "wechat"])
     au.add_argument("--minutes", type=int, default=60)
-    cm = sub.add_parser("compare-models", help="同一天的数据对比几个归类模型，报告写进 vault")
-    cm.add_argument("--date", required=True, help="本地日期 YYYY-MM-DD")
-    cm.add_argument("--models", nargs="+", default=["claude-opus-5-5", "claude-sonnet-5-5"])
-    sm = sub.add_parser("summarize", help="立即补跑每小时的归类（--since 把起点提前，用于回填）")
-    sm.add_argument("--since", help="本地日期 YYYY-MM-DD；从这一天 0 点重新开始总结")
     from memlog import wiring
     wi = sub.add_parser("install", help="把 memlog 接进 agent：注册 MCP、加主动注入 hook（不给名字 = 本机装了的全部）")
     wi.add_argument("agents", nargs="*", choices=[[], *wiring.AGENTS], metavar="agent",
@@ -201,41 +174,12 @@ def main(argv=None) -> int:
         print(f"{args.name} 已{'启用' if args.state == 'on' else '停用'}（核心进程几秒内生效）")
     elif args.cmd == "setting":
         from memlog import settings
-        key = "summary_enabled" if args.key == "summary" else args.key
         try:
-            settings.set_value(key, args.value)
+            settings.set_value(args.key, args.value)
         except ValueError as e:
             print(e)
             return 1
         print(f"{args.key} = {args.value}")
-    elif args.cmd == "llm-key":
-        from memlog import config
-        if args.check:
-            have = bool(config.llm_key(args.provider))
-            print(f"{args.provider} key：{'已保存' if have else '没有'}")
-            return 0 if have else 1
-        key = None if args.clear else sys.stdin.readline().strip()
-        if not args.clear and not key:
-            print("没有读到 key（从标准输入读一行）")
-            return 1
-        try:
-            config.set_llm_key(args.provider, key)
-        except (ValueError, RuntimeError) as e:
-            print(e)
-            return 1
-        print(f"{args.provider} key 已{'删除' if args.clear else '保存到钥匙串'}")
-    elif args.cmd == "llm-test":
-        import time
-        from memlog.llm import LLMError, from_config, selection
-        provider, model = selection()
-        started = time.monotonic()
-        try:
-            reply = from_config().complete("你在做连接测试。", "只回答两个字：正常", max_tokens=64)
-        except LLMError as e:
-            print(f"失败 · {provider} · {model} · {e}")
-            return 1
-        print(f"正常 · {provider} · {reply.model or model} · {time.monotonic() - started:.1f} 秒 · "
-              f"回复：{' '.join(reply.text.split())[:40]}")
     elif args.cmd == "pause":
         from memlog import pause
         p = pause.start(PAUSE_MINUTES[args.duration])
@@ -277,19 +221,13 @@ def main(argv=None) -> int:
             return 1
         if args.purge:
             n = store.purge_unit(args.source, args.conversation)
-            print(f"已停止采集并删除 {n} 条历史（总结里仍可能提到这些内容）")
+            print(f"已停止采集并删除 {n} 条历史")
         else:
             print(f"已设置 {args.source}:{args.conversation} = {state}")
         return 0
     elif args.cmd == "audit":
         from memlog.audit import run_audit
         print(run_audit(args.source, args.minutes))
-    elif args.cmd == "compare-models":
-        from memlog.compare import compare_day
-        from memlog.llm import from_config
-        print(compare_day(Store(), {m: from_config(model=m) for m in args.models}, args.date))
-    elif args.cmd == "summarize":
-        return summarize(args.since)
     elif args.cmd in ("install", "uninstall"):
         if not (args.agents or wiring.detected()):
             print("本机没找到 Claude Code、Cursor 或 Codex 的配置目录；装好其中一个再运行，"

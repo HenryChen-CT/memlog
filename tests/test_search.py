@@ -63,9 +63,9 @@ def test_text_is_at_most_4kb(memlog_env):
 
 
 def test_timings_are_reported(memlog_env):
-    result = search_memory(None, "q", layers={"summary": lambda: []})
-    assert "summary" in result["timings"]
-    assert result["timings"]["summary"] >= 0
+    result = search_memory(None, "q", layers={"note": lambda: []})
+    assert "note" in result["timings"]
+    assert result["timings"]["note"] >= 0
 
 
 def test_default_search_has_no_deja_layer(memlog_env):
@@ -125,22 +125,6 @@ def test_deja_supplement_drops_claude_harness(memlog_env, monkeypatch):
             "2. [codex] api · bbbb2222-0000-0000-0000-000000000002 · 1 match · updated 2026-06-27\n- … b\n")
     monkeypatch.setattr(deja, "query_bridge", lambda *a, **kw: text)
     assert [h["id"] for h in deja.deja_search("x", skip_harnesses={"claude"})] == ["bbbb2222-0000-0000-0000-000000000002"]
-
-
-def test_long_summary_does_not_crowd_out_other_hits(memlog_env):
-    # M3 回归（2026-10-21 验收第 13 题）：整篇 ticket 页排第一，把 4KB 占满，后面带答案的 session 消息被截掉
-    body = "\n".join([f"- 时间线第 {i} 条，和问题无关的流转记录" * 3 for i in range(80)]
-                     + ["- QA 实测用的镜像是 a1b2c3d"])
-    layers = {
-        "summary": lambda: [{"uid": "summary:ticket:PRJ-1", "layer": "summary", "kind": "ticket", "id": "ticket:PRJ-1",
-                             "title": "PRJ-1 页面", "text": body, "sources": [f"slack:m{i}" for i in range(300)]}],
-        "chat": lambda: [{"uid": f"slack:x{i}", "id": f"x{i}", "text": f"第 {i} 条聊天：答案在这里"} for i in range(3)],
-    }
-    text = search_memory(None, "QA 镜像", layers=layers)["text"]
-    assert len(text.encode()) <= 4096
-    assert all(f"第 {i} 条聊天" in text for i in range(3))
-    assert "a1b2c3d" in text                       # 摘录取包含关键词的行，而不是开头
-    assert "get_context" in text and "slack:m299" not in text
 
 
 def test_single_hit_capped_at_quarter_budget(memlog_env):

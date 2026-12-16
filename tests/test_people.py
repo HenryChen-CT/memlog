@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 
 from memlog import paths
 from memlog.events import Event
-from memlog.material import collect, render
 from memlog.people import (candidate_hint, known_people, link, pending, person_name, resolve, suggest,
                            unlinked)
 from memlog.store import Store
@@ -81,16 +80,6 @@ def test_link_to_someone_without_slack_creates_a_person(memlog_env):
     assert len(resolve(s.db, "Yi Zhang")) == 1
 
 
-def test_confirmed_alias_shows_in_material(memlog_env, local_tz):
-    s = Store()
-    s.upsert(ev("s1", "slack", "Quinn Li", conv="C1", kind="private", actor_id="U1"))
-    s.upsert(ev("q1", "qqdb", "quinn", actor_id="u_quinn"))
-    link(s.db, "qqdb", "u_quinn", "Quinn Li")
-    m = render(collect(s.db, "2026-10-19T00:00:00+00:00", "2026-10-21T00:00:00+00:00"),
-               period_start="2026-10-20T00:00:00+00:00", db=s.db)
-    assert "quinn（= Quinn Li）：x" in m.text and "Quinn Li（=" not in m.text
-
-
 def jev(id, source, actor_id, name, conv="C1", kind="private"):
     return Event(id=id, source=source, conversation={"id": conv, "name": conv, "kind": kind},
                  ts="2026-10-20T02:00:00+00:00", actor={"id": actor_id, "name": name}, text="x")
@@ -138,15 +127,6 @@ def test_known_people_merges_by_email_preferring_slack_name(memlog_env):
     s = Store()
     merged(s)
     assert set(known_people(s.db).values()) == {"Rowan Park", "Kai Xu", "Kai Li"}
-
-
-def test_material_names_jira_actor_by_slack_name(memlog_env):
-    s = Store()
-    merged(s)
-    text = render(collect(s.db, "2026-10-20T00:00:00+00:00", "2026-10-21T00:00:00+00:00"),
-                  period_start="2026-10-20T00:00:00+00:00", db=s.db).text
-    assert "Rowan Pak（= Rowan Park）" in text
-    assert "Kai Li（=" not in text
 
 
 def projects(*keys):

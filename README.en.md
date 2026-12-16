@@ -26,51 +26,13 @@ Collects your work Slack chats and your Claude Code agent sessions into one loca
 
 ![memlog architecture](docs/diagrams/architecture.en.svg)
 
-A background core process starts each plugin on a timer and reads the JSON lines it prints. Every message passes the whitelist first, and only what is allowed is written to the local SQLite store. On the agent side, each agent starts its own MCP server, which reads that store directly; the hook adds the related chat text to the context when you mention a ticket key. Everything inside the frame runs on your Mac, and raw chat text leaves the machine only if you turn on LLM classification.
+A background core process starts each plugin on a timer and reads the JSON lines it prints. Every message passes the whitelist first, and only what is allowed is written to the local SQLite store. On the agent side, each agent starts its own MCP server, which reads that store directly; the hook adds the related chat text to the context when you mention a ticket key. Everything inside the frame runs on your Mac, and memlog itself calls no cloud LLM; chat text that an agent reads through MCP goes to that agent's model as part of the conversation.
 
 ## Where the data goes
 
 - **Everything stays on your machine by default**: the database is in `~/Library/Application Support/memlog/`, and the whitelist and other files are in `~/memlog-vault/` (change them with the environment variables `MEMLOG_HOME` and `MEMLOG_VAULT`).
 - **Semantic search** runs `bge-m3` on local [Ollama](https://ollama.com) and does not leave your machine. It works without Ollama, falling back to keyword search.
-- **Cloud LLM classification is off by default**, see the next section.
-
-## Cloud LLM (optional, off by default)
-
-When turned on, memlog sends the **raw chat text** of each hour to the LLM you choose once an hour, and asks it to decide which ticket / topic each message belongs to and which messages you have already replied to. Search results then carry this classification, and `get_topic` and `get_todo` become more accurate. With it off, collection and search work normally.
-
-Turn it on:
-
-```bash
-memlog setting summary on      # off: memlog setting summary off
-```
-
-Choose which model to use (one of five), either on the Settings page of the menu bar panel or in `~/Library/Application Support/memlog/config.toml`:
-
-```toml
-[llm]
-provider = "claude-code"   # via local `claude -p`, uses the Claude Code login, no separate key needed (default)
-# provider = "copilot"     # via the local GitHub Copilot CLI (`copilot -p`), uses your logged-in Copilot account
-# provider = "deepseek"    # DeepSeek or any OpenAI-compatible endpoint; store the key in the Keychain with `memlog llm-key deepseek`
-# provider = "anthropic"   # call the Anthropic API directly
-# provider = "vertex"      # via Google Cloud Vertex AI
-
-[summary]
-model = "claude-opus-5-5"  # the model for the Claude providers; use "claude-sonnet-5-5" to save money
-
-[deepseek]                 # when provider = "deepseek"; change base_url to use another OpenAI-compatible endpoint
-# base_url = "https://api.deepseek.com"
-
-[anthropic]                # when provider = "anthropic"; if unset, reads ANTHROPIC_API_KEY
-# api_key = "sk-ant-..."
-
-[vertex]                   # when provider = "vertex"; if unset, reads ANTHROPIC_VERTEX_PROJECT_ID / CLOUD_ML_REGION
-# project = "my-gcp-project"
-# region = "global"
-```
-
-- **What gets sent**: each hour, the raw text of the new messages (with sender, conversation name, time), plus the list of recent topics. Sources listed in `[summary] local_only_sources` are searched locally only and are not sent.
-- **Rough cost**: estimated from the author's actual usage, about 1000 Slack messages and 67 hours with messages per week: Opus 5.5 is about **$2 / week**, Sonnet 5.5 about **$1 / week**. More messages cost more, roughly in proportion.
-- After configuring, run `memlog llm-test` to send one sentence. Consecutive call failures are reported in the menu bar and in notifications, and do not affect collection.
+- **No cloud LLM**: there is no automatic summarizing or classification. Summarizing is left to the agent you are already using, which reads the raw text when you ask.
 
 ## About the Slack login method (please read)
 
@@ -137,8 +99,6 @@ Wait a minute or two, then tick the channels you want collected in `~/memlog-vau
 | `memlog once slack` | Collect Slack once, right now |
 | `memlog pause 1h` / `memlog resume` | Pause / resume collection |
 | `memlog forget …` | Permanently delete the data of a source / conversation / time range |
-| `memlog setting summary on\|off` | Turn cloud LLM classification on or off |
-| `memlog llm-test` | Send one sentence with the currently selected model to check it works |
 
 ## Other sources
 
@@ -155,13 +115,30 @@ The core is designed around plugins: `plugins/<name>/manifest.toml` plus a scrip
 `plugins/qqdb` reads the encrypted QQ chat store kept locally by the QQ desktop app (`nt_msg.db`, SQLCipher-encrypted) and collects the groups / DMs you tick into memlog. Read all of this before installing it:
 
 - **Unofficial and possibly against QQ's terms of service.** QQ can change the store's location, decryption parameters, or encryption at any time and break it; a single update may force you to start over. Whether to use it, and the risk, are yours.
-- **You must obtain the database key yourself** and store it in the Keychain (service `memlog-qq-db-key`, account `qq`). Getting the key means debugging the running QQ process and re-signing QQ, tied to a specific QQ version. **This repo does not provide that step** — it is the most sensitive, most terms-violating part, and it is left to you.
-- **The decryption parameters are hard-coded** (see `plugins/qqdb/db.py`: `cipher_page_size`, `kdf_iter`, `HMAC_SHA512`, etc.), measured against the author's QQ version; yours is almost certainly different, so tune them against your own store if it will not open.
+- **Key capture is a step you run yourself**: the repo ships `plugins/qqdb/get_key.py`. It quits QQ, opens a copy of the QQ app, and asks you to log in by scanning a QR code; on login it stores the database key in the Keychain (service `memlog-qq-db-key`, account `qq`) and verifies that it decrypts your store. `/Applications/QQ.app` itself is not modified. You need the Xcode command-line tools (`xcode-select --install`; memlog's sensors need them anyway) and the macOS QQ desktop app.
+  - With an agent: the agent may start the script for you after you agree, but **you** must scan the QR code. If your agent declines to run anything related to obtaining the key, that is fine — run the command yourself; the rest of the installation is unaffected.
+- **The decryption parameters are hard-coded** (see `plugins/qqdb/db.py`: `cipher_page_size`, `kdf_iter`, `HMAC_SHA512`, etc.), measured against QQ 7.0.2 (53644); your version may differ, so tune them against your own store if it will not open.
 - **No plaintext on disk**: memlog keeps a mirror in its private directory, but the mirror is **still ciphertext** (only QQ's custom header is stripped); decryption and filtering happen in memory, and only the conversations you tick are written to the store.
-- Dependencies: `brew install sqlcipher`, then `PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'`.
 - Text in images can optionally be OCR'd locally (Apple Vision, no network, no LLM): `zsh sensors/build.sh image_ocr`; without it, images are kept as the placeholder `[图片]`.
 
-Once you have the key and the dependencies: `.venv/bin/memlog source qqdb on`, then tick the QQ conversations when they appear in the whitelist file (same as Slack). `.venv/bin/memlog doctor` ("QQ database key" and "image text recognition") tells you what is still missing.
+Steps:
+
+```bash
+# 1) Dependencies (an agent can do this)
+brew install sqlcipher
+PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'
+
+# 2) Get the key (run this yourself; it quits QQ and opens a copy for QR login)
+.venv/bin/python plugins/qqdb/get_key.py
+# read-only status check (does not quit QQ or capture):
+.venv/bin/python plugins/qqdb/get_key.py --check
+
+# 3) Enable and run once, then tick QQ conversations in the whitelist (same as Slack)
+.venv/bin/memlog source qqdb on
+.venv/bin/memlog once qqdb
+```
+
+`memlog doctor` ("QQ database key" and "image text recognition") tells you what is still missing. If the key was captured but the store will not open, the QQ version differs and the decryption parameters in `plugins/qqdb/db.py` need tuning. The first time a key is read, click "Always Allow" if the Keychain asks.
 
 `~/memlog-vault/` is an ordinary directory of Markdown files. It is laid out like an Obsidian vault, so it looks nicer in Obsidian, but you do not need Obsidian.
 
@@ -172,7 +149,7 @@ Once you have the key and the dependencies: `.venv/bin/memlog source qqdb on`, t
 .venv/bin/pytest -q
 ```
 
-Code comments and LLM prompts are in Chinese. Test data is fictional; please keep it that way: no real names, channel names or ticket numbers in tests or comments.
+Code comments are in Chinese. Test data is fictional; please keep it that way: no real names, channel names or ticket numbers in tests or comments.
 
 This repository is published from the author's working copy after cleanup, so its history arrives in batches. Issues and PRs are welcome; the author merges PRs into the working copy by hand, and they show up here with the next release.
 

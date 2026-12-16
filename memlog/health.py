@@ -92,8 +92,7 @@ class Health:
                             "today": counts.get(name, 0), "error": active_error(r),
                             "enabled": enabled})
         data = {"updated": datetime.now(timezone.utc).isoformat(), "paused": paused, "sources": sources,
-                "pending_people": self.pending_people(),              # 菜单栏显示「N 个账号待确认是谁」
-                "llm": self.llm_status(rows.get("summarizer", {}))}
+                "pending_people": self.pending_people()}              # 菜单栏显示「N 个账号待确认是谁」
         f = paths.state_dir() / "status.json"
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
@@ -109,26 +108,6 @@ class Health:
             n = people.pending_count(self.store.db)
             self._pending = (time.time(), n)
         return n
-
-    def llm_status(self, row: dict) -> dict:
-        """归类用的模型来源和归类线程的状态，给界面的「设置」页显示。"""
-        from memlog.llm import selection
-        try:
-            provider, model = selection()
-        except Exception:
-            provider, model = "", ""
-        cur = self.store.get_cursor("summarizer") or {}
-        behind = None
-        if cur.get("hour"):
-            try:
-                done = datetime.strptime(cur["hour"], "%Y-%m-%dT%H").astimezone()
-                behind = max(0, int((datetime.now().astimezone() - done).total_seconds() // 3600) - 1)
-            except ValueError:
-                pass
-        # key 有没有不在这里查（要起一个 security 进程，后台优先级下每分钟一次太贵）：界面打开设置页时自己查
-        return {"provider": provider, "model": model,
-                "enabled": bool(settings.load()["summary_enabled"]), "last_ok": row.get("last_ok"),
-                "error": active_error(row), "hour": cur.get("hour"), "behind_hours": behind}
 
     def write_status_page(self, counts: dict[str, int] | None = None) -> None:
         """Obsidian 里的状态页。表格内容没变就不写：原来每分钟重写一次（只有「更新于」那行在变），

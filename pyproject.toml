@@ -5,7 +5,6 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2",
     "mcp>=1.2,<2",               # mcp 2.x 是大版本升级，FastMCP 接口可能有变化
-    "anthropic[vertex]>=0.70",
 ]
 
 [project.optional-dependencies]

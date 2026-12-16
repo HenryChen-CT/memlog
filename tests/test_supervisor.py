@@ -329,3 +329,50 @@ def test_store_closes_connections_left_by_finished_threads(memlog_env):
         t.start()
         t.join()
     assert len(os.listdir("/dev/fd")) - before < 5
+
+def test_run_wakes_on_sigusr1_storm_without_deadlock(memlog_env, monkeypatch):
+    """高频 SIGUSR1 打在主循环等待窗口里不能自死锁，SIGTERM 能干净退出。"""
+    import os
+    import signal
+    import threading
+    import time
+    from memlog import supervisor
+
+    sup = _bare_supervisor(monkeypatch)
+    monkeypatch.setattr(supervisor, "serve_deja", lambda *a, **k: None)
+    monkeypatch.setattr(sup.deja, "recall", lambda *a, **k: None)
+    monkeypatch.setattr(sup.deja, "close", lambda *a, **k: None)
+    monkeypatch.setattr(sup, "_housekeeping_loop", lambda: None)
+    monkeypatch.setattr(supervisor, "TICK", 10.0)
+
+    ticks = []
+    monkeypatch.setattr(sup, "tick", lambda: ticks.append(time.monotonic()))
+
+    old_usr1 = signal.getsignal(signal.SIGUSR1)
+    old_term = signal.getsignal(signal.SIGTERM)
+    pid = os.getpid()
+
+    def hammer():
+        deadline = time.monotonic() + 2.0
+        while len(ticks) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        for _ in range(50):
+            os.kill(pid, signal.SIGUSR1)
+            time.sleep(0.002)
+        os.kill(pid, signal.SIGTERM)
+
+    t = threading.Thread(target=hammer, daemon=True)
+    t.start()
+    try:
+        started = time.monotonic()
+        sup.run()
+        elapsed = time.monotonic() - started
+    finally:
+        signal.signal(signal.SIGUSR1, old_usr1)
+        signal.signal(signal.SIGTERM, old_term)
+        t.join(timeout=2)
+
+    assert elapsed < 3.0, f"SIGUSR1 唤醒或 SIGTERM 退出耗时异常：{elapsed:.2f}s"
+    assert len(ticks) >= 2
+    assert sup.stopping.is_set()
+

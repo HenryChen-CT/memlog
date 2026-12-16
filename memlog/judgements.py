@@ -1,12 +1,12 @@
-"""用户对某条结果 / 总结的判断（借鉴 deja：结果上带用户后来的判断，agent 照着做）。
+"""用户对某条结果的判断（借鉴 deja：结果上带用户后来的判断，agent 照着做）。
 
-机器总结会写错（比如把做完的事写成待办），原文也会过时。用户说「这条错了」「这条有用」时，agent 调 MCP 的
+原文会过时（比如把做完的事说成待办）。用户说「这条错了」「这条有用」时，agent 调 MCP 的
 mark_result 记下来；之后：
 - 检索结果带上标记，标错的排到最后、标有用的排前面；
 - get_context 打开它时先显示标记；
-- 标错的小时摘要不再进日报素材，标错的消息不进主动注入。
+- 标错的消息不进主动注入。
 
-target 用检索结果里的 id：summary:hour:2026-10-22T17 / qqdb:c-… / slack:… / claude-session:… / session:…
+target 用检索结果里的 id：qqdb:c-… / slack:… / claude-session:… / session:…
 """
 from datetime import datetime, timezone
 

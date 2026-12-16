@@ -75,9 +75,7 @@ def test_source_and_setting_commands(memlog_env):
     assert main(["source", "wechat", "off"]) == 0 and settings.source_enabled("wechat") is False
     assert main(["source", "wechat", "on"]) == 0 and settings.source_enabled("wechat") is True
     assert main(["setting", "notifications", "off"]) == 0 and settings.load()["notifications"] is False
-    assert main(["setting", "summary", "off"]) == 0 and settings.load()["summary_enabled"] is False
-    assert main(["setting", "daily_at", "09:00"]) == 0 and settings.load()["daily_at"] == "09:00"
-    assert main(["setting", "daily_at", "9点"]) == 1
+    assert main(["setting", "notifications", "maybe"]) == 1
 
 
 def test_whitelist_default_command(memlog_env):

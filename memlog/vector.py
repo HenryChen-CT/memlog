@@ -65,7 +65,6 @@ def unit_vector(value):
 
 
 KEEP_ALIVE = "30m"
-SUMMARY_BATCH = 2      # 一批约 0.5 秒：在算的这批挡住查询向量时，查询还等得起（限时 0.7 秒）
 
 
 def embed(texts, model=DEFAULT_MODEL, timeout=5.0, url=None) -> list:
@@ -175,67 +174,7 @@ def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
         store.db.commit()
         if len(vectors) < len(rows):
             break
-    if clock() < deadline:
-        written += maintain_summary_embeddings(store.db, embed_fn=embed_fn, model=model,
-                                               deadline=deadline, clock=clock, busy=busy)
     return written
-
-
-def maintain_summary_embeddings(db, embed_fn=embed, model=DEFAULT_MODEL, limit=32,
-                                deadline=None, clock=time.monotonic, busy=query_recent) -> int:
-    """总结层的向量（议题 5：总结也要语义检索）。embeddings 表里 source='summary'，id='kind:key'。"""
-    rows = db.execute(
-        """select s.kind || ':' || s.key as id, s.title || char(10) || s.body as text, m.text_hash
-           from summaries s left join embeddings m
-             on m.source='summary' and m.id=s.kind || ':' || s.key and m.model=?""", (model,)).fetchall()
-    todo = [r for r in rows if r["text_hash"] != text_hash(r["text"])][:limit]
-    written = 0
-    # 分小批：总结每条接近 MAX_TEXT，32 条一次要 7 秒多，超过 embed 的 5 秒超时，每轮都白算
-    # （2026-10-28 实测：228 条总结一条向量都没有）；Ollama 一次只算一个请求，大批还会卡住查询向量
-    for start in range(0, len(todo), SUMMARY_BATCH):
-        if deadline is not None and clock() >= deadline or busy():
-            break
-        chunk = todo[start:start + SUMMARY_BATCH]
-        vectors = embed_fn([r["text"][:MAX_TEXT] for r in chunk], model=model)
-        if not vectors:
-            break
-        written += _write_summary_vectors(db, chunk, vectors, model)
-    return written
-
-
-def _write_summary_vectors(db, rows, vectors, model) -> int:
-    written = 0
-    for row, value in zip(rows, vectors):
-        unit = unit_vector(value)
-        if unit is None:
-            continue
-        db.execute(
-            """insert into embeddings(source, id, model, text_hash, dim, vector, updated_at)
-               values ('summary',?,?,?,?,?,datetime('now'))
-               on conflict(source, id, model) do update set
-                 text_hash=excluded.text_hash, dim=excluded.dim,
-                 vector=excluded.vector, updated_at=excluded.updated_at""",
-            (row["id"], model, text_hash(row["text"]), int(unit.size), unit.tobytes()))
-        written += 1
-    db.commit()
-    return written
-
-
-def search_summary_vectors(db, query, embed_fn=embed, model=DEFAULT_MODEL, floor=SIMILARITY_FLOOR) -> dict:
-    """返回 {summaries.rowid: 相似度}；Ollama 不可用时为空。"""
-    vectors = embed_fn([query[:MAX_TEXT]], model=model)
-    q = unit_vector(vectors[0]) if vectors else None
-    if q is None:
-        return {}
-    out = {}
-    for r in db.execute("""select s.rowid, m.vector from embeddings m join summaries s
-                           on m.source='summary' and m.id=s.kind || ':' || s.key where m.model=?""", (model,)):
-        v = np.frombuffer(r["vector"], dtype=np.float32)
-        if v.shape == q.shape:
-            score = float(np.dot(v, q))
-            if score >= floor:
-                out[r["rowid"]] = score
-    return out
 
 
 def search_vector(db, query, since=None, until=None, source=None, person=None, limit=20,

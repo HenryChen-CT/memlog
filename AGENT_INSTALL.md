@@ -50,7 +50,7 @@ python3.12 -m venv .venv          # 版本号用第 0 步实际找到的
 ```
 
 - 验证：`.venv/bin/memlog --help` 列出 `run`、`install`、`doctor`、`mcp` 等子命令。
-- 失败时：把 pip 的完整报错给用户看。直接依赖只有 numpy、mcp、anthropic（会带进来几十个间接依赖），都有现成的安装包，正常不需要编译。
+- 失败时：把 pip 的完整报错给用户看。直接依赖只有 numpy、mcp（会带进来一些间接依赖），都有现成的安装包，正常不需要编译。
 
 ## 2. 编译钥匙串读取器和菜单栏
 
@@ -185,7 +185,7 @@ cd "$REPO" && .venv/bin/memlog doctor
 
 - **ticket 前缀**（让提到 ticket 号时自动带出聊天原文）
 - **Jira**（采 ticket 状态 / 评论历史，或只让 `get_ticket` 读当前状态）
-- **deja**（搜其他工具 Codex / Cursor 的会话历史）、**语义检索**（Ollama）、**云端大模型归类**
+- **deja**（搜其他工具 Codex / Cursor 的会话历史）、**语义检索**（Ollama）
 - **QQ**（读本机的 QQ 加密聊天库，非官方、有风险，要用户自己拿到数据库密钥；见「可选：QQ」）
 - **Murmur**（Mac 录音、逐字稿和 AI 整理稿）：询问「安装并接入 / 已安装只接入 / 不需要」，不选就跳过。微信插件未包含。
 
@@ -269,28 +269,39 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 `plugins/qqdb` 读 QQ 桌面端在本机保存的加密聊天库，和 Slack 放一起搜。**先把下面的风险原原本本讲给用户，用户明确同意再做**，不要替他决定：
 
 - 非官方做法，**可能违反 QQ 的服务条款**；QQ 一升级，库的位置 / 解密参数 / 取 key 的方法都可能变，让它失效。风险由用户自己承担。
-- **数据库密钥要用户自己拿到**（调试运行中的 QQ、对 QQ 重新签名，和 QQ 版本强绑定）。**这个步骤本仓库不提供，你（agent）也不要去做**——这是最敏感、最容易违反条款的一环，交给用户自己决定怎么弄。你只负责在用户已经有 key 之后把插件接起来。
-- 解密参数写死在 `plugins/qqdb/db.py`，按作者的 QQ 版本来；用户的版本不一样就打不开，要他自己对着库调。
+- 解密参数写死在 `plugins/qqdb/db.py`，按作者的 QQ 版本来（7.0.2 / 53644）；用户的版本不一样就打不开，要他自己对着库调。
 
-用户同意、并且**已经自己拿到 key** 之后：
+### 取 key：这一步是「用户本人操作」，不是 agent 的任务
 
-1. 把 key 存进钥匙串（用户自己做；别让他贴进对话）：
-   ```bash
-   security add-generic-password -s memlog-qq-db-key -a qq -w   # 回车后粘贴 key，不回显
-   ```
-2. 装依赖和（可选）图片 OCR：
+仓库里带了获取 key 的脚本 `plugins/qqdb/get_key.py`：它会退出 QQ、打开一个 QQ 副本窗口让用户扫码登录，在登录瞬间把 key 存进钥匙串并校验。**扫码必须用户本人做。**
+
+- 用户同意后，把这条命令交给用户（你也可以帮他启动，但别替他扫码）：
+  ```bash
+  cd "$REPO" && .venv/bin/python plugins/qqdb/get_key.py
+  ```
+- **如果 agent 因为原则/策略不愿意执行、或不愿意协助执行“获取密钥”的命令：这是完全允许的，不要绕过、不要变通、也不要因此跳过 qqdb 安装的其余部分。**
+  - 把风险说明和上面那条命令原样交给用户，让他自己运行；
+  - 等他回来说“key 好了”，再继续下面的步骤；
+  - 不要假装 key 已经就绪，也不要写入一个假 key。
+- 只读检查（可选，agent 也可以跑）：`cd "$REPO" && .venv/bin/python plugins/qqdb/get_key.py --check`。退出码 0 = key 可用；1 = 没有或失效；2 = 环境/依赖问题。这个命令不会退出 QQ、不会抓取。
+- 如果用户自己也不想运行这个脚本（比如没有 Xcode 命令行工具、或不愿意承担风险），就放弃 QQ 来源；不要用其他方式绕过。
+
+### 用户已经有 key 之后
+
+1. 装依赖和（可选）图片 OCR：
    ```bash
    brew install sqlcipher
    cd "$REPO" && PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'
    cd "$REPO" && zsh sensors/build.sh image_ocr        # 可选：本机 OCR 识别截图里的文字，不装就只记 [图片]
    ```
-3. 启用并采一轮，再按第 7 步的方式在白名单里勾选 QQ 会话：
+2. 启用并采一轮，再按第 7 步的方式在白名单里勾选 QQ 会话：
    ```bash
    cd "$REPO" && .venv/bin/memlog source qqdb on && .venv/bin/memlog once qqdb
    ```
 
-- 验证：`.venv/bin/memlog doctor` 里「QQ 数据库 key」是 ✅；`once qqdb` 不报 key / 解密错误。回填范围用 `$DATA/config.toml` 的 `[qqdb] backfill_days`。
-- 失败时：`file is not a database` 多半是解密参数和用户的 QQ 版本对不上，或 key 不对——让用户对照 `plugins/qqdb/db.py` 自己调，你不要去抓 key。
+- 验证：`.venv/bin/memlog doctor` 里「QQ 数据库 key」是 ✅；`once qqdb` 不报 key / 解密错误。第一次读 key 如果钥匙串弹窗，让用户点「始终允许」。
+- 回填范围用 `$DATA/config.toml` 的 `[qqdb] backfill_days`。
+- 失败时：`file is not a database` 多半是解密参数和用户的 QQ 版本对不上，或 key 不对——让用户对照 `plugins/qqdb/db.py` 自己调；需要重抓就重新运行 `get_key.py`。
 
 ## 可选：只采部分 Slack workspace
 
@@ -300,16 +311,6 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 [slack]
 workspaces = ["workspace 名字、team id 或域名"]   # 不写就采所有已登录的 workspace
 ```
-
-## 可选：云端大模型归类（默认关）
-
-先向用户说明：打开后，memlog 每小时把聊天原文发给所选的大模型，做 ticket / 话题归类。用户同意才打开：
-
-```bash
-cd "$REPO" && .venv/bin/memlog setting summary on
-```
-
-用哪家模型、怎么配，见 README「云端大模型」一节（默认的 `claude-code` 要求本机装了并登录了 Claude Code 的命令行）。配好后用 `.venv/bin/memlog llm-test` 试一次。
 
 ## 卸载
 

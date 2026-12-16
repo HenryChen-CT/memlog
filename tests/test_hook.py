@@ -183,14 +183,6 @@ def test_hook_exclusion_list_is_configurable(memlog_env, monkeypatch):
     assert "PRJ-1 template 不复制 Feature Flags" not in ctx and "QQ 私聊原文" in ctx
 
 
-def test_hook_exclusion_is_independent_of_the_summary_list(memlog_env, monkeypatch):
-    s = seed()
-    put_ticket_line(s, "murmur", "m1", "PRJ-1 当面说的原文", conv="rec-1")
-    (paths.home() / "config.toml").write_text('[summary]\nlocal_only_sources = ["qq", "qqdb", "murmur"]\n')
-    ctx = run("prompt", {"session_id": "s11", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
-    assert "当面说的原文" in ctx                                # 小时摘要不收录音，不等于 hook 不注入
-
-
 def test_cursor_payload_names_are_understood(memlog_env, monkeypatch):
     """Cursor 的会话 id 叫 conversation_id，目录在 workspace_roots 里；输出格式和 Claude Code 一样。"""
     seed()

@@ -1,4 +1,4 @@
-"""待我回复：规则先判，判断不了的留给小时摘要的大模型（议题 1）。
+"""待我回复：按规则判断（议题 1）。2026-12-10 去掉了每小时让大模型补判「在别处已答复」的那一步。
 
 候选：别人发的（非机器人）私聊，或正文里 @ 了我的名字。Slack 的 extra.reasons 里的 mention 是整个
 thread 级别的标记（同 thread 的 "ok" 也带），不能用来判断单条消息。
@@ -87,7 +87,7 @@ def refresh(db, now: str | None = None) -> None:
     for row in candidates(db, since):
         old = db.execute("select status from replies where source=? and id=?",
                          (row["source"], row["id"])).fetchone()
-        if old and old["status"] in ("replied", "replied_inferred"):
+        if old and old["status"] == "replied":
             continue
         reason = rule_reply(db, row)
         writes.append((row["source"], row["id"], "replied" if reason else "pending", reason, now))
@@ -95,14 +95,6 @@ def refresh(db, now: str | None = None) -> None:
                "and e.id=replies.id and e.ts < ?)", (since,))
     db.executemany("insert into replies values (?,?,?,?,?) on conflict(source, id) do update set "
                    "status=excluded.status, reason=excluded.reason, updated_at=excluded.updated_at", writes)
-    db.commit()
-
-
-def mark_inferred(db, source: str, id: str, reason: str) -> None:
-    ensure_replies(db)
-    db.execute("update replies set status='replied_inferred', reason=?, updated_at=? "
-               "where source=? and id=? and status='pending'",
-               (reason, datetime.now(timezone.utc).isoformat(), source, id))
     db.commit()
 
 

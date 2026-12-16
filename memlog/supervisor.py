@@ -1,5 +1,6 @@
 import json
 import os
+import select
 import signal
 import subprocess
 import threading
@@ -278,29 +279,57 @@ class Supervisor:
                 self.store.health_update("housekeeping", last_error=repr(e)[:500], last_error_at=now())
             self.stopping.wait(HOUSEKEEPING_EVERY)
 
-    def _run_summarizer(self) -> None:
-        from memlog.llm import from_config
-        from memlog.summarizer import Summarizer
-        # 模型来源每轮按当前配置选：没配好（比如还没填 key）时线程不退出，配好了下一轮就接着跑
-        Summarizer(self.store, None, self.health.alert, llm_factory=from_config).run(self.stopping)
-
     def run(self) -> None:
-        wake = threading.Event()          # 有请求单时被 SIGUSR1 叫醒（refresh.nudge），不用等满一秒
-        signal.signal(signal.SIGTERM, lambda *_: (self.stopping.set(), wake.set()))
-        signal.signal(signal.SIGUSR1, lambda *_: wake.set())
+        # 唤醒管道：signal handler 绝不能调 threading.Event.set()（里面拿不可重入锁，主线程正好在
+        # wake.wait() / wake.clear() 持锁时收到 SIGUSR1 会当场自死锁）。os.write 写非阻塞管道是
+        # async-signal-safe 的，主循环用 select 等它。
+        wake_r, wake_w = os.pipe()
+        os.set_blocking(wake_r, False)
+        os.set_blocking(wake_w, False)
+        stop_requested = False
+
+        def _nudge_pipe() -> None:
+            try:
+                os.write(wake_w, b"\x00")
+            except BlockingIOError:
+                pass
+
+        def _on_sigterm(*_) -> None:
+            nonlocal stop_requested
+            stop_requested = True
+            _nudge_pipe()
+
+        def _on_sigusr1(*_) -> None:
+            _nudge_pipe()
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
+        signal.signal(signal.SIGUSR1, _on_sigusr1)
         # 常驻 deja：给 memlog 的 MCP 服务提供 session 搜索；启动后先预热一次（首次加载约 5 秒）
         (paths.state_dir() / "sock").mkdir(parents=True, exist_ok=True)
         threading.Thread(target=serve_deja, args=(deja_sock(), self.deja, self.stopping),
                          name="deja-bridge", daemon=True).start()
         threading.Thread(target=self.deja.recall, args=("warmup",), name="deja-warm", daemon=True).start()
-        if os.environ.get("MEMLOG_SUMMARY", "1") != "0":   # M3 总结线程：只读库、调大模型，暂停采集不影响它
-            threading.Thread(target=self._run_summarizer, name="summarizer", daemon=True).start()
         threading.Thread(target=self._housekeeping_loop, name="housekeeping", daemon=True).start()
-        while not self.stopping.is_set():
-            self.tick()
-            refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()], wake=True)
-            wake.wait(TICK)
-            wake.clear()
-        for sp in self.streams:
-            sp.stop()
-        self.deja.close()
+        try:
+            while not self.stopping.is_set() and not stop_requested:
+                self.tick()
+                refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()], wake=True)
+                if stop_requested or self.stopping.is_set():
+                    break
+                try:
+                    ready, _, _ = select.select([wake_r], [], [], TICK)
+                except InterruptedError:
+                    ready = [wake_r]
+                if ready:
+                    try:
+                        while os.read(wake_r, 4096):
+                            pass
+                    except BlockingIOError:
+                        pass
+            self.stopping.set()
+        finally:
+            os.close(wake_r)
+            os.close(wake_w)
+            for sp in self.streams:
+                sp.stop()
+            self.deja.close()

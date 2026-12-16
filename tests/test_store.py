@@ -159,15 +159,37 @@ def test_purge_unit_only_removes_that_unit(memlog_env):
     s = Store()
     s.upsert(ev())
     s.upsert(ev(id="m2", conversation={"id": "g2", "name": "别的群", "kind": "group"}))
-    s.db.executescript("create table if not exists digests(source text, id text, period_key text, "
-                       "primary key(source, id));")
-    s.db.execute("insert into digests values ('qq', 'm1', '2026-10-20T11')")
+    from memlog.replies import ensure_replies
+    ensure_replies(s.db)
+    s.db.execute("insert into replies values ('qq', 'm1', 'pending', null, '2026-10-20T11:00:00+00:00')")
     s.db.commit()
     assert s.purge_unit("qq", "g1") == 1
     assert s.get("qq", "m1") is None and s.get("qq", "m2") is not None
-    assert s.db.execute("select count(*) from digests").fetchone()[0] == 0
+    assert s.db.execute("select count(*) from replies").fetchone()[0] == 0
     assert s.purge_unit("qq", "g1") == 0
     assert s.upsert(ev()) == "inserted"          # 不留 tombstone，重新勾选后可以再采
+
+
+def test_open_drops_tables_left_by_the_llm_classifier(memlog_env):
+    s = Store()
+    s.db.executescript("""
+        create table summaries(kind text, key text, body text);
+        create table digests(source text, id text, period_key text);
+        create table attributions(source text, id text, ticket text);
+        create table topics(id text);
+        create table topic_events(topic_id text, source text, id text);
+    """)
+    s.db.execute("insert into embeddings(source, id, model, text_hash, dim, vector, updated_at) "
+                 "values ('summary', 'day:2026-10-19', 'm', 'h', 1, x'00', 'now')")
+    s.set_cursor("summarizer", {"hour": "2026-12-09T16"})
+    s.health_update("summarizer", last_ok="2026-12-09T09:00:00+00:00")
+    s.db.commit()
+    s = Store()
+    tables = {r[0] for r in s.db.execute("select name from sqlite_master where type='table'")}
+    assert not tables & {"summaries", "digests", "attributions", "topics", "topic_events"}
+    assert s.db.execute("select count(*) from embeddings where source='summary'").fetchone()[0] == 0
+    assert s.get_cursor("summarizer") is None
+    assert "summarizer" not in {r["plugin"] for r in s.health()}
 
 
 def test_conversation_scope_column(memlog_env):
@@ -186,13 +208,13 @@ def test_purge_before_only_old_rows_of_that_source(memlog_env):
     s.upsert(parse_event({**BASE, "id": "new", "ts": "2026-10-20T00:00:00+00:00",
                           "conversation": {"id": "PRJ-1", "name": "x", "kind": "ticket"}}, source="jira"))
     s.upsert(ev(id="qqold", ts="2026-09-01T00:00:00+00:00"))
-    s.db.executescript("create table if not exists topic_events(topic_id text, source text, id text, how text, "
-                       "reason text, status text, created_at text, primary key(topic_id, source, id));")
-    s.db.execute("insert into topic_events values ('PRJ-1','jira','old','inferred',null,'ok','t')")
+    from memlog.replies import ensure_replies
+    ensure_replies(s.db)
+    s.db.execute("insert into replies values ('jira','old','pending',null,'t')")
     s.db.commit()
     assert s.purge_before("jira", "2026-09-22T00:00:00+00:00") == 1
     assert s.get("jira", "old") is None and s.get("jira", "new") and s.get("qq", "qqold")
-    assert s.db.execute("select count(*) from topic_events").fetchone()[0] == 0
+    assert s.db.execute("select count(*) from replies").fetchone()[0] == 0
     assert s.purge_before("jira", "2026-09-22T00:00:00+00:00") == 0
 
 

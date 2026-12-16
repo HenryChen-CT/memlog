@@ -24,8 +24,6 @@ QUERY_EMBED_TIMEOUT = 3.0
 DEFAULT_TIMEOUTS = {"chat": 3.5, "session": 3.5}
 MAX_BYTES = 4096
 BLOCK_MAX = MAX_BYTES // 4      # 单条结果最多占四分之一，长结果不能把其他结果挤掉
-SUMMARY_LINES = 4               # 总结只给摘录：包含关键词的几行，全文用 get_context 取
-SUMMARY_LINE_MAX = 220
 RRF_K = 60
 # 查询向量没算出来时，语义层整层是空的，结果看起来和正常一样；要告诉 agent，换说法的问题别当成「没有」
 #（10-29、10-30 各一次 0.7 秒超时，结果里没有任何提示，借鉴 memory-hub 的 semantic.ready）
@@ -119,7 +117,7 @@ def _per_thread(db):
 
 
 def _shared_embed():
-    """一次检索里总结层和聊天层共用同一个查询向量，只调一次 Ollama，并且限时：
+    """一次检索里聊天层和 session 层共用同一个查询向量，只调一次 Ollama，并且限时：
     并发时 Ollama 排队，原来各算一次、超时 5 秒，聊天层整层超时，关键词结果也跟着丢了（2026-10-21）。"""
     lock, cache = threading.Lock(), {}
 
@@ -186,15 +184,7 @@ def _timed(fn):
         return [], round((time.perf_counter() - start) * 1000, 1), f"失败（{type(e).__name__}）"
 
 
-def _summary_excerpt(body: str, query: str) -> str:
-    """总结（尤其 ticket 页）很长：取包含关键词的行；一行都没命中就取开头几条正文。"""
-    lines = [ln.strip() for ln in (body or "").splitlines() if ln.strip() and not ln.lstrip().startswith(("#", ">"))]
-    words = [w.lower() for w in terms(query)]
-    picked = [ln for ln in lines if any(w in ln.lower() for w in words)] or lines
-    return "\n".join(_clip(ln, SUMMARY_LINE_MAX) for ln in picked[:SUMMARY_LINES])
-
-
-def _render_hit(hit, db, query="") -> str:
+def _render_hit(hit, db) -> str:
     layer = hit.get("layer")
     if layer == "chat":
         row = None
@@ -204,9 +194,6 @@ def _render_hit(hit, db, query="") -> str:
         if row:
             return render_context(event_context(db, row))
         return str(hit.get("text") or hit.get("title") or "")
-    if layer == "summary":
-        return (f"[总结 · {hit.get('kind')} · {hit.get('title')}]（摘录，全文用 get_context 取）\n"
-                + _summary_excerpt(hit.get("text") or "", query))
     if layer == "session" and hit.get("source") == "claude-session" and db is not None:
         row = db.execute("select * from events where source='claude-session' and id=?", (hit["id"],)).fetchone()
         if row:   # 注明所属会话：agent 曾把消息 id 当成会话 id 传给 get_context（M2 验收第 8 题）
@@ -227,9 +214,6 @@ SUMMARY_RESERVE = 400        # 给开头的来源汇总行预留的字节
 
 def _hit_origin(hit, db) -> str:
     """一条结果来自哪里（自然语言）。向量结果没带会话类型，按 id 回库补。"""
-    layer = hit.get("layer")
-    if layer == "summary":
-        return f"机器总结 · {hit.get('kind')} {str(hit.get('id', '')).partition(':')[2]}"
     if not hit.get("source"):
         return str(hit.get("uid"))
     row = hit
@@ -267,12 +251,12 @@ def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MA
     header = f"检索「{query}」："
     # 每条带上 get_context 能用的 id（slack:<id> / session:<id> / jira:<KEY> …）
     blocks = [_clip(f"{i}. [id={hit.get('uid')}]{_match_label(hit)}{label(hit.get('judgement'))} "
-                    f"{_render_hit(hit, db, query)}", BLOCK_MAX)
+                    f"{_render_hit(hit, db)}", BLOCK_MAX)
               for i, hit in enumerate(hits[:12], 1)]
     if not blocks:
         message = "部分检索未完成，已完成的检索没有命中。" if incomplete else "没有找到相关记录。"
         return _clip(header + "\n" + message + tail, max_bytes)
-    weak = "" if any(h.get("match") == "exact" for h in hits[:12] if h.get("layer") != "summary") else \
+    weak = "" if any(h.get("match") == "exact" for h in hits[:12]) else \
         "\n（没有原文同时包含全部关键词；下面是只命中部分关键词或语义相近的结果，可能不相关，引用前先核对）"
 
     limit = max_bytes - len(tail.encode()) - len(weak.encode()) - SUMMARY_RESERVE
@@ -404,7 +388,7 @@ def search_memory(db, query, since=None, until=None, source=None, person=None,
         merged = _apply_judgements(db, merged)
     if not merged and db is not None:
         notes += _empty_hints(db, query, since, until, source, person)
-    strong = any(h.get("match") == "exact" for h in merged[:12] if h.get("layer") != "summary")
+    strong = any(h.get("match") == "exact" for h in merged[:12])
     if db is not None and not strong and convs is None:
         hint = candidate_hint(db, query, person, source)     # 关键词对不上时，把可能相关的会话摆出来
         if hint:

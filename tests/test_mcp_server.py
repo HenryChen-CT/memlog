@@ -84,17 +84,6 @@ def test_tool_descriptions_tell_agent_how_to_use(memlog_env):
     assert "deja" in mcp_server.search_memory.__doc__
 
 
-def test_get_context_reads_summary_ids(memlog_env, monkeypatch):
-    # 搜索结果里总结层的 id 是 summary:<id>，不能被当成 session 交给 deja
-    from memlog.summaries import save_summary
-    s = Store()
-    save_summary(s.db, "day", "2026-10-19", "10-19 日报", "换 CI 扫描工具 的权限排查",
-                 sources=["slack:C9:1.5"])
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "不该调用 deja")
-    text = mcp_server.get_context("summary:day:2026-10-19")   # 与检索结果里的 id 格式一致
-    assert "换 CI 扫描工具" in text and "slack:C9:1.5" in text and "deja" not in text
-
-
 def test_get_day_overview_then_paged_conversation(memlog_env):
     # M2 验收里消息多的日子被截断（第 5、9 题）：改成先概览、再按会话分页
     s = Store()
@@ -182,31 +171,6 @@ def test_get_context_session_prefix_with_message_id_still_works(memlog_env, monk
     put(s, "be3e5809-msg", "merge 进 develop", source="claude-session", conv="sess-1")
     monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
     assert "merge 进 develop" in mcp_server.get_context("session:be3e5809-msg")
-
-
-def test_get_day_ignores_old_journal(memlog_env):
-    # 2026-11-02 起不再生成日报；库里旧日报也不再放在 get_day 前面，只给原文概览
-    from memlog.summaries import save_summary
-    s = Store()
-    put(s, "a", "换 CI 扫描工具", ts="2026-10-19T04:00:00+00:00")
-    save_summary(s.db, "day", "2026-10-19", "2026-10-19 日报", "# 2026-10-19 日报\n## 概览\n讨论了 扫描工具")
-    out = mcp_server.get_day("2026-10-19")
-    assert "讨论了 扫描工具" not in out and "换 CI 扫描工具" in out
-
-
-def test_get_ticket_has_no_machine_summary(memlog_env, monkeypatch):
-    from memlog.summaries import save_summary
-
-    class Down:
-        def __init__(self, timeout):
-            pass
-
-        def issue(self, key):
-            raise RuntimeError("offline")
-
-    monkeypatch.setattr(mcp_server, "JiraClient", Down)
-    save_summary(Store().db, "ticket", "PRJ-1", "PRJ-1 x", "# PRJ-1 x\n\n## 当前结论\n\n根因 A\n")
-    assert "根因 A" not in mcp_server.get_ticket("PRJ-1")
 
 
 def test_get_context_accepts_qqdb_and_qq_prefixes(memlog_env, monkeypatch):

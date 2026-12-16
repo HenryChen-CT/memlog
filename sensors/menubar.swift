@@ -16,7 +16,6 @@ let memlogCLI = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinks
 let sourceLabels = ["qq": "QQ（读屏）", "qqdb": "QQ", "wechat": "微信", "slack": "Slack",
                     "jira": "Jira", "claude-session": "agent session", "murmur": "录音（Murmur）"]
 let stateLabels = ["off": "不采", "all": "全部", "related": "与我相关"]
-let providerLabels = [("copilot", "GitHub Copilot"), ("deepseek", "DeepSeek"), ("claude-code", "Claude Code")]
 let statusStaleAfter: TimeInterval = 300   // status.json 超过 5 分钟没更新：核心进程大概没在跑
 
 // ---- 数据 ----
@@ -31,20 +30,12 @@ struct Source: Decodable, Identifiable {
 struct Settings: Decodable {
     let disabled_sources: [String]?
     let notifications: Bool?
-    let summary_enabled: Bool?
     let default_all_sources: [String]?
     let default_dm_sources: [String]?
-    let llm_provider: String?
-    let llm_model: String?
 }
 struct Paused: Decodable { let since: String; let until: String? }
-/// 归类用的模型来源和进度（核心每分钟写进 status.json）
-struct LLMStatus: Decodable {
-    let provider: String?; let model: String?; let enabled: Bool?
-    let last_ok: String?; let error: String?; let hour: String?; let behind_hours: Int?
-}
 struct Status: Decodable {
-    let updated: String; let paused: Paused?; let sources: [Source]; let pending_people: Int?; let llm: LLMStatus?
+    let updated: String; let paused: Paused?; let sources: [Source]; let pending_people: Int?
 }
 struct Alert: Decodable, Identifiable { let ts: String; let message: String; var id: String { ts + message } }
 struct Conversation: Decodable, Identifiable {
@@ -100,23 +91,19 @@ func readJSON<T: Decodable>(_ path: String, as type: T.Type) -> T? {
     return try? JSONDecoder().decode(type, from: data)
 }
 
-/// 跑一次 memlog 命令；input 写进标准输入（存 key 用）。结果回到主线程：(退出码, 标准输出)
-func runCLI(_ args: [String], input: String? = nil, completion: @escaping (Int32, String) -> Void) {
+/// 跑一次 memlog 命令。结果回到主线程：(退出码, 标准输出)
+func runCLI(_ args: [String], completion: @escaping (Int32, String) -> Void) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: memlogCLI)
     p.arguments = args
-    let out = Pipe(), inp = Pipe()
+    let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
-    p.standardInput = input == nil ? FileHandle.nullDevice : inp
+    p.standardInput = FileHandle.nullDevice
     DispatchQueue.global(qos: .userInitiated).async {
         do { try p.run() } catch {
             DispatchQueue.main.async { completion(-1, "找不到 memlog 命令：\(memlogCLI)") }
             return
-        }
-        if let input {
-            inp.fileHandleForWriting.write(Data(input.utf8))
-            inp.fileHandleForWriting.closeFile()
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -140,9 +127,6 @@ final class Model: ObservableObject {
     @Published var unread: UnreadData?
     @Published var unreadLoading = false
     @Published var unreadError: String?
-    @Published var deepseekKey: Bool?
-    @Published var llmResult = ""
-    @Published var llmBusy = false
     @Published var lastError: String?
     var onChange: (() -> Void)?
 
@@ -185,8 +169,8 @@ final class Model: ObservableObject {
     }
 
     /// 改设置 / 白名单：跑完重新读一遍文件；失败时把原因显示在面板底部
-    func run(_ args: [String], input: String? = nil, then: ((Int32, String) -> Void)? = nil) {
-        runCLI(args, input: input) { [weak self] code, out in
+    func run(_ args: [String], then: ((Int32, String) -> Void)? = nil) {
+        runCLI(args) { [weak self] code, out in
             if code != 0 {
                 let reason = out.trimmingCharacters(in: .whitespacesAndNewlines)
                 self?.lastError = reason.isEmpty ? "memlog \(args.first ?? "") 失败（exit \(code)）" : reason
@@ -270,30 +254,6 @@ final class Model: ObservableObject {
             if r == .alertSecondButtonReturn { args.append("--apply-existing") }
         }
         run(args)
-    }
-
-    // ---- 模型来源 ----
-    var provider: String { settings?.llm_provider ?? status?.llm?.provider ?? "claude-code" }
-
-    func checkKey() {
-        runCLI(["llm-key", "deepseek", "--check"]) { [weak self] code, _ in self?.deepseekKey = code == 0 }
-    }
-
-    func saveKey(_ key: String) {
-        run(["llm-key", "deepseek"], input: key + "\n") { [weak self] _, _ in self?.checkKey() }
-    }
-
-    func clearKey() {
-        run(["llm-key", "deepseek", "--clear"]) { [weak self] _, _ in self?.checkKey() }
-    }
-
-    func testLLM() {
-        llmBusy = true
-        llmResult = "正在测试…"
-        runCLI(["llm-test"]) { [weak self] _, out in
-            self?.llmBusy = false
-            self?.llmResult = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
     }
 
     // ---- 快捷入口：库在 Obsidian 里注册过就用 Obsidian，否则用系统默认程序（未注册时 obsidian:// 会报错）----
@@ -409,8 +369,6 @@ struct StatusTab: View {
                         }
                     }
                 }
-                SectionTitle("归类（大模型）")
-                Card { LLMProgress(model: model) }
                 if let n = model.status?.pending_people, n > 0 {
                     SectionTitle("待处理")
                     Card { Text("\(n) 个账号待确认是谁，问 agent：list_people") }
@@ -443,33 +401,6 @@ struct StatusTab: View {
                 .padding(.top, 4)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
-        }
-    }
-}
-
-/// 归类线程的状态：用哪个模型、做到哪个小时、落后多少、最近的错误
-struct LLMProgress: View {
-    @ObservedObject var model: Model
-
-    var body: some View {
-        let llm = model.status?.llm
-        let name = providerLabels.first { $0.0 == model.provider }?.1 ?? model.provider
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(name)
-                Text(model.settings?.llm_model ?? llm?.model ?? "").foregroundStyle(.secondary)
-                Spacer()
-                if llm?.enabled == false { Text("已关闭").foregroundStyle(.secondary) }
-            }
-            if let hour = llm?.hour {
-                let behind = llm?.behind_hours ?? 0
-                Text(behind > 1 ? "做到 \(hour.replacingOccurrences(of: "T", with: " ")) 点，还差 \(behind) 小时没归类"
-                                : "已归类到 \(hour.replacingOccurrences(of: "T", with: " ")) 点")
-                    .font(.caption).foregroundStyle(behind > 1 ? Color.orange : Color.secondary)
-            }
-            if let err = llm?.error, !err.isEmpty {
-                Text(err).font(.caption).foregroundStyle(.red).lineLimit(3)
-            }
         }
     }
 }
@@ -658,8 +589,6 @@ struct WhitelistTab: View {
 
 struct SettingsTab: View {
     @ObservedObject var model: Model
-    @State private var modelName = ""
-    @State private var key = ""
 
     var body: some View {
         ScrollView {
@@ -671,51 +600,6 @@ struct SettingsTab: View {
                             get: { !(model.settings?.disabled_sources ?? []).contains(s.name) },
                             set: { model.run(["source", s.name, $0 ? "on" : "off"]) }))
                     }
-                }
-                SectionTitle("归类用的大模型")
-                Card {
-                    Toggle("每小时自动归类（哪些消息属于哪个 ticket、哪些已经回复）", isOn: Binding(
-                        get: { model.settings?.summary_enabled ?? true },
-                        set: { model.run(["setting", "summary", $0 ? "on" : "off"]) }))
-                    Picker("来源", selection: Binding(
-                        get: { model.provider },
-                        set: { model.run(["setting", "llm_provider", $0]); modelName = "" })) {
-                        ForEach(providerLabels, id: \.0) { Text($0.1).tag($0.0) }
-                        if !providerLabels.contains(where: { $0.0 == model.provider }) {
-                            Text(model.provider).tag(model.provider)
-                        }
-                    }
-                    HStack {
-                        TextField("模型名（留空 = 默认 \(model.status?.llm?.model ?? "")）", text: $modelName)
-                            .textFieldStyle(.roundedBorder)
-                        Button("保存") {
-                            let name = modelName.trimmingCharacters(in: .whitespaces)
-                            model.run(["setting", "llm_model", name.isEmpty ? "default" : name])
-                        }
-                    }
-                    if model.provider == "deepseek" {
-                        HStack {
-                            SecureField(model.deepseekKey == true ? "key 已保存在钥匙串，填新的可替换" : "DeepSeek API key",
-                                        text: $key).textFieldStyle(.roundedBorder)
-                            Button("保存") { model.saveKey(key.trimmingCharacters(in: .whitespaces)); key = "" }
-                                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
-                            if model.deepseekKey == true { Button("删除") { model.clearKey() } }
-                        }
-                        Text("key 存在系统钥匙串里，不写进配置文件。").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if model.provider == "copilot" {
-                        Text("用本机 Copilot CLI 的登录（或 gh 的登录）。模型名在 Copilot 里用 /model 查。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Button("测试连接") { model.testLLM() }.disabled(model.llmBusy)
-                        Text(model.llmResult).font(.caption).lineLimit(2)
-                            .foregroundStyle(model.llmResult.hasPrefix("失败") ? Color.red : Color.secondary)
-                    }
-                    Divider()
-                    LLMProgress(model: model)
-                    Text("归类会把每小时的 Slack、Jira 和 agent session 提问发给所选的模型；QQ 和录音不发。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 SectionTitle("其他")
                 Card {
@@ -730,10 +614,6 @@ struct SettingsTab: View {
                 .padding(.top, 4)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
-        }
-        .onAppear {
-            modelName = model.settings?.llm_model ?? ""
-            model.checkKey()
         }
     }
 }
