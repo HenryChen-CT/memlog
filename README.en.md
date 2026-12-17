@@ -2,146 +2,164 @@
 
 English | [中文](README.md)
 
-Collects your work Slack chats and your Claude Code agent sessions into one local store, so agents like Claude Code, Cursor and Codex can look things up by person, topic, ticket, or day.
+Collects your work chats, meeting transcripts, tickets, and agent sessions into a local SQLite store, and exposes them to coding agents (Claude Code, Cursor, Codex) over MCP and hooks so they can look up raw context by person, topic, ticket, or day.
 
-> "What was that thing Dana said on Slack last time?" "Why was PRJ-104 decided that way?" "Which messages haven't I read yet?"
-> An agent can't answer these on its own, because the answers are in your chat history. memlog turns chat history into memory an agent can query.
+> "What was that thing Dana said on Slack last time?" "Why was PRJ-104 decided that way?" "What did we agree on in today's meeting?" "Which messages haven't I read yet?"
+> Coding agents can't answer these on their own because the answers live in chats and meetings. memlog turns them into local, source-attributed memory your agent can query anytime.
 
-**macOS only** (background jobs use launchd, Slack login uses the Keychain).
+**macOS only** (background jobs use launchd, credentials use the macOS Keychain).
+
+## Why memlog
+
+- **Zero token cost for collection and search**: background polling, indexing, and optional semantic search all run locally on your Mac. memlog itself calls no cloud LLM — no background summarization and no ongoing token burn. Tokens are only spent when you actually ask your agent a question.
+- **Data stays local by default**: everything is stored in local SQLite; semantic search uses local [Ollama](https://ollama.com) (`bge-m3`), and falls back cleanly to keyword search without Ollama.
+- **Plugin-first, easy to extend**: every data source is just `plugins/<name>/manifest.toml` + a script printing JSON lines. You can ask your coding agent to write a new plugin for internal tools, email, notes, or other chat sources without touching the core.
+- **Built for how people actually look things up**: query by person, conversation time range, day overview, ticket auto-injection, or Slack unread state — every result includes `source · conversation · sender · time`.
+- **Whitelist-controlled**: only messages that @-mention you are collected by default; channels and DMs are collected only after you tick them, and you can pause collection or permanently forget any history at any time.
 
 ## What it does
 
 | Part | Purpose |
 |---|---|
-| **Collection** | Every 15 minutes in the background, pulls Slack (the channels and DMs you tick, plus messages that @-mention you anywhere) and collects your Claude Code agent sessions. Jira is optional (see below). Everything is stored in a local SQLite database. |
-| **Search** | Hybrid keyword + semantic search (optional, local embedding model). Every result carries its source: source · conversation · sender · time. |
-| **MCP server** | Gives the agent tools such as `search_memory`, `get_person`, `get_messages`, `get_topic`, `get_day`, `get_todo`, `get_unread`. |
-| **Unread** | `get_unread` lists the messages you have not read yet, using the read position the Slack client itself keeps. It checks live when asked. |
-| **Proactive injection (hook)** | When you mention a ticket number to the agent, the related chat text is automatically added to the context (recognise ticket keys by setting `[refs] prefixes` in `config.toml`, or by enabling Jira). |
-| **Agent wiring** | One command, `memlog install`, registers the MCP server and hooks with the Claude Code, Cursor and Codex on your machine; `memlog uninstall` removes them. |
-| **Menu bar** | A panel with source status, unread messages, the whitelist and settings, plus one-click pause / resume of collection. |
-| **Whitelist** | A single Markdown file where you tick each conversation as "skip / all / relevant to me". By default only messages that @-mention you are collected; everything else is collected only after you tick it. |
+| **Multi-source collection** | Runs enabled plugins on a schedule and writes to local SQLite. Ships with `claude-session` (enabled by default on fresh installs), `slack` (opt-in, multi-workspace), `jira`, `qqdb` (opt-in, at your own risk), and `murmur` (opt-in, meeting transcripts and notes). |
+| **Hybrid search** | Keyword + optional local vector search (Ollama `bge-m3`). Every result carries its attribution: `source · conversation · sender · time`. |
+| **MCP tools** | Exposes `search_memory`, `get_person`, `get_messages`, `get_day`, `get_topic`, `get_ticket`, `get_todo`, `get_unread`, `get_context`, `list_conversations`, `refresh_sources`, `link_person`, and more. |
+| **Proactive injection (hook)** | Mentioning a ticket key in your agent automatically injects related chat context (configured via `[refs] prefixes` in `config.toml` or Jira). |
+| **One-command wiring** | `memlog install` registers the MCP server and hooks for Claude Code, Cursor, and Codex; `memlog uninstall` removes them. |
+| **Menu bar & whitelist** | Menu bar app for source health, unread messages, whitelist toggles, settings, and pause/resume; whitelist is also synced to `~/memlog-vault/memlog/白名单.md`. |
 
-## Architecture
+## Everyday usage
+
+Once wired into your agent, just ask in plain language — no need to memorize tool names:
+
+- **Recall what someone said**: `"What did Dana talk to me about on Slack recently?"` (uses `get_person` / `get_messages` to read raw messages instead of guessing keywords)
+- **Trace a decision or ticket**: `"Why was PRJ-104 decided this way? List the relevant discussions."` (hook injection + `get_topic` / `search_memory`)
+- **Daily / weekly recap**: `"Summarize the discussions and decisions I was part of yesterday."` (`get_day`)
+- **Check unread or pending replies**: `"What messages haven't I read yet, and do any need my reply?"` (`get_unread` / `get_todo`)
+- **Pull latest before answering**: `"Refresh Slack and check what everyone is discussing right now."` (`refresh_sources`)
+- **Search offline meetings with [Murmur](https://github.com/HenryChen-CT/murmur)**: `"Pull the decisions from today's review recording and compare them against the ticket description."`
+
+## Architecture & adding your own sources
 
 ![memlog architecture](docs/diagrams/architecture.en.svg)
 
-A background core process starts each plugin on a timer and reads the JSON lines it prints. Every message passes the whitelist first, and only what is allowed is written to the local SQLite store. On the agent side, each agent starts its own MCP server, which reads that store directly; the hook adds the related chat text to the context when you mention a ticket key. Everything inside the frame runs on your Mac, and memlog itself calls no cloud LLM; chat text that an agent reads through MCP goes to that agent's model as part of the conversation.
+A background core process starts each plugin on its timer and reads the JSON lines it prints. Every event passes the whitelist before being written to local SQLite. Each agent talks to the store through a local stdio MCP server, and the hook injects related context when you mention a ticket key. Everything runs locally; memlog itself calls no cloud LLM.
+
+### Plugin format
+
+All built-in sources use the same plugin contract:
+
+```text
+plugins/<source-name>/
+├── manifest.toml   # declares name, interval, timeout, whitelist mode, etc.
+└── plugin.py       # any executable script printing JSON lines (events / cursors / deletes)
+```
+
+Using `plugins/slack` or `plugins/murmur` as a reference, you can simply tell your coding agent:
+
+> Following `plugins/murmur/manifest.toml` and `plugin.py`, write a memlog plugin for `<your data source>` with unit tests.
 
 ## Where the data goes
 
-- **Everything stays on your machine by default**: the database is in `~/Library/Application Support/memlog/`, and the whitelist and other files are in `~/memlog-vault/` (change them with the environment variables `MEMLOG_HOME` and `MEMLOG_VAULT`).
-- **Semantic search** runs `bge-m3` on local [Ollama](https://ollama.com) and does not leave your machine. It works without Ollama, falling back to keyword search.
-- **No cloud LLM**: there is no automatic summarizing or classification. Summarizing is left to the agent you are already using, which reads the raw text when you ask.
+- **Stays on your Mac**: SQLite lives in `~/Library/Application Support/memlog/`, and the whitelist/Markdown files live in `~/memlog-vault/` (override with `MEMLOG_HOME` and `MEMLOG_VAULT`). `~/memlog-vault/` is an ordinary folder laid out like an Obsidian vault — nice in Obsidian, completely usable without it.
+- **Local semantic search**: runs `bge-m3` via local [Ollama](https://ollama.com) and never leaves your machine; falls back to keyword search if Ollama is not installed.
+- **No background cloud LLM**: no automatic summarizing or classification. Summarizing happens only when your agent reads raw context during a conversation, at which point the retrieved text goes to that agent's model.
 
 ## About the Slack login method (please read)
 
-The Slack plugin **reads the login cookie stored locally by the Slack desktop app** (the decryption key comes from the Keychain) and uses it to get a session token for calling the Slack API. This avoids installing a Slack App in your workspace, but:
+The Slack plugin **reads the login cookie stored locally by the Slack desktop app** (decrypting it with the Keychain key) and exchanges it for a session token to call the Slack API. This avoids installing a Slack App in your workspace, but:
 
-- this is **not an officially supported way to integrate with Slack**, and Slack may change the mechanism and break it at any time;
-- the cookie is used only in memory; the token obtained is cached in `state/slack/tokens.json` (permissions 0600).
+- this is **not an officially supported Slack integration**, and Slack may change the mechanism at any time;
+- the cookie is used only in memory; the resulting token is cached in `state/slack/tokens.json` (mode `0600`).
 
-To collect only some workspaces: set `[slack] workspaces = ["name or team id or domain"]` in `config.toml`.
-
-## Optional: deja (agent session history)
-
-memlog handles "people and events" (chats, tickets); the history of code and errors is left to [deja-vu](https://github.com/vshulcz/deja-vu), which indexes your past sessions in Claude Code, Codex, and Cursor. memlog already collects your Claude Code agent sessions, so its search results include them. deja adds sessions from the other tools (Codex, Cursor, …) and lets `get_context("session:<id>")` open any session by its id. To search session content across tools, use deja's own tools (`deja install --auto` wires it into your agents).
-
-```bash
-brew install vshulcz/tap/deja-vu
-```
-
-> ⚠️ The official Homebrew repository has another package also named `deja` (a zsh completion tool, unrelated), and the two compete for the same command name. **Always use the command above with the tap**; `brew install deja` installs the wrong one.
-
-memlog builds a separate index for deja (about 80MB, under the memlog data directory), so it does not contend for locks with your own deja. Everything works without deja; you just cannot open a session by its id.
+To limit collection to specific workspaces, set `[slack] workspaces = ["name or team id or domain"]` in `config.toml`.
 
 ## Install
 
 ### Let your agent install it (recommended)
 
-1. Clone this repo and open Claude Code, Cursor or Codex in the repo directory.
-2. Tell it something like:
+1. Clone this repo and open Claude Code, Cursor, or Codex inside the repo directory.
+2. Tell it:
 
    > This repo is memlog. Read `AGENTS.md` and install it on this Mac for me.
 
-3. It reads [AGENTS.md](AGENTS.md) and follows [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step, checking each step itself (the guide is in Chinese; an agent can follow it in any language).
-
-The install guide is written for an agent to execute: every step has a command, a check, and what to do when the check fails. The wiring (registering the MCP server and hooks with each agent) is done by `memlog install`, so the agent does not edit your config files by hand. A few steps need you in person, and the agent stops and waits there: clicking "Always Allow" on the Keychain prompt, choosing which channels to collect and how far back, and (with Codex) confirming the hooks.
+3. It reads [AGENTS.md](AGENTS.md) and follows [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step, verifying each step itself (the guide is in Chinese; agents can follow it in any language). Wiring is handled by `memlog install` rather than hand-editing config files. The agent pauses whenever you need to act in person (Keychain "Always Allow", picking channels and backfill window, confirming hooks in Codex).
 
 ![How an agent installs memlog](docs/diagrams/install.en.svg)
 
-The top row is what the agent runs itself; the bottom row is where it needs you in person.
+The top row is what the agent runs; the bottom row is where it waits for you.
 
-**Install it yourself**:
+### Manual install
 
 ```bash
 git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
-zsh sensors/build.sh keychain menubar          # build the Keychain reader and the menu bar app
-.venv/bin/memlog source slack on               # enable the Slack source (fresh installs only enable agent sessions by default)
-.venv/bin/memlog once slack                    # first Slack read: click "Always Allow" on the Keychain prompt
-.venv/bin/memlog whitelist-default claude-session on   # collect your Claude Code agent sessions (skip if unwanted)
-.venv/bin/memlog install-launchd               # run the core and menu bar in the background
-.venv/bin/memlog install                       # wire into the Claude Code / Cursor / Codex on this machine (MCP + hooks)
+zsh sensors/build.sh keychain menubar                 # build the Keychain reader and menu bar app
+.venv/bin/memlog source slack on                      # enable Slack (fresh installs only enable claude-session by default)
+.venv/bin/memlog once slack                           # first Slack poll: click "Always Allow" on the Keychain prompt
+.venv/bin/memlog whitelist-default claude-session on  # collect Claude Code sessions (skip if unwanted)
+.venv/bin/memlog install-launchd                      # start the background core and menu bar app
+.venv/bin/memlog install                              # wire into Claude Code / Cursor / Codex (MCP + hooks)
 ```
 
-Wait a minute or two, then tick the channels you want collected in `~/memlog-vault/memlog/白名单.md` (the whitelist), or on the Whitelist page of the menu bar panel. Finally run `.venv/bin/memlog doctor`; no ❌ means it is installed. Collection starts from now by default. How to backfill the last 1 or 3 months, how to verify each step, what to do when one fails, and the optional parts (Jira, Ollama, deja) are in [AGENT_INSTALL.md](AGENT_INSTALL.md).
+Wait a minute or two, tick the channels you want in `~/memlog-vault/memlog/白名单.md` (or in the menu bar panel's Whitelist tab), and run `.venv/bin/memlog doctor` — no ❌ means you're set. See [AGENT_INSTALL.md](AGENT_INSTALL.md) for history backfill, troubleshooting, and optional components (Jira, Ollama, Murmur, deja).
 
 ## Common commands
 
-`memlog` is not put on your PATH: write `.venv/bin/memlog` in the repo directory, or run `source .venv/bin/activate` first.
+`memlog` is not added to PATH: run `.venv/bin/memlog` inside the repo directory, or `source .venv/bin/activate` first.
 
 | Command | Purpose |
 |---|---|
-| `memlog doctor` | Check collection, search, and each agent's wiring in one go |
-| `memlog install` / `memlog uninstall` | Wire memlog into / out of Claude Code, Cursor and Codex |
-| `memlog unread` | List the messages you have not read (same as the MCP tool `get_unread`) |
+| `memlog doctor` | Check collection, search, and agent wiring in one go |
+| `memlog install` / `memlog uninstall` | Wire memlog into / out of Claude Code, Cursor, and Codex |
 | `memlog status` | Last success / failure of each source |
-| `memlog once slack` | Collect Slack once, right now |
-| `memlog pause 1h` / `memlog resume` | Pause / resume collection |
-| `memlog forget …` | Permanently delete the data of a source / conversation / time range |
+| `memlog source <name> on\|off` | Enable or disable a source plugin |
+| `memlog once <name>` | Run one collection cycle for a source (e.g. `memlog once slack`) |
+| `memlog unread` | List unread messages (same as MCP `get_unread`) |
+| `memlog usage` | Report MCP call counts, empty-search rate, and hook injections |
+| `memlog pause 1h` / `memlog resume` | Pause / resume all collection |
+| `memlog forget …` | Permanently delete data for a source / conversation / time range |
 
-## Other sources
+## Optional sources & companion tools
 
-The core is designed around plugins: `plugins/<name>/manifest.toml` plus a script that outputs JSON lines.
+- **Jira**: add `[jira]` credentials in `config.toml` to collect the last 30 days of ticket status changes and comments, and enable live `get_ticket` lookups (or skip it if you already use a Jira MCP).
+- **[Murmur](https://github.com/HenryChen-CT/murmur)**: standalone macOS menu bar recorder with local transcription. With participant consent, enable the `murmur` plugin to search meeting transcripts and AI notes alongside your chats. See [setup](AGENT_INSTALL.md#可选murmur).
+- **[deja-vu](https://github.com/vshulcz/deja-vu)**: memlog handles "people and events" (chats, meetings, tickets); `deja-vu` indexes code/error history across Claude Code, Codex, and Cursor, and lets `get_context("session:<id>")` open any session summary:
 
-**Jira is optional**: set `[jira]` credentials in `config.toml` and memlog collects its ticket status and comment history into the same searchable memory as your chat; skip it if you prefer your Jira MCP. `get_ticket` reads a ticket's current state from the same credentials.
+  ```bash
+  brew install vshulcz/tap/deja-vu
+  ```
 
-**QQ is optional, and risky**: `plugins/qqdb` can read the encrypted QQ chat store kept locally by the QQ desktop app and search it alongside your Slack chats. This is an unofficial method; use it at your own risk. See "Optional: QQ" below.
+  > ⚠️ Official Homebrew has an unrelated `deja` package (zsh completion) that takes the same command name. **Always use the tapped command above**, not `brew install deja`. memlog keeps a separate ~80MB index so it does not lock-contend with your own deja; everything works fine without it.
 
-**Optional: [Murmur](https://github.com/HenryChen-CT/murmur)** is a separate macOS recorder. With consent, opt in to indexing existing and future transcripts and AI notes. [Setup](AGENT_INSTALL.md#可选murmur). WeChat is not bundled.
+- **QQ (local store, at your own risk)**: see below. WeChat is not bundled.
 
-## Optional: QQ (reads the local store, at your own risk)
+### Optional: QQ (reads the local store, at your own risk)
 
-`plugins/qqdb` reads the encrypted QQ chat store kept locally by the QQ desktop app (`nt_msg.db`, SQLCipher-encrypted) and collects the groups / DMs you tick into memlog. Read all of this before installing it:
+`plugins/qqdb` reads the encrypted QQ desktop chat store (`nt_msg.db`, SQLCipher-encrypted) and incrementally collects the groups / DMs you tick. Read carefully before enabling:
 
-- **Unofficial and possibly against QQ's terms of service.** QQ can change the store's location, decryption parameters, or encryption at any time and break it; a single update may force you to start over. Whether to use it, and the risk, are yours.
-- **Key capture is a step you run yourself**: the repo ships `plugins/qqdb/get_key.py`. It quits QQ, opens a copy of the QQ app, and asks you to log in by scanning a QR code; on login it stores the database key in the Keychain (service `memlog-qq-db-key`, account `qq`) and verifies that it decrypts your store. `/Applications/QQ.app` itself is not modified. You need the Xcode command-line tools (`xcode-select --install`; memlog's sensors need them anyway) and the macOS QQ desktop app.
-  - With an agent: the agent may start the script for you after you agree, but **you** must scan the QR code. If your agent declines to run anything related to obtaining the key, that is fine — run the command yourself; the rest of the installation is unaffected.
-- **The decryption parameters are hard-coded** (see `plugins/qqdb/db.py`: `cipher_page_size`, `kdf_iter`, `HMAC_SHA512`, etc.), measured against QQ 7.0.2 (53644); your version may differ, so tune them against your own store if it will not open.
-- **No plaintext on disk**: memlog keeps a mirror in its private directory, but the mirror is **still ciphertext** (only QQ's custom header is stripped); decryption and filtering happen in memory, and only the conversations you tick are written to the store.
-- Text in images can optionally be OCR'd locally (Apple Vision, no network, no LLM): `zsh sensors/build.sh image_ocr`; without it, images are kept as the placeholder `[图片]`.
-
-Steps:
+- **Unofficial and possibly against QQ's terms of service.** Any QQ update may change paths, encryption, or decryption parameters and break it. Use at your own risk.
+- **Key capture must be run by you**: `plugins/qqdb/get_key.py` quits QQ, opens a copy for QR login, saves the database key to Keychain (`memlog-qq-db-key`), and verifies decryption without modifying `/Applications/QQ.app`. Requires Xcode CLT and macOS QQ desktop. If an agent declines to run key capture, run step 2 yourself in the terminal.
+- **Decryption parameters are hard-coded** for QQ 7.0.2 (53644) in `plugins/qqdb/db.py`; other versions may need tuning.
+- **No plaintext on disk**: the private mirror stays encrypted; decryption and whitelist filtering happen in memory.
+- Optional local image OCR via Apple Vision (offline, no LLM): `zsh sensors/build.sh image_ocr`; without it, images stay as `[图片]`.
 
 ```bash
-# 1) Dependencies (an agent can do this)
+# 1) Dependencies (an agent can run this)
 brew install sqlcipher
 PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install -e '.[sqlcipher]'
 
-# 2) Get the key (run this yourself; it quits QQ and opens a copy for QR login)
+# 2) Capture key (run yourself; quits QQ and opens a copy for QR login)
 .venv/bin/python plugins/qqdb/get_key.py
-# read-only status check (does not quit QQ or capture):
+# Read-only status check:
 .venv/bin/python plugins/qqdb/get_key.py --check
 
-# 3) Enable and run once, then tick QQ conversations in the whitelist (same as Slack)
+# 3) Enable and poll once, then tick QQ conversations in the whitelist
 .venv/bin/memlog source qqdb on
 .venv/bin/memlog once qqdb
 ```
 
-`memlog doctor` ("QQ database key" and "image text recognition") tells you what is still missing. If the key was captured but the store will not open, the QQ version differs and the decryption parameters in `plugins/qqdb/db.py` need tuning. The first time a key is read, click "Always Allow" if the Keychain asks.
-
-`~/memlog-vault/` is an ordinary directory of Markdown files. It is laid out like an Obsidian vault, so it looks nicer in Obsidian, but you do not need Obsidian.
+Run `.venv/bin/memlog doctor` to check "QQ database key" and "image text recognition"; click "Always Allow" on the first Keychain prompt.
 
 ## Development
 
@@ -150,9 +168,9 @@ PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install 
 .venv/bin/pytest -q
 ```
 
-Code comments are in Chinese. Test data is fictional; please keep it that way: no real names, channel names or ticket numbers in tests or comments.
+Code comments are in Chinese. Keep test data fictional — no real names, channel names, or ticket keys in tests or comments.
 
-This repository is published from the author's working copy after cleanup, so its history arrives in batches. Issues and PRs are welcome; the author merges PRs into the working copy by hand, and they show up here with the next release.
+This repo is published in batches from the author's working copy. Issues and PRs are welcome; PRs are merged into the working copy by hand and appear in the next release.
 
 ## License
 
