@@ -97,6 +97,56 @@ def person_name(db, person_id: int | None) -> str | None:
     return row[0] if row else None
 
 
+# 同一个应用换过采集方式：旧来源名下找不到时再去新来源找（qq 读屏 → qqdb 本地库）
+SOURCE_ALIASES = {"qq": ("qqdb",), "qqdb": ("qq",)}
+
+
+def lookup(db, source: str, actor_id: str) -> dict:
+    """某来源的一个账号是谁（给 memlog 以外的程序用，`memlog person`）：只认已确认的对应。
+    返回 {"person_id", "name", "status", "accounts"}；没确认时 person_id 为空，status 是 suggested / rejected / unknown，
+    建议中的带上 suggested（建议成谁）。accounts 是这个人所有已确认的账号。"""
+    row = None
+    for src in (source, *SOURCE_ALIASES.get(source, ())):
+        row = db.execute("select h.source, h.person_id, h.status, p.name from handles h "
+                         "left join persons p on p.person_id = h.person_id where h.source=? and h.actor_id=?",
+                         (src, actor_id)).fetchone()
+        if row:
+            break
+    if not row:
+        return {"person_id": None, "name": None, "status": "unknown", "accounts": []}
+    if row["status"] != "confirmed":
+        out = {"person_id": None, "name": None, "status": row["status"], "accounts": []}
+        if row["status"] == "suggested":
+            out["suggested"] = row["name"]
+        return out
+    return person_view(db, row["person_id"])
+
+
+def lookup_name(db, name: str) -> dict:
+    """按名字找人（`memlog person --name`）：账号 id 或名字完全相同才算（「night」不该认成 Kai）。
+    对上不止一个人时 status = ambiguous，candidates 列出是谁。"""
+    ids = resolve(db, name, strict=True)
+    if len(ids) == 1:
+        return person_view(db, ids[0])
+    if not ids:
+        return {"person_id": None, "name": None, "status": "unknown", "accounts": []}
+    return {"person_id": None, "name": None, "status": "ambiguous", "accounts": [],
+            "candidates": [person_name(db, i) for i in ids]}
+
+
+def person_view(db, person_id: int) -> dict:
+    accounts = []
+    for r in db.execute("select source, actor_id, name from handles where person_id=? and status='confirmed' "
+                        "order by source, actor_id", (person_id,)):
+        last = db.execute("select ts, json_extract(extra, '$.team') from events where source=? and actor_id=? "
+                          "order by ts desc limit 1", (r["source"], r["actor_id"])).fetchone()
+        acc = {"source": r["source"], "actor_id": r["actor_id"], "name": r["name"], "last": last[0] if last else None}
+        if r["source"] == "slack":                   # 连了几个 workspace 时，这个账号在哪个
+            acc["team"] = last[1] if last else None
+        accounts.append(acc)
+    return {"person_id": person_id, "name": person_name(db, person_id), "status": "confirmed", "accounts": accounts}
+
+
 def person_for_event(db, source: str, actor_id: str | None, actor_name: str | None) -> int | None:
     """入库时调用（store.upsert 持锁、由它提交）：这条消息的发送人对应到哪个人。"""
     if not actor_id:

@@ -6,10 +6,11 @@
 import json
 
 from memlog import paths
+from memlog.filters import SESSION_SOURCES
 
 # 只有 agent session 和 memlog 绑定：装上就采。其余来源（Slack、Jira、QQ…）都要用户自己打开，
 # 不装、不开都不影响别的功能（2026-12-09 用户定）。见 adopt_sources。
-BASE_SOURCES = ("claude-session",)
+BASE_SOURCES = SESSION_SOURCES
 
 DEFAULTS = {
     "disabled_sources": ["jira"],   # 停用的数据源：不采集，对应的读取程序也卸载。还没跑过 adopt_sources 时的兜底值
@@ -62,10 +63,10 @@ def set_source(name: str, enabled: bool) -> None:
 
 
 def adopt_sources(names, worked=()) -> list[str]:
-    """没见过的来源默认停用，用户打开才采；只有 BASE_SOURCES 装上就采。返回这次停用了哪些。
+    """没见过的来源默认停用，用户打开才采；只有 BASE_SOURCES 装上就采（并且新发现的目录默认全部采集）。返回这次停用了哪些。
 
     names 是现有的全部插件，worked 是以前成功采到过的来源。settings.json 的 known_sources 记着处理过哪些，
-    所以只在第一次运行、或者以后多出一个插件目录时动 disabled_sources；用户之后开还是关，这里不再管。
+    所以只在第一次运行、或者以后多出一个插件目录时动 disabled_sources 和 default_all_sources；用户之后开还是关，这里不再管。
     成功采到过的来源保持原样：从旧版本升级上来（还没有 known_sources）时，不替用户关掉正在用的来源。
     """
     data = _raw()
@@ -77,6 +78,10 @@ def adopt_sources(names, worked=()) -> list[str]:
     keep = set(BASE_SOURCES) | set(worked)
     off = sorted(n for n in fresh if n not in keep and n not in disabled)
     data["disabled_sources"] = sorted(disabled | set(off))
+    fresh_base = [n for n in fresh if n in BASE_SOURCES]
+    if fresh_base:
+        default_all_set = set(load()["default_all_sources"])
+        data["default_all_sources"] = sorted(default_all_set | set(fresh_base))
     data["known_sources"] = sorted(seen | set(names))
     _write(data)
     return off

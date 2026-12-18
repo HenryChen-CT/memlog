@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from memlog import paths
-from memlog.store import Store
+from memlog.store import Store, open_readonly
 
 AGENTS_DIR = Path.home() / "Library/LaunchAgents"
 PAUSE_MINUTES = {"15m": 15, "1h": 60, "forever": None}
@@ -58,6 +58,10 @@ def main(argv=None) -> int:
     sub.add_parser("whitelist-sync", help="立即同步白名单文件（<vault>/memlog/白名单.md）")
     sub.add_parser("whitelist-migrate",
                    help="统一白名单迁移：把 Slack / Jira / agent session 已有单元迁移为已勾选（先自动备份）")
+    ci = sub.add_parser("clean-injected",
+                        help="一次性清理 claude-session 旧记录里的注入文本（复用采集规则，真跑前自动备份）")
+    ci.add_argument("--dry-run", action="store_true", help="只统计受影响条数，不写库也不备份")
+    ci.add_argument("--json", action="store_true", help="以 JSON 输出统计结果")
     wl = sub.add_parser("whitelist", help="勾选 / 取消某个 QQ、微信会话（菜单栏调用）")
     wl.add_argument("source")
     wl.add_argument("conversation", help="采集单元 id（聊天源就是会话 id；Jira 是项目前缀）")
@@ -78,6 +82,55 @@ def main(argv=None) -> int:
     ur.add_argument("--per-conversation", type=int, default=10, help="每个会话最多列最近几条")
     ur.add_argument("--no-refresh", action="store_true", help="不现查，直接用上一次采到的状态")
     ur.add_argument("--json", action="store_true", help="输出 JSON（菜单栏面板用；每个会话最多 3 条）")
+    # 下面几个给别的程序用，只输出 JSON（memlog/feed.py）：别的程序不要直接读 memlog 的库和 state/ 下的文件
+    pe = sub.add_parser("person", help="某来源的一个账号是谁：已确认的人和他的全部账号（JSON，给别的程序用）")
+    pe.add_argument("source", nargs="?", help="slack / qq / qqdb / wechat / jira …")
+    pe.add_argument("actor_id", nargs="?")
+    pe.add_argument("--name", help="不知道账号时按名字找（名字或账号 id 完全相同才算）")
+    rf = sub.add_parser("refs", help="从一段文字里认出 ticket 号，只认 Jira 里真有的项目（JSON，给别的程序用）")
+    rf.add_argument("text", nargs="?", default="-", help="不给或写 - 就从标准输入读")
+    rf.add_argument("--conversation", default="", help="会话名（分支名之类）也一起认")
+    evs = sub.add_parser("events", help="按条件取消息（JSON，给别的程序用）")
+    evs.add_argument("--source", required=True, help="来源，逗号分隔：qq,slack")
+    evs.add_argument("--id", dest="event_id", help="精确取某一条消息（返回 0 或 1 条的数组）")
+    evs.add_argument("--seen-after", help="入库时间晚于这个（读新消息用，补采的旧消息也取得到）")
+    evs.add_argument("--after", help="消息时间晚于这个")
+    evs.add_argument("--before", help="消息时间早于这个")
+    evs.add_argument("--conversation", help="会话 id 或名字")
+    evs.add_argument("--dm", action="store_true", help="只要私聊")
+    who = evs.add_mutually_exclusive_group()
+    who.add_argument("--mine", action="store_true", help="只要我发的")
+    who.add_argument("--theirs", action="store_true", help="只要别人发的")
+    evs.add_argument("--limit", type=int, default=200)
+    evs.add_argument("--newest-first", action="store_true")
+    tp = sub.add_parser("topic", help="一张票的全部相关事件（JSON，给别的程序用）")
+    tp.add_argument("key", help="票号，如 PRJ-19060")
+    tp.add_argument("--json", action="store_true", help="输出 JSON")
+    tp.add_argument("--after", help="只取消息时间晚于这个的事件（ISO）")
+    tp.add_argument("--limit", type=int, default=500)
+    tk = sub.add_parser("ticket", help="查一张或多张 Jira 票的当前字段（JSON，给别的程序用）")
+    tk.add_argument("keys", nargs="+", help="一个或多个票号，如 PRJ-19060 PRJ-19073")
+    tk.add_argument("--json", action="store_true", help="输出 JSON")
+    pr = sub.add_parser("pr", help="按票号查 GitHub PR 的当前状态（只读，JSON，给别的程序用）")
+    pr.add_argument("keys", nargs="+", help="一个或多个票号，如 PRJ-19076 PRJ-19077")
+    pr.add_argument("--json", action="store_true", help="输出 JSON")
+    pr.add_argument("--no-cache", action="store_true", help="跳过本地短时缓存，现查 GitHub")
+    cv = sub.add_parser("conversations", help="有记录的会话和最近活动（JSON，给别的程序用）")
+    cv.add_argument("--source", required=True)
+    cv.add_argument("--dm", action="store_true", help="只要私聊")
+    cv.add_argument("--days", type=int, default=30, help="recent 数最近多少天的条数")
+    se = sub.add_parser("search", help="按关键词 + 语义检索，和 MCP 的 search_memory 同一套（JSON，给别的程序用）")
+    se.add_argument("query", nargs="?", default="-", help="不给或写 - 就从标准输入读")
+    se.add_argument("--since", help="ISO 时间或日期")
+    se.add_argument("--until", help="ISO 时间或日期")
+    se.add_argument("--source", help="只要这些来源，逗号分隔：claude-session / cursor-session / session / slack / qq …")
+    se.add_argument("--exclude", default="", help="排除这些来源，逗号分隔")
+    se.add_argument("--limit", type=int, default=20)
+    rs = sub.add_parser("read-state", help="每个会话读到哪了 + Dock 角标给的下限（JSON，给别的程序用）")
+    rs.add_argument("source", help="slack / qq")
+    rq = sub.add_parser("refresh", help="请核心马上采一轮并等它跑完（JSON，给别的程序用）")
+    rq.add_argument("source", help="slack / qq")
+    rq.add_argument("--force", action="store_true", help="一分钟内查过也重查")
     us = sub.add_parser("usage", help="使用报告：MCP 调用次数、搜空比例、hook 注入")
     us.add_argument("--days", type=int, default=7)
     ev = sub.add_parser("eval-search", help="检索回归：冻结快照上重放真实查询，和基线比较（改检索前后跑）")
@@ -152,11 +205,58 @@ def main(argv=None) -> int:
         print(f"{args.source} 没勾选的会话里 @我 的消息：{'也采（拉黑的除外）' if args.state == 'on' else '不采'}")
     elif args.cmd == "unread":
         from memlog.unread import as_data, build
-        if args.json:
-            import json
-            print(json.dumps(as_data(Store().db, refresh=not args.no_refresh), ensure_ascii=False))
-        else:
-            print(build(Store().db, source=args.source, per_conv=args.per_conversation, refresh=not args.no_refresh))
+        db = open_readonly()
+        try:
+            if args.json:
+                import json
+                print(json.dumps(as_data(db, refresh=not args.no_refresh), ensure_ascii=False))
+            else:
+                print(build(db, source=args.source, per_conv=args.per_conversation, refresh=not args.no_refresh))
+        finally:
+            db.close()
+    elif args.cmd in ("person", "refs", "events", "topic", "ticket", "pr", "conversations", "search", "read-state", "refresh"):
+        import json
+        from memlog import feed
+        if args.cmd == "refs":
+            from memlog.refs import extract_refs
+            out = extract_refs(sys.stdin.read() if args.text == "-" else args.text, args.conversation)
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if args.cmd == "pr":
+            out = feed.prs(args.keys, no_cache=args.no_cache)
+            print(json.dumps(out, ensure_ascii=False))
+            return 0
+        if args.cmd == "person" and not args.name and not (args.source and args.actor_id):
+            print("用法：memlog person <来源> <账号 id>  或  memlog person --name <名字>", file=sys.stderr)
+            return 2
+        db = open_readonly()
+        try:
+            if args.cmd == "person":
+                from memlog.people import lookup, lookup_name
+                out = lookup_name(db, args.name) if args.name else lookup(db, args.source, args.actor_id)
+            elif args.cmd == "events":
+                out = feed.events(db, args.source, seen_after=args.seen_after, after=args.after, before=args.before,
+                                  conversation=args.conversation, dm=args.dm,
+                                  mine=True if args.mine else False if args.theirs else None,
+                                  limit=args.limit, newest_first=args.newest_first, event_id=args.event_id)
+            elif args.cmd == "topic":
+                out = feed.topic(db, args.key, after=args.after, limit=args.limit)
+            elif args.cmd == "ticket":
+                out = feed.tickets(db, args.keys)
+            elif args.cmd == "conversations":
+                out = feed.conversations(db, args.source, dm=args.dm, days=args.days)
+            elif args.cmd == "search":
+                out = feed.search(db, sys.stdin.read() if args.query == "-" else args.query, since=args.since,
+                                  until=args.until, source=args.source, exclude=args.exclude, limit=args.limit)
+            elif args.cmd == "read-state":
+                out = feed.read_state(db, args.source)
+            else:
+                out = feed.refresh(db, args.source, force=args.force)
+        finally:
+            db.close()
+        print(json.dumps(out, ensure_ascii=False))
+        if args.cmd == "refresh" and not out["ok"]:
+            return 1
     elif args.cmd == "usage":
         from memlog.usage import report
         print(report(args.days))
@@ -206,6 +306,15 @@ def main(argv=None) -> int:
             print(f"{source:16s} 放行单元 {n}")
         total = sum(summary.values())
         print(f"合计放行 {total} 个单元")
+        return 0
+    elif args.cmd == "clean-injected":
+        import json
+        from memlog.clean_injected import clean_injected, format_report
+        res = clean_injected(dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print(format_report(res))
         return 0
     elif args.cmd == "whitelist":
         from memlog.plugin import discover

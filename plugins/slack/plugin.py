@@ -442,7 +442,7 @@ def backfill_pending(state, scopes, convs, days) -> list[str]:
 
 
 def backfill(slack, me, team, convs, scopes, state, days, started, deadline, seen, clock=time.monotonic,
-             watched=None) -> int:
+             watched=None, team_id=None) -> int:
     """给选中的会话补 `days` 天历史（[slack] backfill_days），返回本轮输出的事件数。
 
     增量轮只看游标之后的消息，所以装好后才勾选的会话没有历史。这里按会话从新往旧一页一页翻
@@ -461,7 +461,7 @@ def backfill(slack, me, team, convs, scopes, state, days, started, deadline, see
             return
         seen.add(key)
         count += 1
-        emit({"type": "event", "event": to_event(m, c, me, team, slack.name, reasons)})
+        emit({"type": "event", "event": to_event(m, c, me, team, slack.name, reasons, team_id=team_id)})
 
     for cid in backfill_pending(state, scopes, convs, days):
         c = convs[cid]
@@ -620,7 +620,7 @@ def thread_ts_of(match):
     return urllib.parse.parse_qs(q).get("thread_ts", [None])[0]
 
 
-def to_event(m, c, me, team, name_of, reasons):
+def to_event(m, c, me, team, name_of, reasons, team_id=None):
     name, kind = name_kind(c, name_of)
     uid = m.get("user")
     tts = m.get("thread_ts")
@@ -633,7 +633,8 @@ def to_event(m, c, me, team, name_of, reasons):
                   "is_me": uid == me},
         "text": with_files(readable(m.get("text") or attachment_text(m), name_of), m),
         "thread_id": f"{c['id']}:{tts}" if tts else None,
-        "extra": {"team": team, "is_bot": bool(m.get("bot_id")) or m.get("subtype") == "bot_message",
+        "extra": {"team": team, **({"team_id": team_id} if team_id else {}),
+                  "is_bot": bool(m.get("bot_id")) or m.get("subtype") == "bot_message",
                   "reasons": sorted(reasons), "reply_count": m.get("reply_count", 0),
                   **({"context_of": m["_context_of"]} if m.get("_context_of") else {})},
     }
@@ -1072,12 +1073,14 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
-            emit({"type": "event", "event": to_event(m, c, auth["user_id"], auth["team"], slack.name, reasons)})
+            emit({"type": "event", "event": to_event(m, c, auth["user_id"], auth["team"], slack.name, reasons,
+                                                    team_id=auth.get("team_id"))})
     state = (history or {}).get("state") or {}
     if history and history["days"] > 0:
         deadline = min(time.monotonic() + BACKFILL_SECONDS, history["until"])
         added = sum(backfill(slack, auth["user_id"], auth["team"], convs, scopes, state, history["days"],
-                             started, deadline, seen, watched=watched) for slack, auth, convs in spaces)
+                             started, deadline, seen, watched=watched, team_id=auth.get("team_id"))
+                    for slack, auth, convs in spaces)
         left = {cid for _, _, convs in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
         if added or left:
             print(f"[slack] 补历史 {added} 条，还有 {len(left)} 个会话没补完", file=sys.stderr, flush=True)

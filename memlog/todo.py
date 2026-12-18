@@ -47,11 +47,12 @@ def assigned_tickets(db, since: str) -> list[dict]:
 
 def ticket_activity(db, key: str, after: str) -> str | None:
     """分配之后我有没有动过这个 ticket：session 里的改动 / 提交 / PR / Jira 写入，或 Jira 上我的操作。"""
+    from memlog.filters import SESSION_SOURCES, session_placeholders
     like = f"%{key}%"
     row = db.execute(
-        "select ts, conv_name from events where source='claude-session' and ts>? and extra like '%\"actions\"%' "
+        f"select ts, conv_name from events where source in ({session_placeholders()}) and ts>? and extra like '%\"actions\"%' "
         "and (conv_name like ? or extra like ? or text like ?) order by ts desc limit 1",
-        (after, like, like, like)).fetchone()
+        (*SESSION_SOURCES, after, like, like, like)).fetchone()
     if row:
         return f"{local_time(row['ts'])} 在 session「{row['conv_name']}」里有改动 / 提交"
     row = db.execute("select ts, text from events where source='jira' and is_me=1 and ts>? and "

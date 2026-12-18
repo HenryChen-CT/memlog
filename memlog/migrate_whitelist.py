@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from memlog import paths
+from memlog.filters import SESSION_SOURCES
 from memlog.related import is_dm
 from memlog.store import Store
 from memlog.whitelist import Whitelist
@@ -46,7 +47,7 @@ def unit_descriptor(source: str, unit_id: str, conv_name: str | None, conv_kind:
     """事件来源 + 单元 id → 采集单元描述（写进 conversations 表的那一行）。"""
     if source == "jira":
         return {"id": unit_id, "name": unit_id, "kind": "project"}
-    if source == "claude-session":
+    if source in SESSION_SOURCES:
         parts = [p for p in Path(unit_id).parts if p != "/"]
         name = " · ".join(parts[-2:]) if parts else unit_id
         return {"id": unit_id, "name": name, "kind": "directory"}
@@ -65,7 +66,7 @@ def scope_for(source: str, unit_id: str, conv_kind: str | None,
 
 # 这些来源在旧模型里 conversations 行是「会话」（ticket / session），不是「采集单元」；
 # 迁移时先清掉旧行，再按 events.unit_id 重建（Jira=项目、session=工作目录）
-UNIT_ONLY_SOURCES = ("jira", "claude-session")
+UNIT_ONLY_SOURCES = ("jira", *SESSION_SOURCES)
 
 
 def migrate(store: Store, sources=MIGRATE_SOURCES) -> dict[str, int]:

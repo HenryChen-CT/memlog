@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 from memlog.context import SOURCE_LABELS, event_context, local_time, render_context, source_phrase
 from memlog.conversations import candidate_hint, uncollected_hint
-from memlog.filters import SOURCE_GROUPS, utc_bound
+from memlog.filters import SESSION_SOURCES, SOURCE_GROUPS, utc_bound
 from memlog.judgements import label, lookup
 from memlog.query import terms
 from memlog.raw_search import search_raw
@@ -91,10 +91,10 @@ SESSION_LINE = 400   # agent session 单条消息很长，前后文每行截到�
 
 
 def session_hits(db, query, since=None, until=None, person=None, limit=8, embed_fn=None,
-                 convs=None) -> list[dict]:
-    """Claude Code 会话由 memlog 自己的数据检索，关键词 + 语义两路合并。
+                 convs=None, source="session") -> list[dict]:
+    """agent session（Claude Code / Cursor）由 memlog 自己的数据检索，关键词 + 语义两路合并。
     搜索不再经 deja（2026-10-21 用户定：deja 0.23 几乎每次超时，返回的又都是 memlog 已存的会话）。"""
-    opts = dict(since=since, until=until, source="claude-session", person=person, limit=limit, convs=convs)
+    opts = dict(since=since, until=until, source=source, person=person, limit=limit, convs=convs)
     raw = search_raw(db, query, **opts)
     vec = search_vector(db, query, embed_fn=embed_fn or _shared_embed(), **opts)
     return _merge_layer("session", raw, vec, limit)
@@ -103,10 +103,16 @@ def session_hits(db, query, since=None, until=None, person=None, limit=8, embed_
 def _per_thread(db):
     """各检索层在线程池里并行跑，每层在自己的线程里开连接：同一个 sqlite 连接不能跨线程并发使用。"""
     path = db.execute("pragma database_list").fetchone()[2]
+    readonly = bool(db.execute("pragma query_only").fetchone()[0])
 
     def wrap(fn):
         def run():
-            conn = sqlite3.connect(path, timeout=30)
+            if readonly and path:
+                from pathlib import Path
+                conn = sqlite3.connect(f"{Path(path).as_uri()}?mode=ro", uri=True, timeout=30)
+                conn.execute("pragma query_only = on")
+            else:
+                conn = sqlite3.connect(path, timeout=30)
             conn.row_factory = sqlite3.Row
             try:
                 return fn(conn)
@@ -135,12 +141,26 @@ def _shared_embed():
     return fn
 
 
+def _session_layer_source(source, exclude) -> str | None:
+    """决定 session 层查哪些来源：显式指定了别的来源（source=qq）或排除了 session 时返回 None。
+    兼容旧习惯：exclude_sources="claude-session" 或 "session" 均排除全部 agent session；
+    显式只排除 cursor-session 时仍保留 claude-session。"""
+    if source:
+        if source == "session":
+            return "session"
+        if source in SESSION_SOURCES:
+            return None if source in exclude else source
+        return None
+    if "session" in exclude or "claude-session" in exclude:
+        return None
+    remaining = [s for s in SESSION_SOURCES if s not in exclude]
+    if not remaining:
+        return None
+    return "session" if len(remaining) == len(SESSION_SOURCES) else remaining[0]
+
+
 def _wants_sessions(source, exclude) -> bool:
-    """显式指定了别的来源（source=qq）或排除了 claude-session 时，不查 agent session。
-    原来 session 层无视 source：搜 source=qq 也混进 agent session（2026-11-04 复现）。"""
-    if "claude-session" in exclude:
-        return False
-    return not source or source == "claude-session"
+    return _session_layer_source(source, exclude) is not None
 
 
 @dataclass
@@ -169,10 +189,11 @@ def default_layers(db, query, since=None, until=None, source=None, person=None, 
                             own(partial(search_vector, query=query, embed_fn=query_embed, **opts)))
 
     layers = {}
-    if source != "claude-session":
+    if source not in (*SESSION_SOURCES, "session"):
         layers["chat"] = layer("chat", 20, source, exclude)
-    if _wants_sessions(source, exclude):
-        layers["session"] = layer("session", 8, "claude-session")
+    session_src = _session_layer_source(source, exclude)
+    if session_src:
+        layers["session"] = layer("session", 8, session_src)
     return layers
 
 
@@ -194,8 +215,8 @@ def _render_hit(hit, db) -> str:
         if row:
             return render_context(event_context(db, row))
         return str(hit.get("text") or hit.get("title") or "")
-    if layer == "session" and hit.get("source") == "claude-session" and db is not None:
-        row = db.execute("select * from events where source='claude-session' and id=?", (hit["id"],)).fetchone()
+    if layer == "session" and hit.get("source") in SESSION_SOURCES and db is not None:
+        row = db.execute("select * from events where source=? and id=?", (hit["source"], hit["id"])).fetchone()
         if row:   # 注明所属会话：agent 曾把消息 id 当成会话 id 传给 get_context（M2 验收第 8 题）
             return (f"（所属会话 session:{row['conv_id']}）\n"
                     + render_context(event_context(db, row, radius=1), max_line=SESSION_LINE))
@@ -293,7 +314,7 @@ def _tier(h: dict) -> int:
     部分命中和语义相近不分先后（2026-11-04 复核 130 条回归变化）：原来部分命中固定排在语义相近前面，
     4～6 个词的查询里只命中一个常见词（name / uat / 1）的消息，把真正说中意思的原文挤出前 5——
     「export timeout 导出」丢了一条真正说中意思的原文。"""
-    session = h.get("source") == "claude-session"
+    session = h.get("source") in SESSION_SOURCES
     match = h.get("match")
     if not session:
         return 0 if match == "exact" else 1
@@ -333,7 +354,7 @@ def _rank_sources(hits: list[dict]) -> list[dict]:
     聊天的部分命中和语义相近按 RRF 顺序混排（见 _tier）；剩下的 session 最后。同一层内保持原来的 RRF 顺序。"""
     ordered = sorted(hits, key=_tier)
     chat = [h for h in ordered if _tier(h) in (0, 1)]
-    sessions = [h for h in ordered if h.get("source") == "claude-session"]
+    sessions = [h for h in ordered if h.get("source") in SESSION_SOURCES]
     head, rest = chat[:HEAD_CHAT], chat[HEAD_CHAT:]
     slots = sessions[:SESSION_SLOTS]
     mixed = []
@@ -382,7 +403,7 @@ def search_memory(db, query, since=None, until=None, source=None, person=None,
     if query_embed.stats.get("ok") is False:
         notes.append(VECTOR_DOWN_NOTE)
     merged = _dedupe(_rrf(results))
-    if convs is None and source != "claude-session":
+    if convs is None and source not in (*SESSION_SOURCES, "session"):
         merged = _rank_sources(merged)
     if db is not None:
         merged = _apply_judgements(db, merged)

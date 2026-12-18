@@ -97,6 +97,75 @@ def test_format_event_appends_original_image_paths(memlog_env, tmp_path):
         str(pic / "Ori" / f"{md5_ori}.png"), str(pic / "Thumb" / f"{md5_thumb}_0.jpg"), str(direct)]
     assert "〔原图" not in format_event(r)                    # 默认不带，检索结果不变长
 
+    # 跨月图片（消息在 2026-10，图片落在 2026-09）和新增文件（mtime 变化）都能找到
+    old_pic = tmp_path / "QQ" / "nt_qq_abc" / "nt_data" / "Pic" / "2026-09" / "Ori"
+    old_pic.mkdir(parents=True)
+    md5_old = "d" * 32
+    (old_pic / f"{md5_old}.jpg").write_bytes(b"x")
+    _put_image(s, "c-cross", [{"type": "image", "md5": md5_old, "width": 600, "height": 400}])
+    assert context.image_paths(row(s, "c-cross", source="qqdb"), roots=roots) == [str(old_pic / f"{md5_old}.jpg")]
+
+
+def test_qq_image_disk_index_reused_across_cold_processes(memlog_env, tmp_path, monkeypatch):
+    """跨进程共享落盘索引：历史月份 mtime 不变时不重扫，新增图片导致 mtime 变化时增量刷新。"""
+    import os
+    from memlog import context, paths
+
+    qq_root = tmp_path / "QQ"
+    m_old = qq_root / "nt_qq_abc" / "nt_data" / "Pic" / "2026-09"
+    m_cur = qq_root / "nt_qq_abc" / "nt_data" / "Pic" / "2026-10"
+    (m_old / "Ori").mkdir(parents=True)
+    (m_cur / "Ori").mkdir(parents=True)
+    (m_cur / "Thumb").mkdir(parents=True)
+    md5_old = "1" * 32
+    md5_thumb = "2" * 32
+    md5_new = "3" * 32
+    (m_old / "Ori" / f"{md5_old}.png").write_bytes(b"x")
+    (m_cur / "Thumb" / f"{md5_thumb}_0.jpg").write_bytes(b"x")
+
+    monkeypatch.setattr(context, "QQ_ROOTS", (qq_root,))
+    context._MONTH_CACHE.clear()
+    context._PIC_DIRS_CACHE.clear()
+    context._DISK_INDEX_MEM.clear()
+
+    s = Store()
+    _put_image(s, "d-1", [{"type": "image", "md5": md5_thumb, "width": 600, "height": 400}])
+    assert context.image_paths(row(s, "d-1", source="qqdb"), roots=context.QQ_ROOTS) == [
+        str(m_cur / "Thumb" / f"{md5_thumb}_0.jpg")
+    ]
+    index_file = paths.state_dir() / "qq-pic-index.json"
+    assert index_file.is_file()
+
+    # 模拟新进程冷启动（清空内存缓存），且监控 scandir：不再扫 QQ 根目录和各月份 Ori/Thumb
+    context._MONTH_CACHE.clear()
+    context._PIC_DIRS_CACHE.clear()
+    context._DISK_INDEX_MEM.clear()
+    scanned = []
+    real_scandir = os.scandir
+
+    def spy_scandir(p):
+        scanned.append(str(p))
+        return real_scandir(p)
+
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+    _put_image(s, "d-2", [{"type": "image", "md5": md5_old, "width": 600, "height": 400}])
+    assert context.image_paths(row(s, "d-2", source="qqdb"), roots=context.QQ_ROOTS) == [
+        str(m_old / "Ori" / f"{md5_old}.png")
+    ]
+    assert str(qq_root) not in scanned
+    assert str(m_old / "Ori") not in scanned
+    assert str(m_cur / "Thumb") not in scanned
+
+    # 当月新增文件并推进目录 mtime（防文件系统时间粒度相同）→ 增量刷新能找到新图
+    new_file = m_cur / "Ori" / f"{md5_new}.png"
+    new_file.write_bytes(b"y")
+    st = os.stat(m_cur / "Ori")
+    os.utime(m_cur / "Ori", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    context._MONTH_CACHE.clear()
+    context._DISK_INDEX_MEM.clear()
+    _put_image(s, "d-3", [{"type": "image", "md5": md5_new, "width": 600, "height": 400}])
+    assert context.image_paths(row(s, "d-3", source="qqdb"), roots=context.QQ_ROOTS) == [str(new_file)]
+
 
 def test_format_event_images_flag(memlog_env, tmp_path):
     img = tmp_path / "shot.png"

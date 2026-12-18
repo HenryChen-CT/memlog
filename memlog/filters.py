@@ -1,7 +1,16 @@
 """原文层 / 向量层共用的过滤条件。"""
 from datetime import datetime, timedelta, timezone
 
-EXCLUDED_SOURCES = ("claude-session",)   # 聊天层不混入 session；session 由单独的 session 层检索
+SESSION_SOURCES = ("claude-session", "cursor-session")
+EXCLUDED_SOURCES = SESSION_SOURCES       # 聊天层不混入 session；session 由单独的 session 层检索
+
+
+def is_session_source(source: str | None) -> bool:
+    return source in SESSION_SOURCES
+
+
+def session_placeholders() -> str:
+    return ",".join("?" for _ in SESSION_SOURCES)
 
 
 def utc_bound(value: str | None, end: bool = False) -> str | None:
@@ -24,8 +33,9 @@ def utc_bound(value: str | None, end: bool = False) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat()
 
 
-# 用户说的来源名 → 库里的来源：QQ 从读屏（qq）换成了本地库（qqdb），说 qq 时两个都查
-SOURCE_GROUPS = {"qq": ("qq", "qqdb"), "qqdb": ("qqdb", "qq")}
+# 用户说的来源名 → 库里的来源：QQ 从读屏（qq）换成了本地库（qqdb），说 qq 时两个都查；
+# session 涵盖全部 agent session 插件（Claude Code + Cursor）
+SOURCE_GROUPS = {"qq": ("qq", "qqdb"), "qqdb": ("qqdb", "qq"), "session": SESSION_SOURCES}
 
 
 def event_where(since=None, until=None, source=None, person=None, alias="",

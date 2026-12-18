@@ -4,7 +4,7 @@ English | [中文](README.md)
 
 Collects your work chats, meeting transcripts, tickets, and agent sessions into a local SQLite store, and exposes them to coding agents (Claude Code, Cursor, Codex) over MCP and hooks so they can look up raw context by person, topic, ticket, or day.
 
-> "What was that thing Dana said on Slack last time?" "Why was PRJ-104 decided that way?" "What did we agree on in today's meeting?" "Which messages haven't I read yet?"
+> "What was that thing Dana said on Slack last time?" "Why was PRJ-104 decided this way?" "What did we agree on in today's meeting?" "Which messages haven't I read yet?"
 > Coding agents can't answer these on their own because the answers live in chats and meetings. memlog turns them into local, source-attributed memory your agent can query anytime.
 
 **macOS only** (background jobs use launchd, credentials use the macOS Keychain).
@@ -21,7 +21,7 @@ Collects your work chats, meeting transcripts, tickets, and agent sessions into 
 
 | Part | Purpose |
 |---|---|
-| **Multi-source collection** | Runs enabled plugins on a schedule and writes to local SQLite. Ships with `claude-session` (enabled by default on fresh installs), `slack` (opt-in, multi-workspace), `jira`, `qqdb` (opt-in, at your own risk), and `murmur` (opt-in, meeting transcripts and notes). |
+| **Multi-source collection** | Runs enabled plugins on a schedule and writes to local SQLite. Ships with `claude-session` and `cursor-session` (enabled by default on fresh installs, collecting Claude Code and Cursor sessions), `slack` (opt-in, multi-workspace), `jira`, `qqdb` (opt-in, at your own risk), and `murmur` (opt-in, meeting transcripts and notes). |
 | **Hybrid search** | Keyword + optional local vector search (Ollama `bge-m3`). Every result carries its attribution: `source · conversation · sender · time`. |
 | **MCP tools** | Exposes `search_memory`, `get_person`, `get_messages`, `get_day`, `get_topic`, `get_ticket`, `get_todo`, `get_unread`, `get_context`, `list_conversations`, `refresh_sources`, `link_person`, and more. |
 | **Proactive injection (hook)** | Mentioning a ticket key in your agent automatically injects related chat context (configured via `[refs] prefixes` in `config.toml` or Jira). |
@@ -95,9 +95,8 @@ The top row is what the agent runs; the bottom row is where it waits for you.
 git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar                 # build the Keychain reader and menu bar app
-.venv/bin/memlog source slack on                      # enable Slack (fresh installs only enable claude-session by default)
+.venv/bin/memlog source slack on                      # enable Slack (fresh installs only enable agent sessions by default: claude-session / cursor-session)
 .venv/bin/memlog once slack                           # first Slack poll: click "Always Allow" on the Keychain prompt
-.venv/bin/memlog whitelist-default claude-session on  # collect Claude Code sessions (skip if unwanted)
 .venv/bin/memlog install-launchd                      # start the background core and menu bar app
 .venv/bin/memlog install                              # wire into Claude Code / Cursor / Codex (MCP + hooks)
 ```
@@ -116,6 +115,8 @@ Wait a minute or two, tick the channels you want in `~/memlog-vault/memlog/白�
 | `memlog source <name> on\|off` | Enable or disable a source plugin |
 | `memlog once <name>` | Run one collection cycle for a source (e.g. `memlog once slack`) |
 | `memlog unread` | List unread messages (same as MCP `get_unread`) |
+| `memlog person slack U123` | Who an account is: the confirmed person and all their accounts across sources (JSON, for other programs) |
+| `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | Ticket keys in a text, messages by filter, conversations, read positions, collect a round now (JSON, for other programs; see `memlog/feed.py`) |
 | `memlog usage` | Report MCP call counts, empty-search rate, and hook injections |
 | `memlog pause 1h` / `memlog resume` | Pause / resume all collection |
 | `memlog forget …` | Permanently delete data for a source / conversation / time range |

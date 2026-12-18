@@ -86,3 +86,54 @@ def test_keys_left_by_older_versions_are_ignored(memlog_env):
     paths.home().mkdir(parents=True, exist_ok=True)
     settings.path().write_text('{"summary_enabled": true, "llm_provider": "copilot", "notifications": false}')
     assert settings.load() == {**settings.DEFAULTS, "notifications": False}
+
+
+def test_fresh_install_enables_default_all_for_cursor_session_and_allows_new_units(memlog_env):
+    from memlog.store import Store
+    from memlog.whitelist import Whitelist
+
+    off = settings.adopt_sources(["claude-session", "cursor-session", "jira", "qqdb", "slack"])
+    assert off == ["qqdb", "slack"]
+    assert settings.source_enabled("cursor-session") is True
+    assert settings.load()["default_all_sources"] == ["claude-session", "cursor-session"]
+
+    w = Whitelist(Store())
+    assert w.allowed_unit("cursor-session", {"id": "/Users/x/code/demo", "name": "code · demo", "kind": "directory"}) == (True, "all")
+    assert w.allowed_unit("slack", {"id": "C1", "name": "general", "kind": "public"})[0] is False
+
+
+def test_upgrade_adds_fresh_cursor_session_to_default_all_without_dropping_existing(memlog_env):
+    import json
+
+    paths.home().mkdir(parents=True, exist_ok=True)
+    settings.path().write_text(json.dumps({
+        "disabled_sources": ["jira", "qqdb"],
+        "default_all_sources": ["claude-session"],
+        "default_dm_sources": ["qqdb"],
+        "notifications": False,
+        "known_sources": ["claude-session", "jira", "qqdb", "slack"],
+    }), encoding="utf-8")
+
+    off = settings.adopt_sources(["claude-session", "cursor-session", "jira", "qqdb", "slack"])
+    assert off == []
+    loaded = settings.load()
+    assert loaded["default_all_sources"] == ["claude-session", "cursor-session"]
+    assert loaded["default_dm_sources"] == ["qqdb"]
+    assert loaded["disabled_sources"] == ["jira", "qqdb"]
+    assert loaded["notifications"] is False
+    assert settings.source_enabled("cursor-session") is True
+
+
+def test_user_disabling_cursor_default_all_is_not_overwritten_on_later_adopt(memlog_env):
+    names = ["claude-session", "cursor-session", "jira", "slack"]
+    settings.adopt_sources(names)
+    assert "cursor-session" in settings.load()["default_all_sources"]
+
+    settings.set_default_all("cursor-session", False)
+    assert settings.load()["default_all_sources"] == ["claude-session"]
+
+    # 后续即使再次 adopt_sources 或新增其他插件，也不应强行把 cursor-session 加回 default_all_sources
+    assert settings.adopt_sources(names) == []
+    assert settings.adopt_sources(names + ["wechat"]) == ["wechat"]
+    assert settings.load()["default_all_sources"] == ["claude-session"]
+

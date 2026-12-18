@@ -22,13 +22,15 @@ def _slack_with_names():
 def test_channel_message_in_thread():
     c = {"id": "C9", "name": "team-chat", "is_private": False}
     m = {"ts": "1792462580.000100", "thread_ts": "1792462000.000001", "user": "U2", "text": "<@U1> 发 UAT 吗"}
-    e = sp.to_event(m, c, me="U1", team="Acme", name_of=_slack_with_names().name, reasons={"mention"})
+    e = sp.to_event(m, c, me="U1", team="Acme", name_of=_slack_with_names().name, reasons={"mention"},
+                    team_id="T01ACME")
     assert e["id"] == "C9:1792462580.000100"
     assert e["conversation"] == {"id": "C9", "name": "team-chat", "kind": "public"}
     assert e["thread_id"] == "C9:1792462000.000001"
     assert e["text"] == "@Rowan Park 发 UAT 吗"
     assert e["actor"] == {"id": "U2", "name": "Kai Xu", "is_me": False}
     assert e["extra"]["reasons"] == ["mention"]
+    assert e["extra"]["team_id"] == "T01ACME"
 
 
 def test_dm_and_bot():

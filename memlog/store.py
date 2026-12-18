@@ -62,15 +62,29 @@ def to_utc(ts: str | None) -> str | None:
 
 def legacy_unit(row) -> str:
     """老事件的采集单元（与插件上报单元的规则一致）。"""
+    from memlog.filters import SESSION_SOURCES
     if row["source"] == "jira":
         return row["conv_id"].split("-", 1)[0]
-    if row["source"] == "claude-session":
+    if row["source"] in SESSION_SOURCES:
         try:
             cwd = json.loads(row["extra"] or "{}").get("cwd")
         except json.JSONDecodeError:
             cwd = None
         return cwd or row["conv_id"]
     return row["conv_id"]
+
+
+def open_readonly() -> sqlite3.Connection:
+    """只读连接：不建表、不迁移、不跑 pragma optimize，daemon 正持有写事务时也能立刻读。
+    库文件还不存在时退回 Store() 初始化一次，避免全新环境下只读命令报错。"""
+    path = paths.db_path()
+    if not path.is_file():
+        s = Store()
+        s.close_thread()
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("pragma query_only = on")
+    return conn
 
 
 class Store:

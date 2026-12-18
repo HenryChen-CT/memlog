@@ -8,6 +8,12 @@ DEFAULTS = {
         # 主动注入（hook）不带这些来源的原文。2026-11-03 用户定：录音、QQ 都放开，名单默认为空
         "exclude_sources": [],
     },
+    "github": {
+        "account": "",
+        "repos": [],
+        "cache_ttl": 120,
+        "timeout": 15,
+    },
 }
 
 

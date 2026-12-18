@@ -21,7 +21,7 @@
 
 | 部分 | 作用 |
 |---|---|
-| **多源采集** | 后台定时运行启用的插件，全部写入本机 SQLite。内置 `claude-session`（全新安装默认开启）、`slack`（按需开启，支持多 workspace）、`jira`、`qqdb`（可选、风险自负）、`murmur`（可选，接会议录音逐字稿和整理稿）。 |
+| **多源采集** | 后台定时运行启用的插件，全部写入本机 SQLite。内置 `claude-session` 和 `cursor-session`（全新安装默认开启，采集 Claude Code 与 Cursor 会话）、`slack`（按需开启，支持多 workspace）、`jira`、`qqdb`（可选、风险自负）、`murmur`（可选，接会议录音逐字稿和整理稿）。 |
 | **混合检索** | 关键词 + 本地向量（可选 Ollama `bge-m3`）混合检索，每条结果带出处：`来源 · 会话 · 发送人 · 时间`。 |
 | **MCP 工具** | 提供 `search_memory`、`get_person`、`get_messages`、`get_day`、`get_topic`、`get_ticket`、`get_todo`、`get_unread`、`get_context`、`list_conversations`、`refresh_sources`、`link_person` 等。 |
 | **主动注入（hook）** | 在 agent 里提到 ticket 号时，自动把相关聊天原文塞进上下文（在 `config.toml` 配 `[refs] prefixes`，或启用 Jira）。 |
@@ -95,9 +95,8 @@ Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙�
 git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器和菜单栏
-.venv/bin/memlog source slack on                      # 启用 Slack 来源（全新安装默认只开 claude-session）
+.venv/bin/memlog source slack on                      # 启用 Slack 来源（全新安装默认只开 agent 会话：claude-session / cursor-session）
 .venv/bin/memlog once slack                           # 第一次读 Slack：钥匙串弹窗点「始终允许」
-.venv/bin/memlog whitelist-default claude-session on  # 采 Claude Code 的 agent 会话（不想采就跳过）
 .venv/bin/memlog install-launchd                      # 后台运行核心和菜单栏
 .venv/bin/memlog install                              # 接进本机的 Claude Code / Cursor / Codex（MCP + hook）
 ```
@@ -116,6 +115,8 @@ zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器
 | `memlog source <name> on\|off` | 启用 / 停用某个数据源插件 |
 | `memlog once <name>` | 立刻采一轮指定来源（如 `memlog once slack`） |
 | `memlog unread` | 列出还没读的消息（和 MCP 的 `get_unread` 一样） |
+| `memlog person slack U123` | 某个账号是谁：已确认的人和他在各来源的全部账号（JSON，给别的程序用） |
+| `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | 认 ticket 号、按条件取消息、列会话、已读位置、马上采一轮（JSON，给别的程序用，见 `memlog/feed.py`） |
 | `memlog usage` | 查看 MCP 调用次数、搜空比例、hook 注入统计 |
 | `memlog pause 1h` / `memlog resume` | 暂停 / 恢复全部采集 |
 | `memlog forget …` | 彻底删除某个来源 / 会话 / 时间段的数据 |

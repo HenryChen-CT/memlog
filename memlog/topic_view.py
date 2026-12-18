@@ -7,6 +7,7 @@ import json
 
 from memlog import replies
 from memlog.context import format_event, local_time
+from memlog.filters import SESSION_SOURCES
 from memlog.session_results import actions_text, all_actions, conclusion
 from memlog.topics import HOW_LABELS, ticket_key, tickets_in, topic_rows
 
@@ -39,7 +40,7 @@ def _timeline(rows, how_of=None) -> tuple[list[str], list[str]]:
     """返回（聊天和 Jira 的行，session 折叠行）。"""
     chat, sessions = [], {}
     for r in rows:
-        if r["source"] == "claude-session":
+        if r["source"] in SESSION_SOURCES:
             sessions.setdefault(r["conv_id"], []).append(r)
             continue
         how = how_of(r) if how_of else r.get("how")
@@ -59,7 +60,7 @@ def _timeline(rows, how_of=None) -> tuple[list[str], list[str]]:
 def _people_and_waiting(db, rows) -> list[str]:
     count: dict[str, int] = {}
     for r in rows:
-        if r["source"] in ("claude-session",) or r.get("is_me"):
+        if r["source"] in SESSION_SOURCES or r.get("is_me"):
             continue
         try:
             if json.loads(r.get("extra") or "{}").get("is_bot"):
@@ -143,7 +144,7 @@ def instant(db, query: str, jira_fn, search_fn=None) -> str:
         if r:
             rows[(r["source"], r["id"])] = dict(r)
     for r in list(rows.values()):
-        if r.get("thread_id") and r["source"] not in ("jira", "claude-session"):
+        if r.get("thread_id") and r["source"] not in ("jira", *SESSION_SOURCES):
             for t in db.execute("select * from events where source=? and conv_id=? and thread_id=?",
                                 (r["source"], r["conv_id"], r["thread_id"])):
                 rows.setdefault((t["source"], t["id"]), dict(t))

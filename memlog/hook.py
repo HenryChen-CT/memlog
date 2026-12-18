@@ -123,8 +123,9 @@ def ticket_context(db, key: str, current_session: str, since_mine: str | None = 
     # 分两步：回复按 (source, conv_id) 走索引取；写成一条关联子查询要 12 秒（2026-10-22 实测）
     # 不主动注入的来源（config [hook] exclude_sources，默认为空）
     human = "coalesce(json_extract(extra, '$.is_bot'), 0) = 0"
+    from memlog.filters import SESSION_SOURCES, session_placeholders
     local = tuple(config.load()["hook"]["exclude_sources"])
-    skip = ("jira", "claude-session", *local)
+    skip = ("jira", *SESSION_SOURCES, *local)
     hits = db.execute(f"select * from events where refs like ? and source not in ({','.join('?' * len(skip))}) "
                       f"and {human}", (like, *skip)).fetchall()
     rows = {(r["source"], r["id"]): r for r in hits}
@@ -142,10 +143,10 @@ def ticket_context(db, key: str, current_session: str, since_mine: str | None = 
     if not chat:
         return ""
     sessions = db.execute(
-        "select conv_id, conv_name, count(*) n, min(ts) a, max(ts) b from events "
-        "where source='claude-session' and refs like ? and conv_id != ? group by conv_id "
+        "select source, conv_id, conv_name, count(*) n, min(ts) a, max(ts) b from events "
+        f"where source in ({session_placeholders()}) and refs like ? and conv_id != ? group by source, conv_id "
         "having n >= ? or conv_name like ? order by b desc limit ?",
-        (like, current_session or "", SESSION_MIN_MENTIONS, f"%{key}%", SESSION_LINES)).fetchall()
+        (*SESSION_SOURCES, like, current_session or "", SESSION_MIN_MENTIONS, f"%{key}%", SESSION_LINES)).fetchall()
     head, tail = [], []
     if jira:
         title = _clip(jira[0]["conv_name"], 90)
@@ -162,7 +163,7 @@ def ticket_context(db, key: str, current_session: str, since_mine: str | None = 
                  for r in sessions]
 
     origin_rows = ([jira[0]] if jira else []) + list(chat) + \
-        [{"source": "claude-session", "conv_kind": "agent-session", "conv_name": r["conv_name"]} for r in sessions]
+        [{"source": r["source"], "conv_kind": "agent-session", "conv_name": r["conv_name"]} for r in sessions]
     origins = f"来源：{source_summary(origin_rows)}"      # 回答时要说清来自哪里（2026-10-22 用户要求）
 
     def render():

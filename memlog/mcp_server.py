@@ -9,7 +9,7 @@ except ModuleNotFoundError:                     # mcp 2.x 把 FastMCP 改名为 
     from mcp.server.mcpserver import MCPServer as FastMCP
 
 from memlog import paths
-from memlog.filters import utc_bound
+from memlog.filters import SESSION_SOURCES, session_placeholders, utc_bound
 from memlog.context import SOURCE_LABELS, event_context, format_event, local_time, render_context, source_label
 from memlog.conversations import (conversation_hint as _conversation_hint, day_hint as _day_hint,
                                   find_conversations as _find_conversations,
@@ -18,6 +18,7 @@ from memlog.conversations import (conversation_hint as _conversation_hint, day_h
 from memlog.deja import deja_ctx
 from memlog.jira_client import JiraClient
 from memlog.judgements import label, lookup, mark
+from memlog.people import SOURCE_ALIASES
 from memlog.search import search_memory as run_search
 from memlog.session_results import actions_text, all_actions, conclusion, turns
 from memlog.store import Store
@@ -29,9 +30,7 @@ DAY_PAGE_SIZE = 40   # get_day 按会话分页时每页条数
 DAY_PREVIEW = 3      # get_day 概览里每个会话显示最近几条
 RANGE_PAGE_SIZE = 100   # get_messages 每页条数
 SESSION_TURNS = 12      # session 概览列最近几轮提问 → 结果
-PREFIXES = set(SOURCE_LABELS) | {"claude-session", "jira", "session"}
-# 同一个应用换过采集方式：旧来源名下找不到时再去新来源找（qq 读屏 → qqdb 本地库）
-SOURCE_ALIASES = {"qq": ("qqdb",), "qqdb": ("qq",)}
+PREFIXES = set(SOURCE_LABELS) | set(SESSION_SOURCES) | {"jira", "session"}
 
 INSTRUCTIONS = """memlog 存的是用户工作里的聊天、ticket 和 agent session 索引。
 问人和事、聊天记录、决定、ticket 背景、某天发生了什么，用 memlog；问代码、报错、实现细节，用 deja。
@@ -92,11 +91,13 @@ def _split(ref: str) -> tuple[str | None, str]:
 
 def _session_overview(db, session_id: str) -> str:
     """只有 session id 时：条数、时间范围、开头和结尾几条；细节请带关键词用 search_memory 定位。"""
-    rows = db.execute("select * from events where source='claude-session' and conv_id=? order by ts, rowid",
-                      (session_id,)).fetchall()
+    rows = db.execute(
+        f"select * from events where source in ({session_placeholders()}) and conv_id=? order by ts, rowid",
+        (*SESSION_SOURCES, session_id)).fetchall()
     if not rows:
         return ""
-    lines = [f"[session · {rows[0]['conv_name']}]（{len(rows)} 条，{local_time(rows[0]['ts'])}～"
+    label_str = SOURCE_LABELS.get(rows[0]["source"], "session")
+    lines = [f"[{label_str} · {rows[0]['conv_name']}]（{len(rows)} 条，{local_time(rows[0]['ts'])}～"
              f"{local_time(rows[-1]['ts'])}）。要找具体内容，请用 search_memory 加关键词（session 层会搜到）。"]
     done = actions_text(all_actions(rows), max_files=10)
     if done:
@@ -126,11 +127,11 @@ def search_memory(query: str, since: str | None = None, until: str | None = None
 
     关键词用空格分开，不要整句提问；中文关键词一次 2～4 个字。关键词必须出现在原文里，概括词（「美国」「那个问题」）
     搜不到不代表没有，结果末尾的「可能相关的会话」就是该去读原文的地方。
-    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / murmur（当面对话录音），
-    指定 source 后不会再混入 agent session（claude-session 除外）；
+    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / cursor-session / session / murmur（当面对话录音），
+    指定 source 后不会再混入 agent session（session / claude-session / cursor-session 除外）；
     person 是发送人姓名或 ID 的一部分；conversation 是会话名或 id，只在这个会话里搜（私聊可以直接写人名）；
-    exclude_sources 是要排除的来源，逗号分隔，如 "claude-session"（只看聊天）。
-    Claude Code 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
+    exclude_sources 是要排除的来源，逗号分隔，如 "claude-session" 或 "session"（只看聊天）。
+    Claude Code 和 Cursor 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
     其他工具的历史不在 memlog，请用 deja。问人和事、决定、ticket 背景用 memlog；
     ticket 当前状态不在这里检索，请用 Jira MCP。
     结果带 [来源 · 会话 · 发送人 · 本地时间]，总长不超过 4KB。
@@ -201,8 +202,10 @@ def _get_context(db, id: str) -> str:
         overview = _session_overview(db, ident)
         if overview:
             return overview
-        # 常见误用：把搜索结果里 claude-session:<消息 id> 的消息 id 当成会话 id（M2 验收第 8 题）
-        msg = db.execute("select * from events where source='claude-session' and id=?", (ident,)).fetchone()
+        # 常见误用：把搜索结果里 claude-session:<消息 id> / cursor-session:<消息 id> 的消息 id 当成会话 id（M2 验收第 8 题）
+        msg = db.execute(
+            f"select * from events where source in ({session_placeholders()}) and id=?",
+            (*SESSION_SOURCES, ident)).fetchone()
         if msg:
             return render_context(event_context(db, msg, radius=SESSION_RADIUS), max_line=SESSION_LINE)
         return deja_ctx(ident) or f"没有找到 session {ident}。"   # memlog 没存的工具才问 deja
@@ -218,7 +221,7 @@ def _get_context(db, id: str) -> str:
     else:
         row = db.execute("select * from events where id=? limit 1", (ident,)).fetchone()
     if row:
-        if row["source"] == "claude-session":   # session 消息很长，只取前后几条并截短
+        if row["source"] in SESSION_SOURCES:   # session 消息很长，只取前后几条并截短
             return render_context(event_context(db, row, radius=SESSION_RADIUS), max_line=SESSION_LINE)
         return render_context(event_context(db, row))
 
@@ -258,7 +261,7 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
     if conversation:
         keys = {(c["source"], c["conv_id"]) for c in _find_conversations(db, conversation)}
         items = [r for (src, cid, name), rs in groups.items() if (conversation in (cid, name) or (src, cid) in keys)
-                 and src != "claude-session" for r in rs]
+                 and src not in SESSION_SOURCES for r in rs]
         if not items:
             return (f"{date} 没有会话「{conversation}」的记录。" + _day_hint(db, groups, conversation, keys)
                     + _uncollected_hint(db, [conversation]))
@@ -274,7 +277,7 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
     lines = [f"{date} 概览（本地时间）。查看某个会话的全部消息：get_day(date, conversation=会话名)"]
     sessions = 0
     for (source, _cid, name), items in groups.items():
-        if source == "claude-session":
+        if source in SESSION_SOURCES:
             sessions += len(items)
             continue
         span = f"{local_time(items[0]['ts'])}～{local_time(items[-1]['ts'])}"
@@ -424,7 +427,8 @@ def list_people(unlinked: bool = True, limit: int = 30) -> str:
     return _clip("\n".join(lines), 12288)
 
 
-REFRESH_ALIASES = {"qq": "qqdb", "session": "claude-session", "agent session": "claude-session"}
+REFRESH_ALIASES = {"qq": "qqdb", "session": SESSION_SOURCES, "agent session": SESSION_SOURCES,
+                   "cursor": "cursor-session"}
 
 
 @mcp.tool()
@@ -432,7 +436,7 @@ REFRESH_ALIASES = {"qq": "qqdb", "session": "claude-session", "agent session": "
 def refresh_sources(source: str | None = None, timeout: int = 120) -> str:
     """立刻采一轮最新数据，等它跑完再返回（不用等下一个采集周期）。
 
-    source 可选 qq / slack / jira / claude-session，不填 = 全部来源一起跑。
+    source 可选 qq / slack / jira / claude-session / cursor-session / session，不填 = 全部来源一起跑。
     平时周期：QQ、Slack 15 分钟，Jira 30 分钟，agent session 5 分钟。需要刚刚发生的消息时先调它，再检索。
     timeout 是最多等多少秒（默认 120），超时的来源会继续在后台跑完。
     """
@@ -440,10 +444,11 @@ def refresh_sources(source: str | None = None, timeout: int = 120) -> str:
     from memlog.plugin import discover
     polls = {m.name for m in discover() if m.kind == "poll"}
     if source:
-        name = REFRESH_ALIASES.get(source.strip().lower(), source.strip().lower())
-        if name not in polls:
+        target = REFRESH_ALIASES.get(source.strip().lower(), source.strip().lower())
+        cand = list(target) if isinstance(target, tuple) else [target]
+        names = [n for n in cand if n in polls]
+        if not names:
             return f"没有可以立即采集的来源「{source}」；可选：{'、'.join(sorted(polls))}。"
-        names = [name]
     else:
         names = sorted(polls)
     if pause.current():

@@ -12,7 +12,7 @@ def test_status_change_and_comment_events():
     issue = {"key": "PRJ-1", "fields": {"summary": "Bug"}, "changelog": {"histories": [
         {"id": "10", "created": "2026-10-20T10:00:00.000+0800",
          "author": {"accountId": "me", "displayName": "Rowan Park"},
-         "items": [{"field": "status", "fromString": "In QA", "toString": "In UAT"}, {"field": "assignee"}]},
+         "items": [{"field": "status", "fromString": "In QA", "toString": "In UAT"}, {"field": "priority"}]},
         {"id": "9", "created": "2026-10-01T10:00:00.000+0800", "author": {"accountId": "x"},
          "items": [{"field": "status", "fromString": "a", "toString": "b"}]},
     ]}}
@@ -154,3 +154,27 @@ def test_run_collects_assigned_tickets_once(monkeypatch, capsys, tmp_path):
     assert len(seen_jql) == 2
     assert [(e["conversation"]["id"], e["conversation"]["unit"]["id"]) for e in events] == \
         [("PRJ-1", "PRJ"), ("SUP-9", "@assigned")]           # PRJ-1 两边都命中，只出一次，归 PRJ
+
+
+def test_assignee_change_event_with_empty_sides():
+    issue = {"key": "PRJ-73", "fields": {"summary": "Review task"}, "changelog": {"histories": [
+        {"id": "20", "created": "2026-10-20T10:00:00.000+0800",
+         "author": {"accountId": "quinn", "displayName": "Quinn Li"},
+         "items": [{"field": "assignee", "fromString": "Quinn Li", "toString": "Rowan Park"}]},
+        {"id": "21", "created": "2026-10-20T10:05:00.000+0800",
+         "author": {"accountId": "quinn", "displayName": "Quinn Li"},
+         "items": [{"field": "assignee", "fromString": None, "toString": "Dana Wu"}]},
+        {"id": "22", "created": "2026-10-20T10:10:00.000+0800",
+         "author": {"accountId": "me", "displayName": "Rowan Park"},
+         "items": [{"field": "assignee", "fromString": "Dana Wu", "toString": ""}]},
+    ]}}
+    evs = jp.events_from_issue(issue, [], since=datetime(2026, 10, 19, tzinfo=timezone.utc), me_id="me")
+    assert [e["id"] for e in evs] == ["PRJ-73:assignee:20", "PRJ-73:assignee:21", "PRJ-73:assignee:22"]
+    assert [e["text"] for e in evs] == [
+        "PRJ-73 经办人：Quinn Li → Rowan Park",
+        "PRJ-73 经办人：无 → Dana Wu",
+        "PRJ-73 经办人：Dana Wu → 无",
+    ]
+    assert evs[0]["actor"] == {"id": "quinn", "name": "Quinn Li", "is_me": False}
+    assert evs[2]["actor"]["is_me"] is True
+

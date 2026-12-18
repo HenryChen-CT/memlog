@@ -3,15 +3,113 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
-from memlog.filters import session_project_excluded as excluded   # 开发 memlog 的会话不进索引
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from memlog.filters import session_project_excluded as excluded   # noqa: E402  开发 memlog 的会话不进索引
 
 ROOT = os.environ.get("MEMLOG_CLAUDE_ROOT") or os.path.expanduser("~/.claude/projects")
 BACKFILL_DAYS = float(os.environ.get("MEMLOG_BACKFILL_DAYS", "1"))
 MAX_CHARS = 8000
-SKIP_PREFIXES = ("<", "Base directory for this skill:")
+SKIP_PREFIXES = (
+    "<",
+    "Base directory for this skill:",
+    "This session is being continued from a previous conversation",
+    "[Your SOUL.md was updated",
+    "Look around: find what is waiting on your owner",
+    "Name this chat from the user's first request.",
+    "[Your previous response had no visible output.",
+    "[Request interrupted by user",
+    "## Page contract — read before your first publish",
+)
+# Slack 转发正文常以 <https://...|...> 或 <@U...|name> 开头，不是 Claude 的 <system-reminder> 类标签
+SLACK_ANGLE_PREFIXES = ("<http://", "<https://", "<@", "<#", "<mailto:")
+
+
+def is_skipped(text: str) -> bool:
+    """整条跳过的系统提示 / 标记（采集和一次性清理共用同一套判断）。"""
+    if not text:
+        return True
+    if text.startswith("<"):
+        return not text.startswith(SLACK_ANGLE_PREFIXES)
+    return text.startswith(SKIP_PREFIXES)
+SKILL_EXPAND_RE = re.compile(r"^# /[^\s]+ —")
+ORCA_MAIL_RE = re.compile(r"(?:^|\n)(────\s*From:.*)", re.S)
+ORCA_SLACK_HEADER_RE = re.compile(
+    r"(?:^|\n)(\[Orca:\s*Slack\s*·[^\n]+\])"
+)
+ORCA_SLACK_FROM_RE = re.compile(r"from\s+<@[^|>\s]+\|([^>]+)>")
+ORCA_SLACK_MSG_RE = re.compile(r"\[Orca:\s*their message\]\s*\n<<<\n([\s\S]*?)\n>>>")
+ORCA_ORCH_MSG_RE = re.compile(r"^You have \d+ orchestration message", re.I)
+ORCA_WORKER_PREFIX = "You are working inside Orca"
+ORCA_BLOCK_RE = re.compile(
+    r"(?:^|\n\n)(?:\[(?:Orca|Your |[^\]\n]{1,60}:)[\s\S]*?(?:\]|>>>)|<<<[\s\S]*?>>>)(?=\n\n|\Z)"
+)
+ORCA_SILENT_TAIL = "NO_REPLY to stay silent. If your owner needs a message, write it without the marker."
+ORCA_NO_MSG_TAIL = "They mentioned you with no message:"
+
+
+def _parse_orca_slack(text: str) -> tuple[str | None, dict | None]:
+    """解析 Orca 转发到 bot 会话里的 Slack 消息（可能前面还套了其它 [Orca: ...] 注入或 thread 上下文）。"""
+    headers = list(ORCA_SLACK_HEADER_RE.finditer(text))
+    if not headers:
+        return None, None
+    # 多条合并时取最后一条主头；若有多个 [Orca: their message] 块则拼起来
+    last_header = headers[-1].group(1)
+    is_owner = "not your owner" not in last_header
+    msgs = [m.group(1).strip() for m in ORCA_SLACK_MSG_RE.finditer(text) if m.group(1).strip()]
+    if not msgs:
+        return None, None
+    body = "\n\n".join(msgs)
+    if is_owner:
+        return body, {"id": "me", "name": "我", "is_me": True}
+    fm = ORCA_SLACK_FROM_RE.search(last_header)
+    name = fm.group(1).strip() if fm else "Orca"
+    return body, {"id": "orca", "name": name or "Orca", "is_me": False}
+
+
+def clean_user_text(text: str) -> tuple[str | None, dict | None]:
+    """去掉 Orca 注入到用户消息前面的系统提示，返回 (清理后的正文, actor)。
+
+    actor 为 None 表示跳过不存。
+    """
+    if SKILL_EXPAND_RE.match(text):
+        return None, None
+    if ORCA_ORCH_MSG_RE.match(text):
+        return None, None
+    if text.startswith(ORCA_WORKER_PREFIX):
+        return text, {"id": "orca", "name": "Orca", "is_me": False}
+    if text.startswith("──── From:") or text.startswith("────\tFrom:"):
+        return text, {"id": "orca", "name": "Orca", "is_me": False}
+    if not text.startswith("[Orca") and not text.startswith("[Your MEMORY.md"):
+        return text, {"id": "me", "name": "我", "is_me": True}
+    if "[Orca: Slack" in text:
+        body, actor = _parse_orca_slack(text)
+        return (body, actor) if body else (None, None)
+    m = ORCA_MAIL_RE.search(text)
+    if m:
+        return m.group(1).strip(), {"id": "orca", "name": "Orca", "is_me": False}
+    last_end = -1
+    for m in ORCA_BLOCK_RE.finditer(text):
+        last_end = m.end()
+    if last_end == -1:
+        return None, None
+    tail = text[last_end:].strip()
+    if not tail or tail.endswith(ORCA_SILENT_TAIL) or tail.startswith(ORCA_NO_MSG_TAIL):
+        return None, None
+    if tail.startswith("Look around: find what is waiting on your owner"):
+        return None, None
+    if tail.startswith("## First run\n"):
+        if tail.endswith("Start your first-run setup."):
+            return None, None
+        parts = tail.split("\n\n")
+        if len(parts) >= 3:
+            return "\n\n".join(parts[2:]).strip(), {"id": "me", "name": "我", "is_me": True}
+        return None, None
+    return tail, {"id": "me", "name": "我", "is_me": True}
 
 
 def emit(obj):
@@ -113,19 +211,24 @@ def to_event(o, project):
     if o.get("type") not in ("user", "assistant") or o.get("isSidechain"):
         return None
     text = text_of((o.get("message") or {}).get("content")).strip()
-    if not text or text.startswith(SKIP_PREFIXES):
+    if is_skipped(text):
         return None
     if excluded(o.get("cwd") or ""):     # 会话开在别处、后来进入 memlog 仓库工作的部分也不采
         return None
     branch = o.get("gitBranch") or ""
-    me = o["type"] == "user"
+    if o["type"] == "user":
+        text, actor = clean_user_text(text)
+        if not text or actor is None:
+            return None
+    else:
+        actor = {"id": "agent", "name": "agent", "is_me": False}
     return {
         "id": o["uuid"],
         "conversation": {"id": o["sessionId"], "name": session_name(o.get("cwd"), branch, project),
                          "kind": "agent-session",
                          "unit": unit_of(o.get("cwd"), o["sessionId"])},
         "ts": datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).isoformat(),
-        "actor": {"id": "me" if me else "agent", "name": "我" if me else "agent", "is_me": me},
+        "actor": actor,
         "text": text[:MAX_CHARS],
         "thread_id": o["sessionId"],
         "capture": "file",

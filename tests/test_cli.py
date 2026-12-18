@@ -15,6 +15,18 @@ def test_forget_dry_run_and_real(memlog_env, capsys):
     assert Store().get("qq", "m1") is None
 
 
+def test_person_command_prints_json(memlog_env, capsys):
+    s = Store()
+    s.upsert(parse_event({"id": "m1", "conversation": {"id": "D1", "name": "Quinn Li", "kind": "dm"},
+                          "ts": "2026-10-20T03:00:00+00:00", "actor": {"id": "U1", "name": "Quinn Li"}, "text": "x"},
+                         source="slack"))
+    assert main(["person", "slack", "U1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["name"], out["status"], out["accounts"][0]["actor_id"]) == ("Quinn Li", "confirmed", "U1")
+    assert main(["person", "qq", "u_nobody"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "unknown"
+
+
 def test_status_runs(memlog_env, capsys):
     assert main(["status"]) == 0
 
@@ -88,3 +100,20 @@ def test_whitelist_default_command(memlog_env):
     assert main(["whitelist-default", "qqdb", "on", "--dm"]) == 0
     assert settings.load()["default_dm_sources"] == ["qqdb"]
     assert settings.load()["default_all_sources"] == []
+
+
+def test_topic_command_prints_json(memlog_env, capsys):
+    from memlog import paths
+    paths.home().mkdir(parents=True, exist_ok=True)
+    (paths.home() / "config.toml").write_text('[refs]\nprefixes = ["PRJ"]\n')
+    s = Store()
+    s.upsert(parse_event({"id": "s1", "conversation": {"id": "C1", "name": "dev", "kind": "public"},
+                          "ts": "2026-12-10T08:00:00+00:00", "actor": {"id": "U1", "name": "Quinn"},
+                          "text": "PRJ-7 开始看", "thread_id": "t1"}, source="slack"))
+    s.upsert(parse_event({"id": "s2", "conversation": {"id": "C1", "name": "dev", "kind": "public"},
+                          "ts": "2026-12-10T08:01:00+00:00", "actor": {"id": "U2", "name": "Dana"},
+                          "text": "收到", "thread_id": "t1"}, source="slack"))
+    assert main(["topic", "PRJ-7", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [(e["id"], e["how"]) for e in out] == [("s1", "direct"), ("s2", "thread")]
+

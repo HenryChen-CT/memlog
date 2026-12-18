@@ -5,6 +5,7 @@
 """
 import json
 
+from memlog.filters import SESSION_SOURCES, session_placeholders
 from memlog.refs import KEY_RE, known_prefixes
 
 HOW_LABELS = {"direct": "直接提到", "thread": "同 thread"}
@@ -31,11 +32,14 @@ def topic_rows(db, key: str, max_threads: int = 30) -> list[dict]:
     for r in db.execute("select * from events where refs like ?", (f'%"{key}"%',)):
         add(r, "direct")
     # 专门做这个 ticket 的 worktree / 分支会话：正文不一定写 ticket 号，会话名里有（prj-108-bug-…）
-    for r in db.execute("select * from events where source='claude-session' and conv_name like ?", (f"%{key}%",)):
+    for r in db.execute(
+        f"select * from events where source in ({session_placeholders()}) and conv_name like ?",
+        (*SESSION_SOURCES, f"%{key}%"),
+    ):
         add(r, "direct")
     # 同 thread 展开：thread 里任一条提到 ticket，整个 thread 都带上（议题 3）
     threads = {(r["source"], r["conv_id"], r["thread_id"]) for r in rows.values()
-               if r.get("thread_id") and r["source"] not in ("jira", "claude-session")}
+               if r.get("thread_id") and r["source"] not in ("jira", *SESSION_SOURCES)}
     for source, conv, thread in list(threads)[:max_threads]:
         for r in db.execute("select * from events where source=? and conv_id=? and thread_id=?",
                             (source, conv, thread)):

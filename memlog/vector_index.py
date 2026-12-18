@@ -18,6 +18,7 @@
 import fcntl
 import json
 import os
+import sqlite3
 
 import numpy as np
 
@@ -116,8 +117,13 @@ class VectorIndex:
             tmp.write_bytes(data)
             os.replace(tmp, path)
         self._write_meta({"model": self.model, "dim": dim, "count": n, "watermark": top})
-        self.db.execute("delete from embedding_log where seq <= ?", (top,))
-        self.db.commit()
+        # 只读连接或库正被写锁占用时跳过清理日志，留给下次可写连接顺手清
+        if not self.db.execute("pragma query_only").fetchone()[0]:
+            try:
+                self.db.execute("delete from embedding_log where seq <= ?", (top,))
+                self.db.commit()
+            except sqlite3.OperationalError:
+                pass
 
     def refresh(self) -> None:
         """把 embeddings 表的新变更追加进索引；没有索引或失效行太多时整份重建。"""

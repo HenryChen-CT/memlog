@@ -70,6 +70,25 @@ def test_reject_removes_from_person_and_stops_suggesting(memlog_env):
     assert suggest(s.db) == [] and pending(s.db) == [] and unlinked(s.db) == []
 
 
+def test_lookup_answers_who_an_account_is_for_other_programs(memlog_env):
+    from memlog.people import lookup
+    s = Store()
+    s.upsert(ev("s1", "slack", "Quinn Li", conv="C1", kind="private", actor_id="U1"))
+    s.upsert(ev("q1", "qqdb", "quinn", actor_id="u_quinn"))
+    s.upsert(ev("q2", "qqdb", "路人", actor_id="u_x"))
+    assert lookup(s.db, "qq", "u_quinn")["status"] == "unknown"             # 还没建议、没确认
+    suggest(s.db)
+    assert lookup(s.db, "qq", "u_quinn") == {"person_id": None, "name": None, "status": "suggested",
+                                             "accounts": [], "suggested": "Quinn Li"}
+    link(s.db, "qqdb", "u_quinn", "Quinn Li")
+    got = lookup(s.db, "qq", "u_quinn")                                      # 别的程序叫 qq，memlog 里是 qqdb
+    assert (got["name"], got["status"]) == ("Quinn Li", "confirmed")
+    assert {(a["source"], a["actor_id"]) for a in got["accounts"]} == {("slack", "U1"), ("qqdb", "u_quinn")}
+    assert lookup(s.db, "slack", "U1")["person_id"] == got["person_id"]
+    link(s.db, "qqdb", "u_x", None)
+    assert lookup(s.db, "qqdb", "u_x")["status"] == "rejected"
+
+
 def test_link_to_someone_without_slack_creates_a_person(memlog_env):
     s = Store()
     s.upsert(ev("q1", "qqdb", "YI", actor_id="u_yi"))

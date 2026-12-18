@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from memlog.context import SOURCE_LABELS, event_team, format_event, label_for, local_time
-from memlog.filters import SOURCE_GROUPS, event_where, utc_bound
+from memlog.filters import SESSION_SOURCES, SOURCE_GROUPS, event_where, session_placeholders, utc_bound
 from memlog.query import terms
 
 # 同一个 kind 在不同来源含义不同：Slack 的 private 是私有频道，QQ / 微信的 private 才是私聊
@@ -71,7 +71,7 @@ def conversation_hint(db, conversation: str) -> str:
     return ("相近的会话：" + "、".join(tips) + "。") if tips else ""
 
 
-UNCOLLECTED_SKIP = ("claude-session", "jira")   # 单元是项目目录 / Jira 项目，不是「某个群里有人说了话」
+UNCOLLECTED_SKIP = (*SESSION_SOURCES, "jira")   # 单元是项目目录 / Jira 项目，不是「某个群里有人说了话」
 UNCOLLECTED_SHOWN = 3
 
 
@@ -133,13 +133,13 @@ def day_hint(db, groups: dict, conversation: str, keys) -> str:
     for source, conv_id in dict.fromkeys(keys):
         last = db.execute("select conv_name, ts, extra from events where source = ? and conv_id = ? "
                           "order by ts desc limit 1", (source, conv_id)).fetchone()
-        if last and source != "claude-session":
+        if last and source not in SESSION_SOURCES:
             parts.append(f"「{last['conv_name']}」（{label_for(source, event_team(last))}）当天没有消息，"
                          f"最近一条在 {local_time(last['ts'])}。")
     q_tokens = _tokens(q)
     found = []
     for (source, conv_id, name), rows in groups.items():
-        if source == "claude-session" or (source, conv_id) in keys:
+        if source in SESSION_SOURCES or (source, conv_id) in keys:
             continue
         lname = name.lower().removeprefix("dm:")
         by_name = len(lname) >= MIN_TERM and (q in lname or lname in q)
@@ -185,19 +185,19 @@ def _line(c: dict) -> str:
 
 def candidate_conversations(db, query: str, person: str | None = None, source: str | None = None) -> list[dict]:
     """查询里的词（或 person）正好是某个会话的名字时，这个会话很可能就是要找的原文所在。
-    claude-session 不算：agent 会话的名字是项目目录，对「找人说过什么」没有帮助。"""
+    agent session 不算：agent 会话的名字是项目目录，对「找人说过什么」没有帮助。"""
     keys = []
     names = [t for t in terms(query) if len(t) >= MIN_TERM] + ([person] if person else [])
     group = SOURCE_GROUPS.get(source, (source,)) if source else None
     for name in names:
         rows = db.execute(
-            "select source, conv_id from conversations where lower(name) like ? and source != 'claude-session'",
-            (f"%{name.strip().lower()}%",)).fetchall()
+            f"select source, conv_id from conversations where lower(name) like ? and source not in ({session_placeholders()})",
+            (f"%{name.strip().lower()}%", *SESSION_SOURCES)).fetchall()
         keys += [(r["source"], r["conv_id"]) for r in rows if not group or r["source"] in group]
     if person:
         keys += [(c["source"], c["conv_id"]) for c in find_conversations(db, person)
                  if not group or c["source"] in group]
-    keys = [k for k in keys if k[0] != "claude-session"]
+    keys = [k for k in keys if k[0] not in SESSION_SOURCES]
     return _conv_stats(db, keys)[:CANDIDATES]
 
 
@@ -222,12 +222,12 @@ def list_conversations(db, source: str | None = None, person: str | None = None,
         group = SOURCE_GROUPS.get(source, (source,)) if source else None
         rows = db.execute("select source, conv_id from conversations").fetchall()
         keys = [(r["source"], r["conv_id"]) for r in rows
-                if (group and r["source"] in group) or (not group and r["source"] != "claude-session")]
+                if (group and r["source"] in group) or (not group and r["source"] not in SESSION_SOURCES)]
     if source and person:
         group = SOURCE_GROUPS.get(source, (source,))
         keys = [k for k in keys if k[0] in group]
     elif person:
-        keys = [k for k in keys if k[0] != "claude-session"]
+        keys = [k for k in keys if k[0] not in SESSION_SOURCES]
     stats = _conv_stats(db, keys)
     if since:
         lo = utc_bound(since)
@@ -274,7 +274,7 @@ def person_messages(db, person: str, days: int = 7, since: str | None = None) ->
     dms = [c for c in find_conversations(db, person)]
     dm_keys = [(c["source"], c["conv_id"]) for c in dms]
     for source, conv_id in dm_keys:
-        if source == "claude-session":
+        if source in SESSION_SOURCES:
             continue
         for r in db.execute("select rowid, * from events where source = ? and conv_id = ? and ts >= ?",
                             (source, conv_id, lo)):

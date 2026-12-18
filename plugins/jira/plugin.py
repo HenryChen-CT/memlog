@@ -86,10 +86,17 @@ def events_from_issue(issue, comments, since, me_id, unit=None):
         if created < since:
             continue
         for item in h["items"]:
-            if item.get("field") == "status":
+            field = item.get("field")
+            if field == "status":
                 out.append({"id": f"{key}:status:{h['id']}", "conversation": conv, "ts": created.isoformat(),
                             "actor": actor(h.get("author", {})), "thread_id": key,
                             "text": f"{key} 状态：{item.get('fromString')} → {item.get('toString')}"})
+            elif field == "assignee":
+                old = item.get("fromString") or "无"
+                new = item.get("toString") or "无"
+                out.append({"id": f"{key}:assignee:{h['id']}", "conversation": conv, "ts": created.isoformat(),
+                            "actor": actor(h.get("author", {})), "thread_id": key,
+                            "text": f"{key} 经办人：{old} → {new}"})
     for c in comments:
         updated = parse_ts(c["updated"])
         if updated < since:
