@@ -131,6 +131,11 @@ def main(argv=None) -> int:
     rq = sub.add_parser("refresh", help="请核心马上采一轮并等它跑完（JSON，给别的程序用）")
     rq.add_argument("source", help="slack / qq")
     rq.add_argument("--force", action="store_true", help="一分钟内查过也重查")
+    gl = sub.add_parser("glossary", help="提取近期高频术语与常见人名（JSON，给 Murmur 等外部程序用）")
+    gl.add_argument("--days", type=int, default=60, help="扫描最近多少天的历史（默认 60）")
+    gl.add_argument("--limit", type=int, default=100, help="最多返回多少个术语（默认 100）")
+    gl.add_argument("--people-limit", type=int, default=30, help="最多返回多少个人名（默认 30）")
+    gl.add_argument("--text-file", help="可选：待整理文本路径，传 - 从标准输入读，用于补充同主题术语")
     us = sub.add_parser("usage", help="使用报告：MCP 调用次数、搜空比例、hook 注入")
     us.add_argument("--days", type=int, default=7)
     ev = sub.add_parser("eval-search", help="检索回归：冻结快照上重放真实查询，和基线比较（改检索前后跑）")
@@ -214,7 +219,7 @@ def main(argv=None) -> int:
                 print(build(db, source=args.source, per_conv=args.per_conversation, refresh=not args.no_refresh))
         finally:
             db.close()
-    elif args.cmd in ("person", "refs", "events", "topic", "ticket", "pr", "conversations", "search", "read-state", "refresh"):
+    elif args.cmd in ("person", "refs", "events", "topic", "ticket", "pr", "conversations", "search", "read-state", "refresh", "glossary"):
         import json
         from memlog import feed
         if args.cmd == "refs":
@@ -250,6 +255,14 @@ def main(argv=None) -> int:
                                   until=args.until, source=args.source, exclude=args.exclude, limit=args.limit)
             elif args.cmd == "read-state":
                 out = feed.read_state(db, args.source)
+            elif args.cmd == "glossary":
+                from memlog import glossary
+                text = None
+                if args.text_file == "-":
+                    text = sys.stdin.read()
+                elif args.text_file:
+                    text = Path(args.text_file).read_text(encoding="utf-8", errors="replace")
+                out = glossary.build(db, text=text, days=args.days, limit=args.limit, people_limit=args.people_limit)
             else:
                 out = feed.refresh(db, args.source, force=args.force)
         finally:
