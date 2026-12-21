@@ -176,6 +176,25 @@ def test_format_event_images_flag(memlog_env, tmp_path):
     assert format_event(row(s, "c-2", source="qqdb"), images=True).endswith(f"[图片] 〔原图 {img}〕")
     assert format_event(row(s, "c-3", source="qqdb"), images=True).endswith("[图片]")
 
+
+def test_slack_image_paths_and_render_context_images_flag(memlog_env, tmp_path):
+    from memlog.context import image_paths, render_context
+    img = tmp_path / "F_SLK_1.png"
+    img.write_bytes(b"png")
+    s = Store()
+    s.upsert(parse_event({
+        "id": "C1:1.0",
+        "conversation": {"id": "C1", "name": "team-chat", "kind": "public"},
+        "ts": "2026-10-19T09:00:00+00:00",
+        "actor": {"id": "U2", "name": "Kai"},
+        "text": "看下\n[图片 OCR] 部署成功",
+        "attachments": [{"type": "image", "file_id": "F_SLK_1", "local_path": str(img), "width": 800, "height": 600}],
+    }, source="slack"))
+    r = row(s, "C1:1.0", source="slack")
+    assert image_paths(r) == [str(img)]
+    assert "〔原图" not in render_context([r])
+    assert f"〔原图 {img}〕" in render_context([r], images=True)
+
 def test_window_ties_on_order_key_and_edges(memlog_env):
     # 只查前后几条（不再整段读出）：同一 order_key / ts 按 rowid 排，会话两端不越界
     s = Store()

@@ -110,8 +110,7 @@ class Health:
         return n
 
     def write_status_page(self, counts: dict[str, int] | None = None) -> None:
-        """Obsidian 里的状态页。表格内容没变就不写：原来每分钟重写一次（只有「更新于」那行在变），
-        Obsidian 跟着每分钟重新读一遍这个文件。"""
+        """本地 Markdown 状态页。表格内容没变就不写：避免每分钟只因为「更新于」时间变化而重复落盘。"""
         counts = self.today_counts() if counts is None else counts
         rows = {r["plugin"]: r for r in self.store.health()}
         head = ["# memlog 状态", "", f"更新于 {datetime.now().strftime('%Y-%m-%d %H:%M')}", ""]

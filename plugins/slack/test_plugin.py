@@ -868,13 +868,16 @@ def test_network_error_while_validating_keeps_the_cache(tmp_path, monkeypatch):
 
 
 def test_files_are_marked_in_text():
-    # 11-04：只发截图的消息原来存成空正文，秘书当成机器人卡片跳过了
+    # 11-04：只发截图的消息原来存成空正文，秘书当成机器人卡片跳过了；多图逐张展示以对齐 attachments 与原图路径
     m = {"ts": "1.0", "user": "U2", "text": "",
-         "files": [{"mimetype": "image/png", "name": "a.png"}, {"mimetype": "image/jpeg"},
+         "files": [{"id": "F1", "mimetype": "image/png", "name": "a.png", "original_w": 800, "original_h": 600},
+                   {"id": "F2", "mimetype": "image/jpeg", "original_w": 800, "original_h": 600},
                    {"mimetype": "application/pdf", "name": "spec.pdf"}, {"mode": "tombstone"}]}
-    assert sp.file_marks(m) == "[图片 ×2] [文件 spec.pdf]"
+    assert sp.file_marks(m) == "[图片]\n[图片]\n[文件 spec.pdf]"
     ev = sp.to_event(m, {"id": "D1", "is_im": True, "user": "U2"}, "U1", "Acme", lambda u: "Kai", set())
-    assert ev["text"] == "[图片 ×2] [文件 spec.pdf]"
+    assert ev["text"] == "[图片]\n[图片]\n[文件 spec.pdf]"
+    assert len(ev["attachments"]) == 2
+    assert ev["attachments"][0]["file_id"] == "F1" and ev["attachments"][0]["type"] == "image"
     ev = sp.to_event({**m, "text": "看下这个", "files": m["files"][:1]}, {"id": "D1", "is_im": True, "user": "U2"},
                      "U1", "Acme", lambda u: "Kai", set())
     assert ev["text"] == "看下这个\n[图片]"

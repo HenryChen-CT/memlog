@@ -9,7 +9,8 @@ from pathlib import Path
 
 SOURCE_LABELS = {
     "slack": "Slack", "qq": "QQ", "qqdb": "QQ", "wechat": "微信",
-    "claude-session": "session", "cursor-session": "Cursor", "jira": "Jira", "murmur": "Murmur",
+    "claude-session": "session", "cursor-session": "Cursor", "copilot-session": "Copilot",
+    "jira": "Jira", "murmur": "Murmur",
 }
 
 
@@ -337,7 +338,11 @@ def _find_qq_image(att: dict, roots=QQ_ROOTS, ts: str | None = None) -> Path | N
 
 
 def image_paths(row, roots=QQ_ROOTS) -> list[str]:
-    """事件里图片附件在本机的原图路径（按顺序，找不到的跳过）。"""
+    """事件里图片附件在本机的原图路径（按顺序，找不到的跳过）。
+
+    优先直接用附件里记录的、且磁盘上存在的 ``local_path``（Slack 与部分 QQ 事件）；
+    仅在缺 ``local_path`` 且有 32 位 ``md5`` 时才退回 QQ 本地目录扫描。
+    """
     try:
         atts = json.loads(_get(row, "attachments") or "[]")
     except (TypeError, ValueError):
@@ -349,7 +354,13 @@ def image_paths(row, roots=QQ_ROOTS) -> list[str]:
             continue
         if min(att.get("width") or MIN_SIDE, att.get("height") or MIN_SIDE) < MIN_SIDE:
             continue
-        hit = _find_qq_image(att, roots, ts=ts)
+        local = att.get("local_path")
+        if local and "/Emoji/" not in local and Path(local).is_file():
+            hit = Path(local)
+        elif att.get("md5"):
+            hit = _find_qq_image(att, roots, ts=ts)
+        else:
+            hit = None
         if hit and hit.suffix.lower() != ".gif":
             out.append(str(hit))
     return out
@@ -418,9 +429,12 @@ def event_context(db, row, radius: int = 3) -> list[dict]:
     return [dict(r) for r in reversed(before)] + [dict(target)] + [dict(r) for r in after]
 
 
-def render_context(rows, max_line: int | None = None) -> str:
-    """max_line：每行最多多少字（agent session 单条消息可能有几千字）。"""
-    return "\n".join(format_event(r)[:max_line] if max_line else format_event(r) for r in rows)
+def render_context(rows, max_line: int | None = None, images: bool = False) -> str:
+    """max_line：每行最多多少字（agent session 单条消息可能有几千字）。images=True 时附带〔原图 路径〕。"""
+    return "\n".join(
+        format_event(r, images=images)[:max_line] if max_line else format_event(r, images=images)
+        for r in rows
+    )
 
 
 # 「这条结论来自哪里」的自然语言说法：回答时要能说出「QQ 与 kai 的私聊」「Slack #team-chat」，
@@ -450,6 +464,8 @@ def source_phrase(row) -> str:
         return f"agent session「{name}」"
     if source == "cursor-session":
         return f"Cursor session「{name}」"
+    if source == "copilot-session":
+        return f"Copilot session「{name}」"
     return f"{SOURCE_LABELS.get(source, source)}「{name}」"
 
 

@@ -26,7 +26,7 @@ Collects your work chats, meeting transcripts, tickets, and agent sessions into 
 | **MCP tools** | Exposes `search_memory`, `get_person`, `get_messages`, `get_day`, `get_topic`, `get_ticket`, `get_todo`, `get_unread`, `get_context`, `list_conversations`, `refresh_sources`, `link_person`, and more. |
 | **Proactive injection (hook)** | Mentioning a ticket key in your agent automatically injects related chat context (configured via `[refs] prefixes` in `config.toml` or Jira). |
 | **One-command wiring** | `memlog install` registers the MCP server and hooks for Claude Code, Cursor, and Codex; `memlog uninstall` removes them. |
-| **Menu bar & whitelist** | Menu bar app for source health, unread messages, whitelist toggles, settings, and pause/resume; whitelist is also synced to `~/memlog-vault/memlog/白名单.md`. |
+| **Menu bar & whitelist** | Minimal native menu bar panel for source health, source toggles, retry, pause/resume, alert notifications, quick search, and per-source inline scope controls (all / related / off / block, plus `@me` exception); whitelist is also synced to `~/memlog-vault/memlog/白名单.md`. |
 
 ## Everyday usage
 
@@ -61,7 +61,7 @@ Using `plugins/slack` or `plugins/murmur` as a reference, you can simply tell yo
 
 ## Where the data goes
 
-- **Stays on your Mac**: SQLite lives in `~/Library/Application Support/memlog/`, and the whitelist/Markdown files live in `~/memlog-vault/` (override with `MEMLOG_HOME` and `MEMLOG_VAULT`). `~/memlog-vault/` is an ordinary folder laid out like an Obsidian vault — nice in Obsidian, completely usable without it.
+- **Stays on your Mac**: SQLite lives in `~/Library/Application Support/memlog/`, and the local whitelist/Markdown files live in `~/memlog-vault/` (override with `MEMLOG_HOME` and `MEMLOG_VAULT`). `~/memlog-vault/` is a plain folder you can open or edit with any text or Markdown editor — no specific note app required.
 - **Local semantic search**: runs `bge-m3` via local [Ollama](https://ollama.com) and never leaves your machine; falls back to keyword search if Ollama is not installed.
 - **No background cloud LLM**: no automatic summarizing or classification. Summarizing happens only when your agent reads raw context during a conversation, at which point the retrieved text goes to that agent's model.
 

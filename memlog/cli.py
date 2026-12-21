@@ -62,6 +62,11 @@ def main(argv=None) -> int:
                         help="一次性清理 claude-session 旧记录里的注入文本（复用采集规则，真跑前自动备份）")
     ci.add_argument("--dry-run", action="store_true", help="只统计受影响条数，不写库也不备份")
     ci.add_argument("--json", action="store_true", help="以 JSON 输出统计结果")
+    bsi = sub.add_parser("backfill-slack-images",
+                         help="补采白名单内最近 N 天 Slack 历史图片（下载原图 + Vision OCR 并写回库）")
+    bsi.add_argument("--days", type=int, default=30, help="往前补采多少天（默认 30）")
+    bsi.add_argument("--dry-run", action="store_true", help="只查库统计待补采会话与事件数，不调网络不写库")
+    bsi.add_argument("--json", action="store_true", help="以 JSON 输出统计结果")
     wl = sub.add_parser("whitelist", help="勾选 / 取消某个 QQ、微信会话（菜单栏调用）")
     wl.add_argument("source")
     wl.add_argument("conversation", help="采集单元 id（聊天源就是会话 id；Jira 是项目前缀）")
@@ -94,6 +99,8 @@ def main(argv=None) -> int:
     evs.add_argument("--source", required=True, help="来源，逗号分隔：qq,slack")
     evs.add_argument("--id", dest="event_id", help="精确取某一条消息（返回 0 或 1 条的数组）")
     evs.add_argument("--seen-after", help="入库时间晚于这个（读新消息用，补采的旧消息也取得到）")
+    evs.add_argument("--updated-after", help="更新时间晚于这个（有效 ISO 时间；读新增及编辑 / 晚到 OCR 更新用，不能与 --newest-first 同用）")
+    evs.add_argument("--updated-after-key", help="与 --updated-after 同用，格式 <source>:<id>，用于同时间戳跨页续读")
     evs.add_argument("--after", help="消息时间晚于这个")
     evs.add_argument("--before", help="消息时间早于这个")
     evs.add_argument("--conversation", help="会话 id 或名字")
@@ -123,7 +130,7 @@ def main(argv=None) -> int:
     se.add_argument("query", nargs="?", default="-", help="不给或写 - 就从标准输入读")
     se.add_argument("--since", help="ISO 时间或日期")
     se.add_argument("--until", help="ISO 时间或日期")
-    se.add_argument("--source", help="只要这些来源，逗号分隔：claude-session / cursor-session / session / slack / qq …")
+    se.add_argument("--source", help="只要这些来源，逗号分隔：claude-session / cursor-session / copilot-session / session / slack / qq …")
     se.add_argument("--exclude", default="", help="排除这些来源，逗号分隔")
     se.add_argument("--limit", type=int, default=20)
     rs = sub.add_parser("read-state", help="每个会话读到哪了 + Dock 角标给的下限（JSON，给别的程序用）")
@@ -240,10 +247,16 @@ def main(argv=None) -> int:
                 from memlog.people import lookup, lookup_name
                 out = lookup_name(db, args.name) if args.name else lookup(db, args.source, args.actor_id)
             elif args.cmd == "events":
-                out = feed.events(db, args.source, seen_after=args.seen_after, after=args.after, before=args.before,
-                                  conversation=args.conversation, dm=args.dm,
-                                  mine=True if args.mine else False if args.theirs else None,
-                                  limit=args.limit, newest_first=args.newest_first, event_id=args.event_id)
+                try:
+                    out = feed.events(db, args.source, seen_after=args.seen_after, updated_after=args.updated_after,
+                                      updated_after_key=args.updated_after_key,
+                                      after=args.after, before=args.before,
+                                      conversation=args.conversation, dm=args.dm,
+                                      mine=True if args.mine else False if args.theirs else None,
+                                      limit=args.limit, newest_first=args.newest_first, event_id=args.event_id)
+                except ValueError as e:
+                    print(str(e), file=sys.stderr)
+                    return 2
             elif args.cmd == "topic":
                 out = feed.topic(db, args.key, after=args.after, limit=args.limit)
             elif args.cmd == "ticket":
@@ -324,6 +337,15 @@ def main(argv=None) -> int:
         import json
         from memlog.clean_injected import clean_injected, format_report
         res = clean_injected(dry_run=args.dry_run)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+        else:
+            print(format_report(res))
+        return 0
+    elif args.cmd == "backfill-slack-images":
+        import json
+        from memlog.slack_backfill import backfill_slack_images, format_report
+        res = backfill_slack_images(days=args.days, dry_run=args.dry_run)
         if args.json:
             print(json.dumps(res, ensure_ascii=False))
         else:

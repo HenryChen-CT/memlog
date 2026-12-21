@@ -41,6 +41,7 @@ def event_dict(row) -> dict:
     extra = _json(row["extra"], {})
     is_session = row["source"] in SESSION_SOURCES
     return {"source": row["source"], "id": row["id"], "ts": row["ts"], "first_seen": row["first_seen"],
+            "updated_at": row["updated_at"],
             "conv_id": row["conv_id"], "conv_name": row["conv_name"], "conv_kind": row["conv_kind"],
             "dm": is_dm(row["source"], row["conv_kind"]), "thread_id": row["thread_id"],
             "actor_id": row["actor_id"], "actor_name": row["actor_name"], "is_me": bool(row["is_me"]),
@@ -172,12 +173,61 @@ def prs(keys: list[str], client=None, no_cache: bool = False) -> list[dict]:
     return client.query_tickets(keys, use_cache=not no_cache)
 
 
-def events(db, source: str, seen_after: str | None = None, after: str | None = None, before: str | None = None,
+def _parse_updated_after(value: str) -> str:
+    text = value.strip() if isinstance(value, str) else ""
+    if not text:
+        raise ValueError("updated_after 不能为空，应为有效 ISO 时间")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as e:
+        raise ValueError(f"updated_after 应为有效 ISO 时间：{value!r}") from e
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def _split_cursor_key(key: str) -> tuple[str, str]:
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError(f"updated_after_key 不能为空，应为 '<source>:<id>' 格式：{key!r}")
+    src, sep, eid = key.partition(":")
+    if not sep or not src.strip() or not eid.strip():
+        raise ValueError(f"updated_after_key 应为 '<source>:<id>' 格式：{key!r}")
+    return src, eid
+
+
+def events(db, source: str, seen_after: str | None = None, updated_after: str | None = None,
+           updated_after_key: str | None = None,
+           after: str | None = None, before: str | None = None,
            conversation: str | None = None, dm: bool = False, mine: bool | None = None, limit: int = 200,
            newest_first: bool = False, event_id: str | None = None) -> list[dict]:
-    """按条件取事件。seen_after 按入库时间（first_seen），给「读新消息」用：补采进来的旧消息也取得到；
-    after / before 按消息时间（ts）。mine：True 只要我发的，False 只要别人的。按 ts 排，newest_first 倒序。
-    event_id 给出时只按 (source, id) 精确取 0 或 1 条。"""
+    """按条件取事件。
+
+    - seen_after：按首次入库时间（first_seen > seen_after），补采的旧消息也取得到；
+    - updated_after：按最近写入/更新时间（updated_at > updated_after），晚到 OCR 回写或消息编辑也取得到；
+      必须为有效非空 ISO 时间，且不能与 newest_first 同时使用；
+    - updated_after_key：可选，格式 ``<source>:<id>``，必须与 updated_after 同用且不可为空；启用完整三元组游标
+      ``(updated_at, source, id) > (updated_after, source, id)``，同时间戳超过 limit（如 1000 条）时也能不漏不重续页；
+    - after / before：按消息时间（ts）。
+    - mine：True 只要我发的，False 只要别人的。
+    - 排序：默认按 ts 正序（newest_first 倒序）；带 updated_after 时按 (updated_at, source, id) 正序；
+      否则带 seen_after 且非 newest_first 时按 (first_seen, ts, source, id) 正序。
+    - event_id 给出时只按 (source, id) 精确取 0 或 1 条。
+
+    调用端安全续读与去重约定：
+    - 每条事件包含 updated_at（与 first_seen 同为 UTC ISO）。
+    - 续页时记录本页最后一条的 ``updated_at`` 和 ``f"{ev['source']}:{ev['id']}"``，下一页传
+      ``--updated-after <updated_at> --updated-after-key <source>:<id>``，直到返回条数小于 limit。
+    - 收到同一消息的后续更新（如晚到 OCR、消息编辑）时，``(source, id)``、``ts``、``first_seen`` 不变，
+      调用端按 ``(source, id)`` 幂等覆盖即可。
+    """
+    u_bound: str | None = None
+    cursor_pair: tuple[str, str] | None = None
+    if updated_after is not None:
+        if newest_first:
+            raise ValueError("updated_after 不能与 newest_first 同时使用")
+        u_bound = _parse_updated_after(updated_after)
+    if updated_after_key is not None:
+        if updated_after is None:
+            raise ValueError("updated_after_key 必须与 updated_after 同时使用")
+        cursor_pair = _split_cursor_key(updated_after_key)
     names = sources_of(source)
     if not names:
         return []
@@ -188,7 +238,17 @@ def events(db, source: str, seen_after: str | None = None, after: str | None = N
         row = db.execute(f"select e.*, p.name person from events e left join persons p on p.person_id = e.person_id "
                          f"where {' and '.join(where)} limit 1", args).fetchone()
         return [event_dict(row)] if row else []
-    for clause, value in (("e.first_seen > ?", seen_after), ("e.ts > ?", after), ("e.ts < ?", before)):
+    if u_bound is not None:
+        if cursor_pair is not None:
+            c_src, c_id = cursor_pair
+            where.append("(e.updated_at, e.source, e.id) > (?, ?, ?)")
+            args += [u_bound, c_src, c_id]
+        else:
+            where.append("e.updated_at > ?")
+            args.append(u_bound)
+    for clause, value in (("e.first_seen > ?", seen_after),
+                          ("e.ts > ?", after),
+                          ("e.ts < ?", before)):
         if value:
             where.append(clause)
             args.append(value)
@@ -198,7 +258,12 @@ def events(db, source: str, seen_after: str | None = None, after: str | None = N
     if mine is not None:
         where.append("e.is_me = ?")
         args.append(1 if mine else 0)
-    order = "e.first_seen, e.ts" if seen_after and not newest_first else f"e.ts {'desc' if newest_first else ''}"
+    if u_bound is not None:
+        order = "e.updated_at, e.source, e.id"
+    elif seen_after and not newest_first:
+        order = "e.first_seen, e.ts, e.source, e.id"
+    else:
+        order = f"e.ts {'desc' if newest_first else ''}"
     rows = db.execute(f"select e.*, p.name person from events e left join persons p on p.person_id = e.person_id "
                       f"where {' and '.join(where)} order by {order}", args)
     out = []

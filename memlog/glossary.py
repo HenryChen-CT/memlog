@@ -24,7 +24,7 @@ _HEX_RE = re.compile(r"^(?:0x)?[0-9a-f]{7,}$", re.I)
 _UUID_PART_RE = re.compile(r"^[0-9a-f]{4,}(?:-[0-9a-f]{4,})+$", re.I)
 _TICKET_RE = re.compile(r"^[A-Z]{2,8}-\d{2,}$")
 # 测试样例/临时编号（如 item-test1, demo-case04）
-_TEST_SAMPLE_RE = re.compile(r"(?:^|[-_])test\d+$|[-_][A-Za-z]+\d{2,}$", re.I)
+_SAMPLE_SUFFIX_RE = re.compile(r"(?:^|[-_])test\d+$|[-_][A-Za-z]+\d{2,}$", re.I)
 # bot / 告警账号过滤
 _BOT_NAME_RE = re.compile(r"(?:^|[-_\s])(?:bot|alarm|alert|webhook|notifier|cron|ci|cd)(?:$|[-_\s])|bot$", re.I)
 _NON_PERSON_NAMES = frozenset({"jira", "claude", "github", "gitlab", "slack", "datadog", "system", "admin", "unknown"})
@@ -86,7 +86,7 @@ def _is_distinctive(tok: str) -> bool:
     """判断一个英文词是否像专有名词 / 缩写 / 术语（而非普通英文词）。"""
     if len(tok) < 2 or len(tok) > 32:
         return False
-    if tok.isdigit() or _HEX_RE.match(tok) or _UUID_PART_RE.match(tok) or _TICKET_RE.match(tok) or _TEST_SAMPLE_RE.search(tok):
+    if tok.isdigit() or _HEX_RE.match(tok) or _UUID_PART_RE.match(tok) or _TICKET_RE.match(tok) or _SAMPLE_SUFFIX_RE.search(tok):
         return False
     low = tok.lower()
     if low in _STOPWORDS:

@@ -1,7 +1,7 @@
 """原文层 / 向量层共用的过滤条件。"""
 from datetime import datetime, timedelta, timezone
 
-SESSION_SOURCES = ("claude-session", "cursor-session")
+SESSION_SOURCES = ("claude-session", "cursor-session", "copilot-session")
 EXCLUDED_SOURCES = SESSION_SOURCES       # 聊天层不混入 session；session 由单独的 session 层检索
 
 
@@ -34,7 +34,7 @@ def utc_bound(value: str | None, end: bool = False) -> str | None:
 
 
 # 用户说的来源名 → 库里的来源：QQ 从读屏（qq）换成了本地库（qqdb），说 qq 时两个都查；
-# session 涵盖全部 agent session 插件（Claude Code + Cursor）
+# session 涵盖全部 agent session 插件（Claude Code + Cursor + Copilot）
 SOURCE_GROUPS = {"qq": ("qq", "qqdb"), "qqdb": ("qqdb", "qq"), "session": SESSION_SOURCES}
 
 
@@ -45,9 +45,17 @@ def event_where(since=None, until=None, source=None, person=None, alias="",
     convs 是已经解析好的会话 [(source, conv_id), …]，只在这些会话里找（search_memory 的 conversation 参数）；
     exclude 是额外要排除的来源（search_memory 的 exclude_sources 参数）。"""
     p = f"{alias}." if alias else ""
-    if source:                                   # 显式指定来源时不套默认排除（session 层要搜 claude-session）
-        group = SOURCE_GROUPS.get(source, (source,))
-        where, args = [f"{p}source in ({','.join('?' * len(group))})"], list(group)
+    if source:                                   # 显式指定来源时不套默认排除（session 层要搜 agent session）
+        if isinstance(source, (list, tuple)):
+            group = tuple(source)
+        else:
+            group = SOURCE_GROUPS.get(source, (source,))
+        if exclude:
+            group = tuple(s for s in group if s not in exclude)
+        if not group:
+            where, args = ["0"], []
+        else:
+            where, args = [f"{p}source in ({','.join('?' * len(group))})"], list(group)
     else:
         skipped = [*EXCLUDED_SOURCES, *(s for s in exclude if s not in EXCLUDED_SOURCES)]
         where = [f"{p}source not in ({','.join('?' for _ in skipped)})"]

@@ -26,7 +26,7 @@
 | **MCP 工具** | 提供 `search_memory`、`get_person`、`get_messages`、`get_day`、`get_topic`、`get_ticket`、`get_todo`、`get_unread`、`get_context`、`list_conversations`、`refresh_sources`、`link_person` 等。 |
 | **主动注入（hook）** | 在 agent 里提到 ticket 号时，自动把相关聊天原文塞进上下文（在 `config.toml` 配 `[refs] prefixes`，或启用 Jira）。 |
 | **一键接进 agent** | `memlog install` 一条命令给本机的 Claude Code、Cursor、Codex 注册 MCP 和 hook，`memlog uninstall` 撤掉。 |
-| **菜单栏与白名单** | 菜单栏面板查看各来源健康状态、未读消息、白名单勾选和设置，支持一键暂停 / 恢复采集；白名单同时同步为 `~/memlog-vault/memlog/白名单.md`。 |
+| **菜单栏与白名单** | 原生菜单栏主面板查看各来源健康状态、启用开关、异常重试、一键暂停 / 恢复和异常通知，支持顶部快搜与按源进入行内记录范围选择（全部 / 与我相关 / 不记录 / 完全不记录、@我例外）；白名单同时同步为 `~/memlog-vault/memlog/白名单.md`。 |
 
 ## 常见用法
 
@@ -61,7 +61,7 @@ plugins/<source-name>/
 
 ## 数据去哪了
 
-- **全部留在本机**：数据库在 `~/Library/Application Support/memlog/`，白名单等 Markdown 文件在 `~/memlog-vault/`（可用环境变量 `MEMLOG_HOME`、`MEMLOG_VAULT` 修改）。`~/memlog-vault/` 是普通目录，按 Obsidian 结构摆放，用 Obsidian 打开更好看，不用也完全没问题。
+- **全部留在本机**：数据库在 `~/Library/Application Support/memlog/`，白名单等本地 Markdown 文件在 `~/memlog-vault/`（可用环境变量 `MEMLOG_HOME`、`MEMLOG_VAULT` 修改）。`~/memlog-vault/` 就是普通文件夹，用任意文本或 Markdown 编辑器直接读写即可，不依赖任何特定笔记软件。
 - **语义检索本地跑**：通过本机 [Ollama](https://ollama.com) 跑 `bge-m3`，不出本机；不装 Ollama 自动退回关键词检索。
 - **不调云端大模型**：没有后台自动总结或分类；归纳、总结由你正在用的 agent 在你提问时按原文现做。agent 通过 MCP 读到的原文会随当前对话发给该 agent 使用的模型。
 
@@ -101,7 +101,7 @@ zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器
 .venv/bin/memlog install                              # 接进本机的 Claude Code / Cursor / Codex（MCP + hook）
 ```
 
-装好后等一两分钟，在 `~/memlog-vault/memlog/白名单.md`（或菜单栏面板的「白名单」页）里勾选要采集的频道，最后运行 `.venv/bin/memlog doctor`，没有 ❌ 即安装完成。历史回填、排错以及 Jira / Ollama / Murmur / deja 等可选项见 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
+装好后等一两分钟，在菜单栏面板点击对应来源（或编辑 `~/memlog-vault/memlog/白名单.md`）选择要记录的频道，最后运行 `.venv/bin/memlog doctor`，没有 ❌ 即安装完成。历史回填、排错以及 Jira / Ollama / Murmur / deja 等可选项见 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
 
 ## 常用命令
 

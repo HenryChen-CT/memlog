@@ -141,22 +141,25 @@ def _shared_embed():
     return fn
 
 
-def _session_layer_source(source, exclude) -> str | None:
+def _session_layer_source(source, exclude) -> str | tuple[str, ...] | None:
     """决定 session 层查哪些来源：显式指定了别的来源（source=qq）或排除了 session 时返回 None。
     兼容旧习惯：exclude_sources="claude-session" 或 "session" 均排除全部 agent session；
-    显式只排除 cursor-session 时仍保留 claude-session。"""
+    显式只排除单个非默认 session 来源（如 cursor-session / copilot-session）时保留其余 session 来源。"""
     if source:
         if source == "session":
-            return "session"
+            remaining = tuple(s for s in SESSION_SOURCES if s not in exclude)
+            if not remaining:
+                return None
+            return "session" if len(remaining) == len(SESSION_SOURCES) else remaining
         if source in SESSION_SOURCES:
             return None if source in exclude else source
         return None
     if "session" in exclude or "claude-session" in exclude:
         return None
-    remaining = [s for s in SESSION_SOURCES if s not in exclude]
+    remaining = tuple(s for s in SESSION_SOURCES if s not in exclude)
     if not remaining:
         return None
-    return "session" if len(remaining) == len(SESSION_SOURCES) else remaining[0]
+    return "session" if len(remaining) == len(SESSION_SOURCES) else (remaining[0] if len(remaining) == 1 else remaining)
 
 
 def _wants_sessions(source, exclude) -> bool:

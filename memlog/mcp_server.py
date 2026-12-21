@@ -127,11 +127,11 @@ def search_memory(query: str, since: str | None = None, until: str | None = None
 
     关键词用空格分开，不要整句提问；中文关键词一次 2～4 个字。关键词必须出现在原文里，概括词（「美国」「那个问题」）
     搜不到不代表没有，结果末尾的「可能相关的会话」就是该去读原文的地方。
-    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / cursor-session / session / murmur（当面对话录音），
-    指定 source 后不会再混入 agent session（session / claude-session / cursor-session 除外）；
+    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / cursor-session / copilot-session / session / murmur（当面对话录音），
+    指定 source 后不会再混入 agent session（session / claude-session / cursor-session / copilot-session 除外）；
     person 是发送人姓名或 ID 的一部分；conversation 是会话名或 id，只在这个会话里搜（私聊可以直接写人名）；
     exclude_sources 是要排除的来源，逗号分隔，如 "claude-session" 或 "session"（只看聊天）。
-    Claude Code 和 Cursor 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
+    Claude Code、Cursor 和 GitHub Copilot 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
     其他工具的历史不在 memlog，请用 deja。问人和事、决定、ticket 背景用 memlog；
     ticket 当前状态不在这里检索，请用 Jira MCP。
     结果带 [来源 · 会话 · 发送人 · 本地时间]，总长不超过 4KB。
@@ -223,7 +223,7 @@ def _get_context(db, id: str) -> str:
     if row:
         if row["source"] in SESSION_SOURCES:   # session 消息很长，只取前后几条并截短
             return render_context(event_context(db, row, radius=SESSION_RADIUS), max_line=SESSION_LINE)
-        return render_context(event_context(db, row))
+        return render_context(event_context(db, row), images=True)
 
     if KEY_RE.match(ident):
         return _ticket_text(ident, db)
@@ -428,7 +428,7 @@ def list_people(unlinked: bool = True, limit: int = 30) -> str:
 
 
 REFRESH_ALIASES = {"qq": "qqdb", "session": SESSION_SOURCES, "agent session": SESSION_SOURCES,
-                   "cursor": "cursor-session"}
+                   "cursor": "cursor-session", "copilot": "copilot-session"}
 
 
 @mcp.tool()
@@ -436,7 +436,7 @@ REFRESH_ALIASES = {"qq": "qqdb", "session": SESSION_SOURCES, "agent session": SE
 def refresh_sources(source: str | None = None, timeout: int = 120) -> str:
     """立刻采一轮最新数据，等它跑完再返回（不用等下一个采集周期）。
 
-    source 可选 qq / slack / jira / claude-session / cursor-session / session，不填 = 全部来源一起跑。
+    source 可选 qq / slack / jira / claude-session / cursor-session / copilot-session / session，不填 = 全部来源一起跑。
     平时周期：QQ、Slack 15 分钟，Jira 30 分钟，agent session 5 分钟。需要刚刚发生的消息时先调它，再检索。
     timeout 是最多等多少秒（默认 120），超时的来源会继续在后台跑完。
     """

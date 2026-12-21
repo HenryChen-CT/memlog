@@ -94,7 +94,7 @@ def check_whitelist(manifests=None) -> list[Check]:
     for m in manifests:
         if m.name in disabled or m.name not in state:
             continue
-        units = state[m.name]
+        units = [u for u in state[m.name] if u.get("state") != "deny"]
         picked = sum(1 for u in units if u.get("allowed"))
         new = sum(1 for u in units if u.get("new"))
         status = WARN if not picked else OK

@@ -67,6 +67,96 @@ def test_forget_deletes_and_blocks_reimport(memlog_env):
     assert s.upsert(ev()) == "tombstoned"
 
 
+def test_forget_and_purge_unit_safely_unlink_only_slack_images(memlog_env, tmp_path):
+    from memlog import paths
+    slack_img_dir = paths.state_dir() / "slack" / "images" / "2026-10"
+    slack_img_dir.mkdir(parents=True)
+    in_dir_1 = slack_img_dir / "F1.png"
+    in_dir_2 = slack_img_dir / "F2.png"
+    outside = tmp_path / "qq_original.png"
+    in_dir_1.write_bytes(b"1")
+    in_dir_2.write_bytes(b"2")
+    outside.write_bytes(b"qq")
+
+    idx_path = paths.state_dir() / "slack" / "images" / "index.json"
+    idx_path.write_text(json.dumps({
+        "F1": {"path": str(in_dir_1), "ocr": "a", "status": "ok"},
+        "F2": {"path": str(in_dir_2), "ocr": "b", "status": "ok"},
+    }), encoding="utf-8")
+
+    s = Store()
+    s.upsert(parse_event({
+        "id": "C1:1.0",
+        "conversation": {"id": "C1", "name": "chat1", "kind": "public"},
+        "ts": "2026-10-20T03:00:00+00:00",
+        "actor": {"id": "U1", "name": "Kai"},
+        "text": "[图片]",
+        "attachments": [
+            {"type": "image", "local_path": str(in_dir_1)},
+            {"type": "image", "local_path": str(outside)},
+        ],
+    }, source="slack"))
+    s.upsert(parse_event({
+        "id": "C2:2.0",
+        "conversation": {"id": "C2", "name": "chat2", "kind": "public"},
+        "ts": "2026-10-20T03:01:00+00:00",
+        "actor": {"id": "U1", "name": "Kai"},
+        "text": "[图片]",
+        "attachments": [
+            {"type": "image", "local_path": str(in_dir_2)},
+            {"type": "image", "local_path": str(outside)},
+        ],
+    }, source="slack"))
+
+    # forget dry_run 不删文件
+    assert s.forget("slack", conv_id="C1", dry_run=True) == 1
+    assert in_dir_1.exists() and outside.exists()
+
+    # forget 真删：只删 state/slack/images 下的 F1.png，绝不删目录外文件
+    assert s.forget("slack", conv_id="C1") == 1
+    assert not in_dir_1.exists()
+    assert outside.exists()
+
+    # purge_unit：删 state/slack/images 下的 F2.png，绝不删目录外文件，并同步清理 index.json
+    assert s.purge_unit("slack", "C2") == 1
+    assert not in_dir_2.exists()
+    assert outside.exists()
+    assert json.loads(idx_path.read_text(encoding="utf-8")) == {}
+
+
+def test_forget_keeps_shared_slack_image_until_last_reference_deleted(memlog_env):
+    from memlog import paths
+    slack_img_dir = paths.state_dir() / "slack" / "images" / "2026-10"
+    slack_img_dir.mkdir(parents=True)
+    shared = slack_img_dir / "F_SHARED.png"
+    shared.write_bytes(b"shared")
+    idx_path = paths.state_dir() / "slack" / "images" / "index.json"
+    idx_path.write_text(json.dumps({
+        "F_SHARED": {"path": str(shared), "ocr": "shared", "status": "ok"},
+    }), encoding="utf-8")
+
+    s = Store()
+    for cid, eid in (("C1", "C1:1.0"), ("C2", "C2:2.0")):
+        s.upsert(parse_event({
+            "id": eid,
+            "conversation": {"id": cid, "name": f"chat-{cid}", "kind": "public"},
+            "ts": "2026-10-20T03:00:00+00:00",
+            "actor": {"id": "U1", "name": "Kai"},
+            "text": "[图片]",
+            "attachments": [{"type": "image", "file_id": "F_SHARED", "local_path": str(shared)}],
+        }, source="slack"))
+
+    # 删除 C1 后，C2 仍引用同一张图，本地文件与 index.json 必须保留
+    assert s.forget("slack", conv_id="C1") == 1
+    assert shared.exists()
+    assert "F_SHARED" in json.loads(idx_path.read_text(encoding="utf-8"))
+
+    # 删除最后一个引用 C2 后，本地文件与 index.json 才同步清理
+    assert s.purge_unit("slack", "C2") == 1
+    assert not shared.exists()
+    assert json.loads(idx_path.read_text(encoding="utf-8")) == {}
+
+
 def test_cursor_roundtrip(memlog_env):
     s = Store()
     assert s.get_cursor("slack") is None

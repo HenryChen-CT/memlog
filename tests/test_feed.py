@@ -395,8 +395,10 @@ def test_readonly_commands_do_not_block_on_active_write_transaction(memlog_env, 
     db_path = s.path
     s.close_thread()
 
-    # 避免 search 调本机 Ollama
+    # 避免 search 调本机 Ollama（search.py 直接导入了 embed 符号）
+    from memlog import search as search_mod
     monkeypatch.setattr(vector, "embed", lambda *a, **kw: [])
+    monkeypatch.setattr(search_mod, "embed", lambda *a, **kw: [])
 
     locked = threading.Event()
     release = threading.Event()
@@ -437,4 +439,176 @@ def test_readonly_commands_do_not_block_on_active_write_transaction(memlog_env, 
     finally:
         release.set()
         t.join(timeout=5)
+
+
+def test_events_updated_after_picks_up_late_ocr_and_edits_while_preserving_seen_after(memlog_env, capsys):
+    """晚到 OCR 回写（upsert / set_text_and_attachments）与消息编辑会推进 updated_at，
+    不推进 first_seen；--updated-after 能增量取到，--seen-after 与默认契约不受破坏。"""
+    s = Store()
+    put(s, "q-1", "[图片]", conv="quinn", name="quinn", kind="private",
+        actor="u_quinn", actor_name="Quinn Li", ts="2026-12-10T08:00:00+00:00", source="qqdb")
+    put(s, "s-1", "初版消息", conv="C1", name="backend", kind="public",
+        actor="U1", actor_name="Dana", ts="2026-12-10T08:01:00+00:00", source="slack")
+    s.db.execute("update events set first_seen='2026-12-10T08:00:05+00:00', updated_at='2026-12-10T08:00:05+00:00' where id='q-1'")
+    s.db.execute("update events set first_seen='2026-12-10T08:01:05+00:00', updated_at='2026-12-10T08:01:05+00:00' where id='s-1'")
+    s.db.commit()
+
+    wm = "2026-12-10T08:02:00+00:00"
+    # 1. 无变化重复写入不推进 updated_at
+    assert s.upsert(parse_event({
+        "id": "q-1", "conversation": {"id": "quinn", "name": "quinn", "kind": "private"},
+        "ts": "2026-12-10T08:00:00+00:00",
+        "actor": {"id": "u_quinn", "name": "Quinn Li", "is_me": False},
+        "text": "[图片]", "extra": {},
+    }, source="qqdb")) == "unchanged"
+    assert feed.events(s.db, "qq,slack", updated_after=wm) == []
+
+    # 2. QQ 晚到 OCR 回写（upsert）+ Slack 历史图片补采（set_text_and_attachments）
+    assert s.upsert(parse_event({
+        "id": "q-1", "conversation": {"id": "quinn", "name": "quinn", "kind": "private"},
+        "ts": "2026-12-10T08:00:00+00:00",
+        "actor": {"id": "u_quinn", "name": "Quinn Li", "is_me": False},
+        "text": "[图片 OCR] 报错 502", "extra": {},
+    }, source="qqdb")) == "updated"
+    assert s.set_text_and_attachments("slack", "s-1", "初版消息\n[图片 OCR] 截图文字", [{"type": "image", "name": "a.png"}]) is True
+    # set_text_and_attachments 重复写同样内容返回 False 且不重复更新
+    row_before = s.get("slack", "s-1")
+    assert s.set_text_and_attachments("slack", "s-1", "初版消息\n[图片 OCR] 截图文字", [{"type": "image", "name": "a.png"}]) is False
+    assert s.get("slack", "s-1")["updated_at"] == row_before["updated_at"]
+
+    # 旧契约：--seen-after 仍按 first_seen，看不到这两条旧消息的更新
+    assert feed.events(s.db, "qq,slack", seen_after=wm) == []
+
+    # 新契约：--updated-after 能同时取到两条更新，且输出包含 updated_at
+    got = feed.events(s.db, "qq,slack", updated_after=wm)
+    assert [(e["source"], e["id"]) for e in got] == [("qqdb", "q-1"), ("slack", "s-1")]
+    assert got[0]["text"] == "[图片 OCR] 报错 502"
+    assert got[0]["first_seen"] == "2026-12-10T08:00:05+00:00"
+    assert got[0]["updated_at"] > wm
+    assert got[1]["text"] == "初版消息\n[图片 OCR] 截图文字"
+    assert got[1]["updated_at"] > wm
+
+    # 来源过滤：只查 qq 不混入 slack
+    only_qq = feed.events(s.db, "qq", updated_after=wm)
+    assert [(e["source"], e["id"]) for e in only_qq] == [("qqdb", "q-1")]
+
+    # CLI 出口核验
+    assert main(["events", "--source", "qq,slack", "--updated-after", wm]) in (0, None)
+    cli_out = json.loads(capsys.readouterr().out)
+    assert [(e["source"], e["id"]) for e in cli_out] == [("qqdb", "q-1"), ("slack", "s-1")]
+    assert all("updated_at" in e for e in cli_out)
+
+
+def test_events_updated_after_boundaries_same_timestamp_paging_and_reread(memlog_env, capsys):
+    """覆盖：严格大于时间边界、带时区偏移入参、完整 (updated_at, source, id) 游标跨页（含同时间戳 >1000 条不漏不重）、
+    重复读、非法 key 参数报错、以及 OCR/编辑不改变 source/id/ts/first_seen。"""
+    s = Store()
+    t1 = "2026-12-10T09:00:00+00:00"
+    t2 = "2026-12-10T09:00:05+00:00"
+    t3 = "2026-12-10T09:00:10+00:00"
+    specs = [
+        ("qqdb", "m-1", t1),
+        ("qqdb", "m-2", t2),
+        ("qqdb", "m-3", t2),
+        ("slack", "C1:100.1", t2),
+        ("slack", "C1:100.2", t3),
+    ]
+    for idx, (src, eid, upd) in enumerate(specs):
+        put(s, eid, f"msg {eid}", conv="c1", name="c1", kind="private" if src == "qqdb" else "dm",
+            actor="u1", actor_name="Quinn Li", ts=f"2026-12-10T08:0{idx}:00+00:00", source=src)
+        s.db.execute("update events set first_seen=?, updated_at=? where source=? and id=?", (t1, upd, src, eid))
+    s.db.commit()
+
+    # 1. 时间边界：updated_after == t1 为严格大于，不包含 m-1；支持非 UTC 时区偏移
+    assert [e["id"] for e in feed.events(s.db, "qq,slack", updated_after=t1)] == ["m-2", "m-3", "C1:100.1", "C1:100.2"]
+    assert [e["id"] for e in feed.events(s.db, "qq,slack", updated_after="2026-12-10T17:00:00+08:00")] == [
+        "m-2", "m-3", "C1:100.1", "C1:100.2"
+    ]
+    assert feed.events(s.db, "qq,slack", updated_after=t3) == []
+
+    # 2. 三元组游标 (updated_at, source, id) 逐页续读（limit=2，含 id 自带冒号的 Slack 事件）
+    cursor_ts = "2026-12-10T08:59:59+00:00"
+    cursor_key = None
+    collected = []
+    while True:
+        page = feed.events(s.db, "qq,slack", updated_after=cursor_ts, updated_after_key=cursor_key, limit=2)
+        if not page:
+            break
+        collected.extend((e["source"], e["id"]) for e in page)
+        if len(page) < 2:
+            break
+        cursor_ts = page[-1]["updated_at"]
+        cursor_key = f"{page[-1]['source']}:{page[-1]['id']}"
+    assert collected == [(src, eid) for src, eid, _ in specs]
+
+    # 3. 幂等重复读：同一游标重复调用结果完全一致
+    again = feed.events(s.db, "qq,slack", updated_after=t2, updated_after_key="qqdb:m-2", limit=10)
+    assert [(e["source"], e["id"]) for e in again] == [("qqdb", "m-3"), ("slack", "C1:100.1"), ("slack", "C1:100.2")]
+    assert feed.events(s.db, "qq,slack", updated_after=t2, updated_after_key="qqdb:m-2", limit=10) == again
+
+    # 4. 非法参数与非法组合全部返回退出码 2（不搜空、不整库返回）
+    invalid_cases = [
+        (["events", "--source", "qq", "--updated-after", t1, "--newest-first"], "newest_first"),
+        (["events", "--source", "qq", "--updated-after", ""], "updated_after"),
+        (["events", "--source", "qq", "--updated-after", "   "], "updated_after"),
+        (["events", "--source", "qq", "--updated-after", "not-a-timestamp"], "updated_after"),
+        (["events", "--source", "qq", "--updated-after-key", ""], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after-key", "qqdb:m-1"], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after", t1, "--updated-after-key", ""], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after", t1, "--updated-after-key", "   "], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after", t1, "--updated-after-key", "badkey"], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after", t1, "--updated-after-key", "qqdb:"], "updated_after_key"),
+        (["events", "--source", "qq", "--updated-after", t1, "--updated-after-key", ":m-1"], "updated_after_key"),
+    ]
+    for argv, expected_msg in invalid_cases:
+        assert main(argv) == 2, f"expected rc=2 for {argv}"
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert expected_msg in captured.err
+
+    # 5. 旧命令倒序（--newest-first 不带 --updated-after）行为不受影响
+    assert main(["events", "--source", "qq,slack", "--newest-first", "--limit", "2"]) in (0, None)
+    newest = json.loads(capsys.readouterr().out)
+    assert [e["id"] for e in newest] == ["C1:100.2", "C1:100.1"]
+
+
+def test_events_updated_after_same_timestamp_over_1000_rows_no_loss_no_dup(memlog_env):
+    """同 updated_at 超过 LIMIT_MAX（1000 条）时，按 (updated_at, source, id) 完整游标分页不漏不重。"""
+    s = Store()
+    same_u = "2026-12-10T10:00:00+00:00"
+    total = 1050
+    rows = [
+        ("qqdb", f"bulk-{i:04d}", "2026-12-10T09:00:00+00:00", None, "quinn", "quinn", "private",
+         "u1", "Quinn Li", 0, f"msg {i}", None, "poll", 1.0, "[]", "[]", "{}", f"h-{i}", 1,
+         same_u, same_u, "quinn", None)
+        for i in range(total)
+    ]
+    s.db.executemany(
+        "insert into events(source, id, ts, ts_end, conv_id, conv_name, conv_kind, actor_id, actor_name, is_me, "
+        "text, thread_id, capture, confidence, attachments, refs, extra, content_hash, version, first_seen, "
+        "updated_at, unit_id, person_id) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    s.db.commit()
+
+    cursor_ts = "2026-12-10T09:59:59+00:00"
+    cursor_key = None
+    got_keys = []
+    pages = 0
+    while True:
+        batch = feed.events(s.db, "qq", updated_after=cursor_ts, updated_after_key=cursor_key, limit=1000)
+        if not batch:
+            break
+        pages += 1
+        got_keys.extend((e["source"], e["id"]) for e in batch)
+        if len(batch) < 1000:
+            break
+        cursor_ts = batch[-1]["updated_at"]
+        cursor_key = f"{batch[-1]['source']}:{batch[-1]['id']}"
+
+    assert pages == 2
+    assert len(got_keys) == total
+    assert len(set(got_keys)) == total
+    assert got_keys == [("qqdb", f"bulk-{i:04d}") for i in range(total)]
+
 

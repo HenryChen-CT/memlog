@@ -6,22 +6,27 @@
 """
 from __future__ import annotations
 
-import json
 import os
 import re
-import select
-import struct
-import subprocess
 import sys
 import time
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parents[2] / "bin" / "memlog-image-ocr"
-PER_IMAGE_TIMEOUT = 20.0
-MAX_BYTES = 30 << 20            # 更大的图多半是照片 / 长图，不识别
-MIN_SIDE = 64                   # 太小的图是表情 / 头像，没有可读文字
-MAX_CHARS = 500                 # 截图会识别出大量工具栏文字，每张图只留这么多
-CJK = re.compile(r"[一-鿿]")
+_REPO = os.environ.get("MEMLOG_REPO") or str(Path(__file__).resolve().parents[2])
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+
+from memlog.ocr import (  # noqa: E402
+    CJK,
+    MAX_BYTES,
+    MAX_CHARS,
+    MIN_SIDE,
+    PER_IMAGE_TIMEOUT,
+    VisionOcrClient,
+    clean_lines,
+)
+
+HELPER = Path(_REPO) / "bin" / "memlog-image-ocr"
 
 
 def image_index(account: Path | None) -> dict[str, Path]:
@@ -77,28 +82,28 @@ def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = 
     return None
 
 
-def clean_lines(lines: list[str], max_chars: int = MAX_CHARS) -> str:
-    """去掉识别噪声（页码、角标、单个符号），合成一行，截到 max_chars。"""
-    kept = []
-    for line in lines:
-        line = " ".join(line.split())
-        if len(line) >= 3 or len(CJK.findall(line)) >= 2:
-            kept.append(line)
-    text = " / ".join(kept)
-    return text if len(text) <= max_chars else text[:max_chars] + "…"
-
-
 class ImageOcr:
     """``ocr(att)`` → 图片里的文字（已清理），识别不了返回 None。"""
 
     def __init__(self, account: Path | None, helper: Path = HELPER, timeout: float = PER_IMAGE_TIMEOUT):
         self.account, self.helper, self.timeout = account, helper, timeout
-        self.proc = None
-        self.disabled = not helper.is_file()
+        self._client = VisionOcrClient(helper=helper, timeout=timeout, log_prefix="qqdb")
         self.cache: dict[str, str | None] = {}
         self.stats = {"ocr": 0, "missing": 0, "skipped": 0, "failed": 0}
         self._index: dict[str, Path] | None = None
         self.seconds = {"index": 0.0, "find": 0.0, "ocr": 0.0}     # 各步用时，写进 qqdb.log
+
+    @property
+    def proc(self):
+        return self._client.proc
+
+    @property
+    def disabled(self) -> bool:
+        return self._client.disabled
+
+    @disabled.setter
+    def disabled(self, value: bool) -> None:
+        self._client.disabled = bool(value)
 
     def __call__(self, att: dict) -> str | None:
         key = att.get("md5") or att.get("local_path") or ""
@@ -146,31 +151,7 @@ class ImageOcr:
         return clean_lines(result["lines"]) or None
 
     def _ask(self, data: bytes) -> dict | None:
-        try:
-            if self.proc is None:
-                self.proc = subprocess.Popen([str(self.helper)], stdin=subprocess.PIPE,
-                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            self.proc.stdin.write(struct.pack(">I", len(data)) + data)
-            self.proc.stdin.flush()
-            ready, _, _ = select.select([self.proc.stdout], [], [], self.timeout)
-            if not ready:
-                raise TimeoutError(f"超过 {self.timeout}s")
-            line = self.proc.stdout.readline()
-            if not line:
-                raise RuntimeError("识别进程退出")
-            return json.loads(line)
-        except Exception as e:                      # 识别器坏了就关掉，后面的图都不再试
-            print(f"[qqdb] 图片识别关闭：{type(e).__name__} {e}", file=sys.stderr)
-            self.disabled = True
-            self.close()
-            return None
+        return self._client.recognize_bytes(data)
 
     def close(self) -> None:
-        if self.proc is None:
-            return
-        try:
-            self.proc.stdin.close()
-            self.proc.wait(timeout=5)
-        except Exception:
-            self.proc.kill()
-        self.proc = None
+        self._client.close()

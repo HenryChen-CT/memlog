@@ -40,3 +40,23 @@ def test_manifest_reads_retention_days(tmp_path):
     from memlog.plugin import load_manifest
     (tmp_path / "manifest.toml").write_text('name = "j"\nkind = "poll"\ncommand = ["x"]\nretention_days = 30\n')
     assert load_manifest(tmp_path).retention_days == 30
+
+
+def test_retention_cleans_expired_slack_images(memlog_env):
+    import os
+    s = Store()
+    img_dir = paths.state_dir() / "slack" / "images" / "2026-06"
+    img_dir.mkdir(parents=True)
+    old_img = img_dir / "F_OLD.png"
+    fresh_img = img_dir / "F_NEW.png"
+    old_img.write_bytes(b"old")
+    fresh_img.write_bytes(b"new")
+    now = datetime(2026, 10, 22, 2, 0, tzinfo=timezone.utc)
+    old_ts = now.timestamp() - 95 * 86400
+    new_ts = now.timestamp() - 5 * 86400
+    os.utime(old_img, (old_ts, old_ts))
+    os.utime(fresh_img, (new_ts, new_ts))
+
+    out = apply_retention(s, [m("slack", None)], now=now)
+    assert out == {"slack_images": 1}
+    assert not old_img.exists() and fresh_img.exists()

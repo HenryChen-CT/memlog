@@ -98,6 +98,77 @@ def call(method: str, token: str, cookie: str, _urlopen=None, _sleep=time.sleep,
     raise RateLimited(f"{method} 连续 {RATE_LIMIT_RETRIES + 1} 次被限流")
 
 
+def is_slack_host(host: str | None) -> bool:
+    """只允许 slack.com 及其子域接收 Authorization / Cookie。"""
+    h = (host or "").strip().lower().rstrip(".")
+    return h == "slack.com" or h.endswith(".slack.com")
+
+
+class _SlackRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """重定向到非 *.slack.com 域名（如 S3 / CDN 预签名 URL）时剥离 Authorization 与 Cookie。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        target_host = urllib.parse.urlparse(new_req.full_url).hostname
+        if not is_slack_host(target_host):
+            for key in ("Authorization", "Cookie"):
+                new_req.headers.pop(key, None)
+                new_req.unredirected_hdrs.pop(key, None)
+        return new_req
+
+
+class DownloadError(Exception):
+    """下载 Slack 附件图片失败（非图片、超限、HTTP 错误等）。"""
+
+
+DEFAULT_DOWNLOAD_MAX_BYTES = 15 << 20
+DEFAULT_DOWNLOAD_TIMEOUT = 15.0
+_DOWNLOAD_CHUNK = 64 * 1024
+
+
+def download_file(url: str, token: str, cookie: str, *, max_bytes: int = DEFAULT_DOWNLOAD_MAX_BYTES,
+                  timeout: float = DEFAULT_DOWNLOAD_TIMEOUT, _opener=None) -> tuple[bytes, str]:
+    """安全下载 Slack 私有图片文件，返回 ``(bytes, content_type)``。
+
+    - 仅向 ``slack.com`` / ``*.slack.com`` 发送 ``Authorization: Bearer`` 与 ``Cookie: d=...``；
+      发生跨域名重定向（如 S3 / CDN）时自动剥离敏感 header。
+    - 强制校验最终响应 ``Content-Type`` 以 ``image/`` 开头（拦截 302 登录页返回的 ``200 text/html``）。
+    - 流式读取并严格限制最大字节数，防止超大文件撑爆内存或磁盘。
+    """
+    if not url or not url.startswith(("https://", "http://")):
+        raise DownloadError("invalid url")
+    headers = {"User-Agent": "Mozilla/5.0"}
+    if is_slack_host(urllib.parse.urlparse(url).hostname):
+        headers["Authorization"] = f"Bearer {token}"
+        headers["Cookie"] = f"d={urllib.parse.quote(cookie)}"
+    req = urllib.request.Request(url, headers=headers)
+    opener = _opener or urllib.request.build_opener(_SlackRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
+        raw_ct = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if not raw_ct.startswith("image/"):
+            raise DownloadError(f"unexpected content-type: {raw_ct or 'missing'}")
+        cl = resp.headers.get("Content-Length")
+        if cl:
+            try:
+                if int(cl) > max_bytes:
+                    raise DownloadError(f"content-length {cl} exceeds limit {max_bytes}")
+            except ValueError:
+                pass
+        buf = bytearray()
+        while True:
+            chunk = resp.read(_DOWNLOAD_CHUNK)
+            if not chunk:
+                break
+            if len(buf) + len(chunk) > max_bytes:
+                raise DownloadError(f"response exceeds limit {max_bytes}")
+            buf.extend(chunk)
+    if not buf:
+        raise DownloadError("empty image body")
+    return bytes(buf), raw_ct
+
+
 def page_token(base_url: str, cookie: str) -> str | None:
     req = urllib.request.Request(base_url.rstrip("/") + "/ssb/redirect",
                                  headers={"Cookie": f"d={urllib.parse.quote(cookie)}", "User-Agent": "Mozilla/5.0"})

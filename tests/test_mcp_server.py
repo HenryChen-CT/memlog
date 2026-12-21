@@ -62,6 +62,23 @@ def test_get_context_dispatches_to_deja_for_session(memlog_env, monkeypatch):
     assert "session abc 的原文" in mcp_server.get_context("session:abc")
 
 
+def test_get_context_includes_slack_image_paths(memlog_env, tmp_path):
+    img = tmp_path / "F_CTX.png"
+    img.write_bytes(b"x")
+    s = Store()
+    s.upsert(parse_event({
+        "id": "C1:100.0",
+        "conversation": {"id": "C1", "name": "team-chat", "kind": "public"},
+        "ts": "2026-10-19T09:00:00+00:00",
+        "actor": {"id": "U2", "name": "Kai"},
+        "text": "截图\n[图片 OCR] 正常",
+        "attachments": [{"type": "image", "file_id": "F_CTX", "local_path": str(img), "width": 800, "height": 600}],
+    }, source="slack"))
+    out = mcp_server.get_context("slack:C1:100.0")
+    assert "[图片 OCR] 正常" in out
+    assert f"〔原图 {img}〕" in out
+
+
 def test_get_ticket_merges_jira_status_and_stored_timeline(memlog_env, monkeypatch):
     s = Store()
     put(s, "j1", "PRJ-1 状态：In QA → In UAT", source="jira", conv="PRJ-1", thread="PRJ-1")

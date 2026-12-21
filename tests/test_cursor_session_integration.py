@@ -103,8 +103,8 @@ def test_context_overview_day_topic_todo_feed_hook(isolated_env):
     act = todo.ticket_activity(s.db, "PRJ-10", "2026-10-20T07:00:00+00:00")
     assert act and "atlas · PRJ-10" in act
 
-    # feed.event_dict 暴露 cwd / branch，feed.sources_of("session") 展开两者
-    assert feed.sources_of("session") == ["claude-session", "cursor-session"]
+    # feed.event_dict 暴露 cwd / branch，feed.sources_of("session") 展开全部 session 源
+    assert feed.sources_of("session") == list(SESSION_SOURCES)
     row = s.db.execute("select *, null as person from events where source='cursor-session' and id='cu1'").fetchone()
     ed = feed.event_dict(row)
     assert ed["cwd"] == "/Users/x/code/atlas" and ed["branch"] == "PRJ-10"

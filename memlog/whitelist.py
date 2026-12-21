@@ -160,7 +160,9 @@ class Whitelist:
         menu: dict[str, list] = {}
         new_cutoff = datetime.now(timezone.utc) - timedelta(days=NEW_DAYS)
         for source in sorted(convs_by_source):
-            convs = [c for c in convs_by_source[source] if c["status"] != "denied"]
+            all_convs = convs_by_source[source]
+            convs = [c for c in all_convs if c["status"] != "denied"]
+            denied_convs = [c for c in all_convs if c["status"] == "denied"]
             lines.append(f"## {source}\n")
             items = []
             allowed, scope = [], {}
@@ -179,6 +181,15 @@ class Whitelist:
                     "id": c["conv_id"], "name": c["name"], "allowed": state != "off",
                     "state": state, "dm": is_dm(source, c["kind"]),
                     "new": state == "off" and first is not None and first >= new_cutoff,
+                    "events": int(counts.get(c["conv_id"], 0)),
+                })
+            # 已拉黑（denied）的会话仅写入菜单栏专用清单（state="deny", allowed=False, new=False），
+            # 绝不进入 allow / scope / 白名单.md，避免被误放行或作为新发现提示
+            for c in denied_convs:
+                items.append({
+                    "id": c["conv_id"], "name": c["name"], "allowed": False,
+                    "state": "deny", "dm": is_dm(source, c["kind"]),
+                    "new": False,
                     "events": int(counts.get(c["conv_id"], 0)),
                 })
             lines.append("")
@@ -200,7 +211,7 @@ class Whitelist:
         content = "\n".join(lines)
         f = self._file()
         f.parent.mkdir(parents=True, exist_ok=True)
-        if not f.exists() or f.read_text() != content:   # 内容没变就不写，避免打扰 Obsidian
+        if not f.exists() or f.read_text() != content:   # 内容没变就不写，避免无谓落盘和文件监听抖动
             tmp = f.with_suffix(".tmp")
             tmp.write_text(content)
             tmp.replace(f)

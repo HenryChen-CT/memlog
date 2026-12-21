@@ -27,6 +27,8 @@ create index if not exists events_ts on events(ts);
 create index if not exists events_conv on events(source, conv_id, ts);
 -- 「今日新增」每分钟数一次（health.today_counts）：没有这个索引时按来源把全部事件过一遍
 create index if not exists events_first_seen on events(source, first_seen);
+-- 外部程序按 (updated_at, source, id) 增量游标拉取更新（晚到 OCR、编辑正文）
+create index if not exists events_updated_at on events(updated_at, source, id);
 -- 读前后文用（context.event_context）：表达式要和 context._order() 一字不差，否则用不上
 create index if not exists events_conv_order on events(source, conv_id,
   coalesce(nullif(json_extract(extra, '$.order_key'), ''), ts), ts);
@@ -47,6 +49,73 @@ create index if not exists identities_email on identities(email_hash);
 """
 
 HEALTH_FIELDS = {"last_ok", "last_event", "last_heartbeat", "last_error", "last_error_at", "restarts"}
+
+
+def _safe_unlink_slack_images(local_paths: list[str], state_dir) -> int:
+    """只删除位于 ``state/slack/images/`` 目录内的文件，并同步移除 index.json 里的对应条目。"""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    root = (Path(state_dir) / "slack" / "images").resolve()
+    if not root.is_dir():
+        return 0
+    removed_resolved: set[str] = set()
+    removed = 0
+    for raw in local_paths:
+        if not raw or not isinstance(raw, str):
+            continue
+        try:
+            target = Path(raw).resolve()
+            target.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if target.name == "index.json":
+            continue
+        try:
+            if target.is_file():
+                target.unlink()
+                removed_resolved.add(str(target))
+                removed += 1
+        except OSError:
+            continue
+    idx = root / "index.json"
+    if removed_resolved and idx.is_file():
+        try:
+            data = json.loads(idx.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            changed = False
+            for fid in list(data.keys()):
+                entry = data[fid]
+                epath = entry.get("path") if isinstance(entry, dict) else None
+                if not epath:
+                    continue
+                try:
+                    resolved = str(Path(epath).resolve())
+                except OSError:
+                    resolved = epath
+                if resolved in removed_resolved:
+                    del data[fid]
+                    changed = True
+            if changed:
+                raw_out = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                fd, tmp = tempfile.mkstemp(prefix=".index.", suffix=".tmp", dir=str(root))
+                try:
+                    os.write(fd, raw_out)
+                    os.close(fd)
+                    os.replace(tmp, idx)
+                except Exception:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+    return removed
 
 
 def now() -> str:
@@ -275,6 +344,27 @@ class Store:
             self.db.commit()
             return True
 
+    def set_text_and_attachments(self, source: str, id: str, text: str, attachments: list[dict]) -> bool:
+        """回填更新一条事件的正文与附件（如补采 Slack 历史图片 OCR 和 local_path）。
+        版本 +1、refs 和 bigram 索引同步更新；content_hash 置空以便后续插件更新不被忽略。"""
+        with self.lock:
+            row = self.db.execute(
+                "select rowid, conv_name, actor_name, text, attachments from events where source=? and id=?",
+                (source, id)).fetchone()
+            if not row:
+                return False
+            new_text = redact(text)
+            new_atts = json.dumps(attachments, ensure_ascii=False)
+            if row["text"] == new_text and row["attachments"] == new_atts:
+                return False
+            self.db.execute(
+                "update events set text=?, attachments=?, refs=?, content_hash='', version=version+1, updated_at=? "
+                "where rowid=?",
+                (new_text, new_atts, json.dumps(extract_refs(new_text, row["conv_name"])), now(), row["rowid"]))
+            bigram_index_row(self.db, row["rowid"], "", new_text, row["conv_name"], row["actor_name"])
+            self.db.commit()
+            return True
+
     def get(self, source: str, id: str):
         row = self.db.execute("select * from events where source=? and id=?", (source, id)).fetchone()
         return dict(row) if row else None
@@ -301,19 +391,78 @@ class Store:
 
     DERIVED_TABLES = ("replies",)
 
+    def _cleanup_slack_image_files(self, source: str, attachments_rows: list[str]) -> int:
+        """安全删除待删 Slack 事件在 state/slack/images/ 下的本地图片文件，绝不碰目录外文件（如 QQ 原图），
+        也不删仍被库内其他 Slack 事件引用的共享文件。"""
+        if source != "slack" or not attachments_rows:
+            return 0
+        from pathlib import Path
+        local_paths: list[str] = []
+        for raw in attachments_rows:
+            if not raw or raw == "[]":
+                continue
+            try:
+                atts = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(atts, list):
+                continue
+            for att in atts:
+                if isinstance(att, dict) and isinstance(att.get("local_path"), str) and att["local_path"]:
+                    local_paths.append(att["local_path"])
+        if not local_paths:
+            return 0
+        # 若同一图片被多条事件（如转发 / 共享 file_id）引用，仍存在于库中的路径保留不删
+        still_referenced: set[str] = set()
+        with self.lock:
+            rows = self.db.execute(
+                "select attachments from events where source='slack' and attachments != '[]'"
+            ).fetchall()
+        for (raw,) in rows:
+            try:
+                atts = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(atts, list):
+                continue
+            for att in atts:
+                lp = att.get("local_path") if isinstance(att, dict) else None
+                if isinstance(lp, str) and lp:
+                    try:
+                        still_referenced.add(str(Path(lp).resolve()))
+                    except OSError:
+                        still_referenced.add(lp)
+        if still_referenced:
+            filtered = []
+            for lp in local_paths:
+                try:
+                    resolved = str(Path(lp).resolve())
+                except OSError:
+                    resolved = lp
+                if resolved not in still_referenced:
+                    filtered.append(lp)
+            local_paths = filtered
+        if not local_paths:
+            return 0
+        return _safe_unlink_slack_images(local_paths, paths.state_dir())
+
     def _delete_events(self, source: str, cond: str, args: tuple) -> int:
         """按条件删某来源的事件，连同引用它们的派生表；FTS 和向量由 events 上的触发器跟着删。"""
         with self.lock:
-            ids = [r[0] for r in self.db.execute(f"select id from events where source=? and {cond}",
-                                                 (source, *args))]
-            if not ids:
+            rows = self.db.execute(
+                f"select id, attachments from events where source=? and {cond}",
+                (source, *args)).fetchall()
+            if not rows:
                 return 0
+            ids = [r[0] for r in rows]
+            att_rows = [r[1] for r in rows]
             for table in self.DERIVED_TABLES:
                 if self.db.execute("select 1 from sqlite_master where name=?", (table,)).fetchone():
                     self.db.executemany(f"delete from {table} where source=? and id=?", [(source, i) for i in ids])
             self.db.execute(f"delete from events where source=? and {cond}", (source, *args))
             self.db.commit()
-            return len(ids)
+        self._cleanup_slack_image_files(source, att_rows)
+        return len(ids)
 
     def forget(self, source: str, conv_id: str | None = None, before: str | None = None, dry_run=False) -> int:
         where, args = ["source=?"], [source]
@@ -324,12 +473,19 @@ class Store:
             where.append("ts<?")
             args.append(before)
         cond = " and ".join(where)
+        att_rows: list[str] = []
         with self.lock:
-            n = self.db.execute(f"select count(*) from events where {cond}", args).fetchone()[0]
-            if not dry_run:
+            if dry_run:
+                n = self.db.execute(f"select count(*) from events where {cond}", args).fetchone()[0]
+            else:
+                rows = self.db.execute(f"select attachments from events where {cond}", args).fetchall()
+                n = len(rows)
+                att_rows = [r[0] for r in rows]
                 self.db.execute(f"delete from events where {cond}", args)
                 self.db.execute("insert into tombstones values (?,?,?,?)", (source, conv_id, before, now()))
                 self.db.commit()
+        if not dry_run:
+            self._cleanup_slack_image_files(source, att_rows)
         return n
 
     def count_since(self, source: str, since: str) -> int:

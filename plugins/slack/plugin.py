@@ -46,7 +46,8 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I 模式不会自动加入脚本目录
-from slack_api import AuthError, NoWorkspace, RateLimited, call, d_cookie, workspace_tokens  # noqa: E402
+from images import SlackImageProcessor  # noqa: E402
+from slack_api import AuthError, NoWorkspace, RateLimited, call, d_cookie, download_file, workspace_tokens  # noqa: E402
 
 THREAD_LOOKBACK_DAYS = 7
 CANDIDATE_HOURS = 48        # 0 回复的候选父消息（我发的 / @我 / DM）保留多久等待首条回复
@@ -171,6 +172,9 @@ class Slack:
             yield from r["messages"]["matches"]
             if page >= r["messages"]["paging"]["pages"]:
                 return
+
+    def download(self, url, *, max_bytes=15 << 20, timeout=15.0):
+        return download_file(url, self.token, self.cookie, max_bytes=max_bytes, timeout=timeout)
 
     def name(self, uid):
         if not uid:
@@ -442,7 +446,7 @@ def backfill_pending(state, scopes, convs, days) -> list[str]:
 
 
 def backfill(slack, me, team, convs, scopes, state, days, started, deadline, seen, clock=time.monotonic,
-             watched=None, team_id=None) -> int:
+             watched=None, team_id=None, image_processor=None) -> int:
     """给选中的会话补 `days` 天历史（[slack] backfill_days），返回本轮输出的事件数。
 
     增量轮只看游标之后的消息，所以装好后才勾选的会话没有历史。这里按会话从新往旧一页一页翻
@@ -461,7 +465,9 @@ def backfill(slack, me, team, convs, scopes, state, days, started, deadline, see
             return
         seen.add(key)
         count += 1
-        emit({"type": "event", "event": to_event(m, c, me, team, slack.name, reasons, team_id=team_id)})
+        emit({"type": "event", "event": to_event(
+            m, c, me, team, slack.name, reasons, team_id=team_id,
+            image_processor=image_processor, downloader=getattr(slack, "download", None))})
 
     for cid in backfill_pending(state, scopes, convs, days):
         c = convs[cid]
@@ -620,10 +626,18 @@ def thread_ts_of(match):
     return urllib.parse.parse_qs(q).get("thread_ts", [None])[0]
 
 
-def to_event(m, c, me, team, name_of, reasons, team_id=None):
+def to_event(m, c, me, team, name_of, reasons, team_id=None, image_processor=None, downloader=None):
     name, kind = name_kind(c, name_of)
     uid = m.get("user")
     tts = m.get("thread_ts")
+    body = readable(m.get("text") or attachment_text(m), name_of)
+    attachments: list[dict] = []
+    if image_processor is not None:
+        attachments, marks = image_processor.process_message(m, downloader=downloader)
+        text = "\n".join([*( [body] if body else [] ), *marks]) if marks else body
+    else:
+        attachments = _image_attachments(m)
+        text = with_files(body, m)
     return {
         "id": f"{c['id']}:{m['ts']}",
         "conversation": {"id": c["id"], "name": name, "kind": kind},
@@ -631,8 +645,9 @@ def to_event(m, c, me, team, name_of, reasons, team_id=None):
         "actor": {"id": uid or m.get("bot_id"),
                   "name": name_of(uid) or m.get("username") or m.get("bot_id") or "unknown",
                   "is_me": uid == me},
-        "text": with_files(readable(m.get("text") or attachment_text(m), name_of), m),
+        "text": text,
         "thread_id": f"{c['id']}:{tts}" if tts else None,
+        **({"attachments": attachments} if attachments else {}),
         "extra": {"team": team, **({"team_id": team_id} if team_id else {}),
                   "is_bot": bool(m.get("bot_id")) or m.get("subtype") == "bot_message",
                   "reasons": sorted(reasons), "reply_count": m.get("reply_count", 0),
@@ -640,15 +655,42 @@ def to_event(m, c, me, team, name_of, reasons, team_id=None):
     }
 
 
+def _image_attachments(m) -> list[dict]:
+    files = [f for f in m.get("files") or [] if isinstance(f, dict) and f.get("mode") != "tombstone"]
+    out = []
+    for f in files:
+        if not str(f.get("mimetype") or "").lower().startswith("image/"):
+            continue
+        att: dict = {"type": "image"}
+        if f.get("id"):
+            att["file_id"] = str(f["id"])
+        fname = f.get("name") or f.get("title")
+        if fname:
+            att["filename"] = str(fname)
+        if f.get("mimetype"):
+            att["mimetype"] = str(f["mimetype"])
+        w = f.get("original_w") or f.get("width")
+        h = f.get("original_h") or f.get("height")
+        if w:
+            att["width"] = int(w)
+        if h:
+            att["height"] = int(h)
+        if f.get("size"):
+            att["filesize"] = int(f["size"])
+        out.append(att)
+    return out
+
+
 def file_marks(m) -> str:
-    """附件写进正文：[图片] / [图片 ×2] / [文件 名字]。原来不记，只发一张截图的消息存成空正文，
-    秘书当成「没有文字内容」跳过了（2026-11-04）。"""
-    files = [f for f in m.get("files") or [] if f.get("mode") != "tombstone"]
-    images = sum(1 for f in files if str(f.get("mimetype") or "").startswith("image/"))
-    marks = [f"[图片{f' ×{images}' if images > 1 else ''}]"] if images else []
-    marks += [f"[文件 {f.get('name') or f.get('title') or '?'}]" for f in files
-              if not str(f.get("mimetype") or "").startswith("image/")]
-    return " ".join(marks)
+    """附件写进正文：每张图独立占一个 `[图片]`（不再合并成 `[图片 ×N]`），非图片文件写 `[文件 名字]`。"""
+    files = [f for f in m.get("files") or [] if isinstance(f, dict) and f.get("mode") != "tombstone"]
+    marks = []
+    for f in files:
+        if str(f.get("mimetype") or "").lower().startswith("image/"):
+            marks.append("[图片]")
+        else:
+            marks.append(f"[文件 {f.get('name') or f.get('title') or '?'}]")
+    return "\n".join(marks)
 
 
 def with_files(text, m) -> str:
@@ -1015,13 +1057,22 @@ def run():
     stats, latest, skipped = CallStats(), {}, set()
     reported: set[str] = set()
     # 补历史最晚到整轮超时的六成为止：最后一页可能还要拉上百个 thread，留出余量，别被核心杀掉丢了游标
+    total_timeout = float(os.environ.get("MEMLOG_TIMEOUT") or 600)
     history = {"days": 0.0 if quick else configured_backfill_days(), "state": dict(cursor.get("backfill") or {}),
-               "until": begun + 0.6 * float(os.environ.get("MEMLOG_TIMEOUT") or 600)}
+               "until": begun + 0.6 * total_timeout}
+    img_proc = SlackImageProcessor(
+        state_dir=os.environ.get("MEMLOG_STATE_DIR") or None,
+        quick=quick,
+        deadline=begun + 0.85 * total_timeout,
+    )
     try:
         _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                      seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
-                     history=history, probed=probed)
+                     history=history, probed=probed, image_processor=img_proc)
     finally:
+        img_proc.close()
+        if any(img_proc.stats.values()):
+            print(f"[slack] 图片处理 {img_proc.stats}", file=sys.stderr, flush=True)
         print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
                             watched=len(watched), context_left=len(context_todo),
                             **({"quick": 1} if quick else {})),
@@ -1042,7 +1093,7 @@ def _setup(slack):
 
 def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                  seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False,
-                 history=None, probed=None):
+                 history=None, probed=None, image_processor=None):
     # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
     # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
     probed = probed if probed is not None else {}
@@ -1073,13 +1124,16 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
-            emit({"type": "event", "event": to_event(m, c, auth["user_id"], auth["team"], slack.name, reasons,
-                                                    team_id=auth.get("team_id"))})
+            emit({"type": "event", "event": to_event(
+                m, c, auth["user_id"], auth["team"], slack.name, reasons,
+                team_id=auth.get("team_id"), image_processor=image_processor,
+                downloader=None if quick else slack.download)})
     state = (history or {}).get("state") or {}
     if history and history["days"] > 0:
         deadline = min(time.monotonic() + BACKFILL_SECONDS, history["until"])
         added = sum(backfill(slack, auth["user_id"], auth["team"], convs, scopes, state, history["days"],
-                             started, deadline, seen, watched=watched, team_id=auth.get("team_id"))
+                             started, deadline, seen, watched=watched, team_id=auth.get("team_id"),
+                             image_processor=image_processor)
                     for slack, auth, convs in spaces)
         left = {cid for _, _, convs in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
         if added or left:

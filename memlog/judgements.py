@@ -6,7 +6,7 @@ mark_result 记下来；之后：
 - get_context 打开它时先显示标记；
 - 标错的消息不进主动注入。
 
-target 用检索结果里的 id：qqdb:c-… / slack:… / claude-session:… / cursor-session:… / session:…
+target 用检索结果里的 id：qqdb:c-… / slack:… / claude-session:… / cursor-session:… / copilot-session:… / session:…
 """
 from datetime import datetime, timezone
 

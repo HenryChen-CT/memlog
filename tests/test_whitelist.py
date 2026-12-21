@@ -237,8 +237,18 @@ def test_deny_blocks_and_can_be_undone(memlog_env):
     assert w.status("slack", ch["id"]) == "denied"
     assert w.allowed_unit("slack", ch)[0] is False
     assert "alerts-warn" not in _md()                                    # 拉黑的不再列出、不再提示
+    assert json.loads(paths.allow_file("slack").read_text()) == []
+    assert json.loads(paths.scope_file("slack").read_text()) == {}
+    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["slack"]}
+    assert menu[ch["id"]]["state"] == "deny"
+    assert menu[ch["id"]]["allowed"] is False
+    assert menu[ch["id"]]["new"] is False
     w.sync()
     assert w.status("slack", ch["id"]) == "denied"                         # 同步文件后仍是拉黑
+    w.set("slack", ch["id"], "off")                                        # 菜单解除拉黑回到不记录
+    assert w.status("slack", ch["id"]) == "pending"
+    assert w.allowed_unit("slack", ch)[0] is False
+    assert "- [ ] alerts-warn <!-- slack:C0CCCCCCC03 -->" in _md()
     w.set("slack", ch["id"], "all")                                        # 可以改回来
     assert w.allowed_unit("slack", ch) == (True, "all")
     with pytest.raises(ValueError):
