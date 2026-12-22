@@ -229,6 +229,18 @@ class Store:
             self._conns = [(t, c) for t, c in self._conns if c is not conn]
         conn.close()
 
+    def close_all(self) -> None:
+        """核心退出时主动关闭所有线程留下的数据库连接，及时释放 SQLite 句柄与未提交事务。"""
+        with self._conns_lock:
+            conns = list(self._conns)
+            self._conns = []
+        self._local.conn = None
+        for _, conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+
     def _migrate_utc(self) -> None:
         rows = self.db.execute("select rowid, ts, ts_end from events where ts not like '%+00:00' "
                                "or (ts_end is not null and ts_end not like '%+00:00')").fetchall()

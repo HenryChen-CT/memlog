@@ -10,10 +10,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from memlog import paths, pause, settings, wake
-from memlog.health import _age, _slept_since, active_error
+from memlog import adaptive, paths, pause, settings, wake
+from memlog.health import _age, _parse_ts, _slept_since, active_error
 from memlog.plugin import PARTIAL_ERROR_MSG, discover
-from memlog.store import Store
+from memlog.store import Store, open_readonly
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 ICONS = {OK: "✅", WARN: "⚠️ ", FAIL: "❌"}
@@ -32,16 +32,18 @@ def _minutes(age: float) -> str:
 
 
 def check_sources(store: Store, manifests=None, *, wake_state: dict | None = None,
-                  now_ts: float | None = None) -> list[Check]:
+                  now_ts: float | None = None, tz=None) -> list[Check]:
     manifests = manifests if manifests is not None else discover()
     rows = {r["plugin"]: dict(r) for r in store.health()}
     disabled = set(settings.load()["disabled_sources"])
+    quiet_cfg = settings.quiet_hours()
     cur = time.time() if now_ts is None else now_ts
     ws = wake.load_state() if wake_state is None else wake_state
     sleeps = ws.get("sleeps") or []
     last_wake = ws.get("last_wake")
     woke_recently = (last_wake is not None and cur >= last_wake
                      and wake.awake_elapsed(last_wake, cur, sleeps) < wake.WAKE_GRACE)
+    in_quiet = adaptive.is_quiet_hours(now_ts=cur, config=quiet_cfg, tz=tz)
     out = []
     for m in manifests:
         r = rows.get(m.name, {})
@@ -52,13 +54,16 @@ def check_sources(store: Store, manifests=None, *, wake_state: dict | None = Non
         wall_age = _age(last, now_ts=cur)
         awake_age = _age(last, now_ts=cur, sleeps=sleeps)
         slept_s = _slept_since(last, now_ts=cur, sleeps=sleeps)
+        stale_after = adaptive.effective_stale_after(
+            m, now_ts=cur, config=quiet_cfg, tz=tz, last_ok_ts=_parse_ts(last),
+        )
         err = active_error(r)
-        if awake_age > m.stale_after:
+        if awake_age > stale_after:
             if woke_recently and last is not None and (not err or err == PARTIAL_ERROR_MSG):
                 out.append(Check(OK, f"来源 {m.name}",
                                  f"刚从休眠恢复，补采中（上次成功 {_minutes(wall_age)}，含休眠 {int(slept_s // 60)} 分钟）"))
             else:
-                out.append(Check(FAIL, f"来源 {m.name}", f"最近成功 {_minutes(awake_age)}，超过 {m.stale_after // 60} 分钟"
+                out.append(Check(FAIL, f"来源 {m.name}", f"最近成功 {_minutes(awake_age)}，超过 {stale_after // 60} 分钟"
                                  + (f"；错误：{err[:120]}" if err else "")))
         elif err == PARTIAL_ERROR_MSG and woke_recently:
             out.append(Check(OK, f"来源 {m.name}", f"分块补采中，已保存阶段进度（上次成功 {_minutes(wall_age)}）"))
@@ -67,6 +72,9 @@ def check_sources(store: Store, manifests=None, *, wake_state: dict | None = Non
         elif wall_age > m.stale_after and slept_s > 0:
             out.append(Check(OK, f"来源 {m.name}",
                              f"最近成功 {_minutes(wall_age)}（含休眠 {int(slept_s // 60)} 分钟，清醒期 {int(awake_age // 60)} 分钟）"))
+        elif in_quiet and awake_age > m.stale_after:
+            out.append(Check(OK, f"来源 {m.name}",
+                             f"休息时间降频中（最近成功 {_minutes(wall_age)}）"))
         else:
             out.append(Check(OK, f"来源 {m.name}", f"最近成功 {_minutes(wall_age)}"))
     return out
@@ -164,20 +172,35 @@ def check_disk(path: Path | None = None) -> Check:
     return Check(status, "磁盘", f"已用 {pct:.0f}%，剩 {free_gb:.0f}G")
 
 
+class _ReadOnlyStore:
+    """只读视图：给 doctor.run_checks() 复用 check_sources / check_vectors / check_people，
+    避免运行 doctor 时触发 Store() 建表、迁移、ensure_people UPDATE 或 pragma optimize 而等写锁。"""
+
+    def __init__(self, db):
+        self.db = db
+
+    def health(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute("select * from health order by plugin")]
+
+
 def run_checks() -> list[Check]:
-    store = Store()
-    manifests = discover()
-    settings.adopt(store, manifests)       # 第一次运行时把没打开过的来源记成停用，下面才不会把它们报成「坏了」
-    checks = [check_core()]
-    checks += check_sources(store, manifests)
-    checks += check_agents()
-    checks += check_whitelist(manifests)
-    if any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests):   # 没打开 QQ 就不查
-        checks += check_qq_tools()
-    checks += check_vectors(store)
-    checks.append(check_people(store))
-    checks.append(check_disk())
-    return checks
+    db = open_readonly()
+    try:
+        store = _ReadOnlyStore(db)
+        manifests = discover()
+        settings.adopt(store, manifests)       # 第一次运行时把没打开过的来源记成停用，下面才不会把它们报成「坏了」
+        checks = [check_core()]
+        checks += check_sources(store, manifests)
+        checks += check_agents()
+        checks += check_whitelist(manifests)
+        if any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests):   # 没打开 QQ 就不查
+            checks += check_qq_tools()
+        checks += check_vectors(store)
+        checks.append(check_people(store))
+        checks.append(check_disk())
+        return checks
+    finally:
+        db.close()
 
 
 def report(checks: list[Check]) -> str:

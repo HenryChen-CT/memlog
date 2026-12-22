@@ -55,9 +55,13 @@ plugins/<source-name>/
 └── plugin.py       # 任意可执行脚本，向 stdout 输出 JSON 行（事件 / 游标 / 删除）
 ```
 
-参考 `plugins/slack` 或 `plugins/murmur` 的实现，你可以直接对编程 agent 说：
+- **插件作者权威指南**：完整协议、白名单与游标约束、休眠与重试规范、验收勾选表见 [`docs/plugin-author-guide.md`](docs/plugin-author-guide.md)。
+- **最小可运行示例**：[`docs/examples/minimal-plugin/`](docs/examples/minimal-plugin/)（默认不自动启用，采用隔离临时副本验证，含契约测试 `tests/test_plugin_author_example.py`）。
+- **给编程 Agent 用的 Skill**：[`docs/skills/memlog-plugin-author/SKILL.md`](docs/skills/memlog-plugin-author/SKILL.md)（按权威指南询问必要信息、实现并验收；Agent 可直接读取该路径，也可按需手工复制到 `.claude/skills/memlog-plugin-author/SKILL.md`，`.claude/` 不纳入 memlog 更新管理）。
 
-> 参考 `plugins/murmur/manifest.toml` 和 `plugin.py`，帮我写一个 memlog 插件接入 `<你的数据源>`，并补上单元测试。
+你可以直接对编程 agent 说：
+
+> 读一下 `docs/skills/memlog-plugin-author/SKILL.md` 和 `docs/plugin-author-guide.md`，帮我写一个 memlog 插件接入 `<你的数据源>`，并按指南验收勾选表完成隔离测试。
 
 ## 数据去哪了
 
@@ -140,7 +144,7 @@ zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器
 | `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | 认 ticket 号、按条件取消息、列会话、已读位置、马上采一轮（JSON，给别的程序用，见 `memlog/feed.py`） |
 | `memlog usage` | 查看 MCP 调用次数、搜空比例、hook 注入统计 |
 | `memlog pause 1h` / `memlog resume` | 暂停 / 恢复全部采集 |
-| `memlog update check` / `apply` / `rollback` | 检查、执行或回滚官方公开版一键更新（先备份、默认保护本地定制） |
+| `memlog update check` / `apply` / `rollback` / `notice` | 检查、执行、回滚官方公开版一键更新或查看/关闭跨进程更新结果（先备份、默认保护本地定制；菜单栏齿轮「检查更新」会打开独立原生更新面板展示实时阶段与结果） |
 | `memlog forget …` | 彻底删除某个来源 / 会话 / 时间段的数据 |
 
 ## 可选来源与配套工具

@@ -23,6 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))          # -I 模式不会自动把脚本目录加入 sys.path
+import adaptive_local  # noqa: E402
 import db  # noqa: E402
 import ocr as image_ocr  # noqa: E402
 import pb  # noqa: E402
@@ -58,6 +59,16 @@ C2C_SELECT = ('SELECT "40001" AS msg_id, "40050" AS ts, "40020" AS sender_uid, '
               'ORDER BY "40050"')
 
 
+GROUP_BY_ID = ('SELECT "40001" AS msg_id, "40050" AS ts, "40020" AS sender_uid, '
+               '"40090" AS name_remark, "40093" AS name_card, "40011" AS msg_type, '
+               '"40012" AS subtype, "40800" AS blob, "40021" AS conv_key '
+               'FROM group_msg_table WHERE "40021" = ? AND "40001" = ? LIMIT 1')
+C2C_BY_ID = ('SELECT "40001" AS msg_id, "40050" AS ts, "40020" AS sender_uid, '
+             'NULL AS name_remark, NULL AS name_card, "40011" AS msg_type, '
+             '"40012" AS subtype, "40800" AS blob, "40021" AS conv_key '
+             'FROM c2c_msg_table WHERE "40021" = ? AND "40001" = ? LIMIT 1')
+
+
 def emit(obj) -> None:
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
@@ -86,6 +97,19 @@ def allowed_ids() -> set[str]:
         return set()
 
 
+def run_mode_and_targets(cursor: dict) -> tuple[str, list[str]]:
+    """解析核心下发的运行模式（full / partial / quick）与局部目标列表。"""
+    raw_mode = (os.environ.get("MEMLOG_RUN_MODE") or "").strip().lower()
+    if os.environ.get("MEMLOG_QUICK") == "1" or raw_mode == "quick":
+        return ("quick" if cursor.get("ts") else "full"), []
+    if raw_mode == "partial":
+        raw_targets = load_json_env("MEMLOG_TARGETS", [])
+        targets = [str(t).strip() for t in raw_targets if isinstance(t, str) and t.strip()] \
+            if isinstance(raw_targets, list) else []
+        return "partial", targets
+    return "full", []
+
+
 def my_names() -> set[str]:
     cfg = state_dir().parent / "config.toml"
     try:
@@ -96,14 +120,7 @@ def my_names() -> set[str]:
 
 def source_signature(account: Path) -> list:
     """(db 大小/mtime, wal 大小/mtime)：判断这轮有没有新数据可读。"""
-    sig = []
-    for name in ("nt_msg.db", "nt_msg.db-wal"):
-        try:
-            st = (account / "nt_db" / name).stat()
-            sig += [st.st_size, st.st_mtime_ns]
-        except OSError:
-            sig += [0, 0]
-    return sig
+    return adaptive_local.source_signature(account)
 
 
 def detect_my_uid(conn) -> str | None:
@@ -278,10 +295,106 @@ def read_positions(conn, convs: dict[str, dict], my_uid: str | None, since: int,
     return out
 
 
+def _image_md5s(event: dict) -> list[str]:
+    return [
+        str(att["md5"]).lower()
+        for att in (event.get("attachments") or ())
+        if isinstance(att, dict) and att.get("type") == "image" and isinstance(att.get("md5"), str)
+    ]
+
+
+def _has_retryable_ocr_miss(event: dict, ocr) -> bool:
+    """判断本条消息是否还有图片因尚未落盘或临时失败而需要延后重试 OCR。"""
+    if render.IMAGE not in (event.get("text") or ""):
+        return False
+    if ocr is None:
+        return True
+    outcomes = getattr(ocr, "outcomes", None) or {}
+    retryable = False
+    for att in (event.get("attachments") or ()):
+        if not isinstance(att, dict) or att.get("type") != "image":
+            continue
+        key = att.get("md5") or att.get("local_path") or ""
+        status = outcomes.get(key)
+        if status in ("missing", "failed", None):
+            retryable = True
+    return retryable
+
+
+def _fetch_message_by_id(conn, kind: str, conv_key: str, msg_id: int) -> dict | None:
+    sql = GROUP_BY_ID if kind == "group" else C2C_BY_ID
+    rows = db.dict_rows(conn, sql, (conv_key, msg_id))
+    return rows[0] if rows else None
+
+
+def _backfill_pending_ocr(
+    conn,
+    pending_ocr: adaptive_local.PendingOcrQueue,
+    convs_by_key: dict[str, dict],
+    allowed: set[str],
+    seen_event_ids: set[str],
+    *,
+    my_uid: str | None,
+    names: set[str],
+    ocr,
+    remarks: dict[str, str],
+    now: int,
+    budget: int,
+) -> int:
+    """完整轮兜底：对之前快速轮/局部轮或图片晚到留下的待补写条目做幂等 OCR 回写。"""
+    backfilled = 0
+    for item in pending_ocr.due_items(now, allowed):
+        if backfilled >= budget:
+            break
+        ev_id = str(item.get("id") or "")
+        if ev_id in seen_event_ids:
+            continue
+        conv_key = str(item.get("conv_key") or "")
+        kind = str(item.get("kind") or "")
+        msg_id = int(item.get("msg_id") or 0)
+        conv = convs_by_key.get(conv_key)
+        if conv is None:
+            # 无法在当前会话清单中映射出会话名以复核白名单授权：安全清理，绝不盲目回写
+            pending_ocr.mark_done(kind, msg_id)
+            continue
+        conv = {k: v for k, v in conv.items() if not k.startswith("_")}
+        if conv["id"] not in allowed:
+            pending_ocr.mark_done(kind, msg_id)
+            continue
+        row = _fetch_message_by_id(conn, kind, conv_key, msg_id)
+        if row is None:
+            pending_ocr.mark_done(kind, msg_id)
+            continue
+        event = render.message_event(conv, row, my_uid=my_uid, my_names=names, ocr=ocr, remarks=remarks)
+        if not event:
+            pending_ocr.mark_done(kind, msg_id)
+            continue
+        if _has_retryable_ocr_miss(event, ocr):
+            # 仍有晚到图片未落盘：若本次部分图片已识别出文字，仍幂等回写已有进展
+            if "[图片 OCR]" in event["text"]:
+                emit({"type": "event", "event": event})
+                backfilled += 1
+            pending_ocr.mark_retry(kind, msg_id, now)
+        else:
+            if "[图片 OCR]" in event["text"]:
+                emit({"type": "event", "event": event})
+                backfilled += 1
+            pending_ocr.mark_done(kind, msg_id)
+    return backfilled
+
+
 def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
-              allowed: set[str], sig: list, now: int, quick: bool = False) -> int:
-    """quick（MEMLOG_QUICK=1，get_unread 要的快速轮）：不做图片识别、不交游标。下一个完整轮从原来的
-    位置重读这些消息，把图片里的文字补上（核心按 id 更新）。"""
+              allowed: set[str], sig: list, now: int, quick: bool = False,
+              run_mode: str | None = None, targets: list[str] | None = None,
+              pending_ocr: adaptive_local.PendingOcrQueue | None = None) -> int:
+    """支持三种轮次：
+    - full：完整轮，含 OCR、延后 OCR 幂等补写、会话列表与全局游标推进；
+    - quick（MEMLOG_QUICK=1）：未读现查快速轮，不做 OCR、不交游标，但上报已读位置；
+    - partial（MEMLOG_RUN_MODE=partial）：变化提示触发的局部轮，不做 OCR、不报会话列表、不推进全局游标，
+      仅扫描白名单内（及可选 targets 交集）的新消息，并将含图片消息记入延后 OCR 队列。
+    """
+    mode = run_mode or ("quick" if quick else "full")
+    fast = mode in ("quick", "partial")
     steps = []                      # 各步用时，写进 qqdb.log：刷新慢时看大头在哪（2026-10-28）
     mark = time.monotonic()
 
@@ -301,7 +414,7 @@ def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
     conversations = conversation_list(conn, groups, profiles, now - int(LIST_DAYS * 86400))
     lap("会话列表")
     convs_by_key = {c["_key"]: c for c in conversations.values()}
-    if not quick:           # 快速轮不报会话清单：核心每收到一个会话就写一次库，几十个会话要多等一两秒
+    if not fast:            # 快速轮与局部轮不报会话清单：核心每收到一个会话就写一次库，几十个会话要多等一两秒
         for conv in sorted(conversations.values(), key=lambda c: (c["kind"], c["name"])):
             emit({"type": "conversation",
                   "conversation": {"id": conv["id"], "name": conv["name"], "kind": conv["kind"]}})
@@ -312,28 +425,39 @@ def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
     if not cursor.get("ts"):
         base_since = now - int(BACKFILL_DAYS * 86400)
     backfill_since = now - int(BACKFILL_DAYS * 86400)
-    if quick:
-        # 快速轮只要游标之后的新消息，不回看、不回填：游标不早于完整轮见过的最新一条消息，回看到的都是
+    if fast:
+        # 快速轮/局部轮只要游标之后的新消息，不回看、不回填：游标不早于完整轮见过的最新一条消息，回看到的都是
         # 完整轮已经带着图片文字入库的，再交一遍（不带图片文字）会把它们盖掉（2026-11-27 实测盖了 3 条）
-        base_since = backfill_since = int(cursor.get("ts") or 0)
+        floor = int(cursor.get("ts") or (now - OVERLAP_SECONDS))
+        base_since = backfill_since = floor
+    target_set = set(targets or ())
     since_by_key = {}
     for conv in conversations.values():
         if conv["id"] not in allowed:
             continue
+        if mode == "partial" and target_set and conv["id"] not in target_set and conv["_key"] not in target_set:
+            continue
         since_by_key[conv["_key"]] = backfill_since if conv["id"] not in previously else base_since
 
     wanted = {k: v for k, v in convs_by_key.items() if k in since_by_key}
-    try:
-        read = read_positions(conn, wanted, my_uid, now - int(LIST_DAYS * 86400), masks)
-    except Exception as e:          # 未读表的结构是推断的：读不了不能影响采消息
-        print(f"[qqdb] 已读位置读取失败：{e}", file=sys.stderr)
-        read = {}
-    if read:
-        emit({"type": "meta", "key": "read", "value": {"at": iso(now), "conversations": read}})
-    lap("已读位置")
+    if mode != "partial":
+        try:
+            read = read_positions(conn, wanted, my_uid, now - int(LIST_DAYS * 86400), masks)
+        except Exception as e:          # 未读表的结构是推断的：读不了不能影响采消息
+            print(f"[qqdb] 已读位置读取失败：{e}", file=sys.stderr)
+            read = {}
+        if read:
+            emit({"type": "meta", "key": "read", "value": {"at": iso(now), "conversations": read}})
+        lap("已读位置")
+
+    queue = pending_ocr if pending_ocr is not None else adaptive_local.PendingOcrQueue(work)
+    queue.prune(now, allowed)
+
     emitted = 0
+    ocr_backfilled = 0
+    seen_event_ids: set[str] = set()
     max_ts = int(cursor.get("ts") or 0)
-    ocr = None if quick else image_ocr.ImageOcr(account)
+    ocr = None if fast else image_ocr.ImageOcr(account)
     read_s = 0.0
     try:
         rows = fetch_new_messages(conn, wanted, since_by_key)
@@ -345,15 +469,61 @@ def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
                 read_s += time.monotonic() - t
                 break
             read_s += time.monotonic() - t
-            max_ts = max(max_ts, int(row.get("ts") or 0))
+            row_ts = int(row.get("ts") or 0)
+            max_ts = max(max_ts, row_ts)
             event = render.message_event(conv, row, my_uid=my_uid, my_names=names, ocr=ocr, remarks=remarks)
             if not event:
                 continue
             emit({"type": "event", "event": event})
             emitted += 1
+            seen_event_ids.add(event["id"])
+            conv_key = str(row.get("conv_key") or "")
+            msg_id = int(row.get("msg_id") or 0)
+            if fast:
+                if render.IMAGE in event["text"] and conv_key and msg_id:
+                    queue.enqueue(
+                        conv_id=conv["id"],
+                        conv_key=conv_key,
+                        kind=conv["kind"],
+                        msg_id=msg_id,
+                        ts=row_ts,
+                        md5s=_image_md5s(event),
+                        now_ts=now,
+                    )
+            else:
+                if _has_retryable_ocr_miss(event, ocr) and conv_key and msg_id:
+                    is_new = queue.enqueue(
+                        conv_id=conv["id"],
+                        conv_key=conv_key,
+                        kind=conv["kind"],
+                        msg_id=msg_id,
+                        ts=row_ts,
+                        md5s=_image_md5s(event),
+                        now_ts=now,
+                    )
+                    if not is_new:
+                        queue.mark_retry(conv["kind"], msg_id, now)
+                elif msg_id:
+                    queue.mark_done(conv["kind"], msg_id)
             if emitted >= MAX_EVENTS:
                 break
+        if not fast and emitted < MAX_EVENTS:
+            ocr_backfilled = _backfill_pending_ocr(
+                conn,
+                queue,
+                convs_by_key,
+                allowed,
+                seen_event_ids,
+                my_uid=my_uid,
+                names=names,
+                ocr=ocr,
+                remarks=remarks,
+                now=now,
+                budget=MAX_EVENTS - emitted,
+            )
+            emitted += ocr_backfilled
     finally:
+        queue.save()
         if ocr is not None:
             ocr.close()
     lap("读消息 + 渲染")
@@ -361,9 +531,11 @@ def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
     if ocr is not None and any(ocr.stats.values()):
         took = "，".join(f"{k} {v:.1f}s" for k, v in ocr.seconds.items())
         print(f"[qqdb] 图片识别 {ocr.stats}（{took}）", file=sys.stderr)
-    print(f"[qqdb] {'快速轮 ' if quick else ''}各步 {'，'.join(steps)}，消息 {emitted} 条", file=sys.stderr)
+    mode_tag = "快速轮 " if mode == "quick" else ("局部轮 " if mode == "partial" else "")
+    backfill_note = f"（延后 OCR 补写 {ocr_backfilled} 条）" if ocr_backfilled else ""
+    print(f"[qqdb] {mode_tag}各步 {'，'.join(steps)}，消息 {emitted} 条{backfill_note}", file=sys.stderr)
 
-    if not quick:
+    if not fast:
         # 游标 = max(上次, 本轮见到的最新消息, now-重叠)：单调不回退；空闲时下次只看最近一小时
         cursor_ts = max(int(cursor.get("ts") or 0), max_ts, now - OVERLAP_SECONDS)
         emit({"type": "cursor", "value": {"ts": cursor_ts, "my_uid": my_uid, "sig": sig,
@@ -372,35 +544,82 @@ def _emit_all(account: Path, conn, work: Path, db_key: str, cursor: dict,
     return 0
 
 
-def find_account(cursor: dict, quick: bool) -> Path | None:
-    """快速轮直接用上一个完整轮记下的账号目录（找一遍要 0.7 秒），目录不在了再重新找。"""
-    cached = Path(cursor["account"]) if quick and isinstance(cursor.get("account"), str) else None
+def find_account(cursor: dict, fast: bool) -> Path | None:
+    """快速轮/局部轮直接用上一个完整轮记下的账号目录（找一遍要 0.7 秒），目录不在了再重新找。"""
+    cached = Path(cursor["account"]) if fast and isinstance(cursor.get("account"), str) else None
     if cached and (cached / "nt_db" / "nt_msg.db").is_file():
         return cached
     return db.account_dir()
 
 
+def _partial_sig_covered(watch_state: dict, sig: list, allowed_sorted: list[str], targets: list[str]) -> bool:
+    """判断本轮局部刷新是否已被上一次同签名的局部轮完全覆盖（去重空转，仅比较哈希指纹）。"""
+    allow_h = adaptive_local.list_hash(allowed_sorted)
+    if watch_state.get("partial_sig") != sig or watch_state.get("partial_allow_hash") != allow_h:
+        return False
+    if watch_state.get("partial_all_targets") is True:
+        return True
+    prev_hashes = watch_state.get("partial_target_hashes")
+    if not isinstance(prev_hashes, list) or not targets:
+        return False
+    want_hashes = {adaptive_local.conv_hash(t) for t in targets}
+    return want_hashes.issubset(set(prev_hashes))
+
+
 def main() -> int:
+    now = int(time.time())
+    if adaptive_local.is_paused(state_dir(), now_ts=now):
+        emit({"type": "heartbeat"})
+        return 0        # 采集已暂停：零开销跳过
+
     cursor = load_json_env("MEMLOG_CURSOR", {}) or {}
-    # 快速轮（get_unread 现查）：还没跑过完整轮就照常跑完整轮
-    quick = os.environ.get("MEMLOG_QUICK") == "1" and bool(cursor.get("ts"))
-    account = find_account(cursor, quick)
+    mode, targets = run_mode_and_targets(cursor)
+    fast = mode in ("quick", "partial")
+    account = find_account(cursor, fast)
     if account is None:
         emit({"type": "error", "message": "找不到 QQ 账号数据目录（nt_qq_*/nt_db/nt_msg.db）"})
         return 1
     allowed = allowed_ids()
+    allowed_sorted = sorted(allowed)
+    work = state_dir() / "qqdb"
+    change_filter = adaptive_local.ChangeFilter(work)
+    pending_ocr = adaptive_local.PendingOcrQueue(work)
+    pending_ocr.prune(now, allowed)
+    pending_ocr.save()
+
+    if mode == "partial":
+        if not allowed:
+            emit({"type": "heartbeat"})
+            return 0    # 白名单为空：局部轮无需解密或同步镜像
+        watch_state = change_filter.load()
+        if now < change_filter.backoff_until(watch_state):
+            emit({"type": "heartbeat"})
+            return 0    # 局部轮退避期：让完整轮兜底恢复
+
     sig = source_signature(account)
-    if (cursor.get("sig") == sig and cursor.get("allow") == sorted(allowed) and cursor.get("ts")):
-        emit({"type": "heartbeat"})
-        return 0        # 源库和授权会话都没变：直接跳过
+    same_source_and_allow = (
+        cursor.get("sig") == sig
+        and cursor.get("allow") == allowed_sorted
+        and bool(cursor.get("ts"))
+    )
+    if same_source_and_allow:
+        if fast or not pending_ocr.has_ready_image(account, now, allowed, image_ocr.has_image_on_disk):
+            emit({"type": "heartbeat"})
+            return 0    # 源库、白名单都没变且无已落盘的延后 OCR 图片：直接空轮跳过
+    elif mode == "partial":
+        watch_state = change_filter.load()
+        if _partial_sig_covered(watch_state, sig, allowed_sorted, targets):
+            emit({"type": "heartbeat"})
+            return 0    # 同一份 WAL 签名已被前一次局部轮扫过：去噪跳过
+
     try:
         db_key = db.key()
     except Exception as e:
+        if mode == "partial":
+            change_filter.record_failure(now)
         emit({"type": "error", "message": str(e)[:300]})
         return 1
 
-    work = state_dir() / "qqdb"
-    now = int(time.time())
     last_error = None
     for attempt in (1, 2):
         conn = None
@@ -412,7 +631,28 @@ def main() -> int:
             conn = db.open_encrypted(clean, db_key)
             print(f"[qqdb] 镜像{'整份' if full else '增量'}写 {written/1e6:.1f}MB 用时 {t1-t0:.1f}s，"
                   f"打开 {time.monotonic()-t1:.2f}s", file=sys.stderr)
-            return _emit_all(account, conn, work, db_key, cursor, allowed, sig, now, quick=quick)
+            rc = _emit_all(
+                account, conn, work, db_key, cursor, allowed, sig, now,
+                quick=(mode == "quick"), run_mode=mode, targets=targets,
+                pending_ocr=pending_ocr,
+            )
+            if rc == 0:
+                if mode == "partial":
+                    st = change_filter.load()
+                    st["partial_sig"] = list(sig)
+                    st["partial_allow_hash"] = adaptive_local.list_hash(allowed_sorted)
+                    st["partial_all_targets"] = not bool(targets)
+                    st["partial_target_hashes"] = sorted({adaptive_local.conv_hash(t) for t in targets})
+                    st.pop("partial_allow", None)
+                    st.pop("partial_targets", None)
+                    st["last_sig"] = list(sig)
+                    st["last_emit_at"] = float(now)
+                    st["failures"] = 0
+                    st["backoff_until"] = 0.0
+                    change_filter.save(st)
+                elif mode == "full":
+                    change_filter.record_success(sig, now)
+            return rc
         except Exception as e:
             last_error = e
             db.invalidate_mirror(work)      # 下一轮（或本次重试）整份重建
@@ -422,6 +662,8 @@ def main() -> int:
                     conn.close()
                 except Exception:
                     pass
+    if mode == "partial":
+        change_filter.record_failure(now)
     emit({"type": "error", "message": f"读取 QQ 数据库失败：{last_error}"[:500]})
     return 1
 

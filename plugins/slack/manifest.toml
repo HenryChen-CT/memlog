@@ -6,4 +6,19 @@ timeout = 900
 whitelist = "none"
 network = true       # 刚睡醒没网时核心推迟这一轮（memlog/wake.py）
 stale_after = 3600
+quiet_interval = 2700
+capabilities = ["partial_refresh"]
 permissions = ["keychain"]
+
+[adaptive]
+debounce_seconds = 10
+max_debounce_seconds = 30
+min_partial_interval = 60
+max_partials_per_hour = 30
+partial_timeout = 60
+
+[adaptive.probe]
+enabled = true
+interval = 90
+pause_in_quiet = true
+require_cursor = true

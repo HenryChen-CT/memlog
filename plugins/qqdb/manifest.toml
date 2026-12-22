@@ -6,3 +6,18 @@ timeout = 1200
 whitelist = "required"
 stale_after = 3600
 permissions = ["keychain"]
+capabilities = ["partial_refresh"]
+
+[adaptive]
+debounce_seconds = 2.0
+max_debounce_seconds = 10.0
+min_partial_interval = 10.0
+max_partials_per_hour = 120
+partial_timeout = 45
+
+[adaptive.watch]
+cursor_root = "account"
+files = ["nt_db/nt_msg.db", "nt_db/nt_msg.db-wal"]
+poll_interval = 2.0
+noise_cooldown = 2.0
+require_allow = true

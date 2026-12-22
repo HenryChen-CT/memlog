@@ -22,4 +22,4 @@ python3.12 -m venv .venv && .venv/bin/pip install -e . pytest
 
 - Code comments are in Chinese.
 - Test data is fictional. Keep it that way: no real names, channels or ticket numbers in tests or comments.
-- Each source is a plugin: `plugins/<name>/manifest.toml` plus a script that prints JSON lines. `plugins/slack` is the reference.
+- Each source is a plugin: `plugins/<name>/manifest.toml` plus a script that prints JSON lines. Read `docs/skills/memlog-plugin-author/SKILL.md` and `docs/plugin-author-guide.md` before authoring a plugin (you can also optionally copy the skill into `.claude/skills/memlog-plugin-author/SKILL.md`); `docs/examples/minimal-plugin/` is the minimal runnable example and `plugins/slack` / `plugins/murmur` are full references.

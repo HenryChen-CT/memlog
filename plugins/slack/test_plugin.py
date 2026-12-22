@@ -1156,4 +1156,453 @@ def test_quick_poll_over_24h_caps_window_and_never_advances_cursor(monkeypatch, 
     assert m1 is True
 
 
+# ── v2 自适应局部轮（partial_refresh）、静默降频、限流退避、多工作区隔离与兼容测试 ──
+
+
+def test_slack_manifest_declares_v2_adaptive_capabilities():
+    """manifest.toml 正确声明 partial_refresh、quiet_interval 与 [adaptive] 策略参数。"""
+    from memlog import adaptive as core_adaptive
+    from memlog.plugin import load_manifest
+
+    m = load_manifest(HERE)
+    assert m.name == "slack"
+    assert m.network is True
+    assert "partial_refresh" in m.capabilities
+    assert core_adaptive.supports_partial(m) is True
+    assert m.quiet_interval == 2700
+    pol = core_adaptive.policy_for(m)
+    assert pol.debounce_seconds == 10.0
+    assert pol.max_debounce_seconds == 30.0
+    assert pol.min_partial_interval == 60.0
+    assert pol.max_partials_per_hour == 30
+    assert pol.partial_timeout == 60
+
+
+class MockPartialSlack:
+    """按 token 隔离的模拟 Slack 接口，精确记录每次 API 调用并支持模拟限流。"""
+
+    def __init__(self, workspaces: dict[str, dict], *, fail_rate_limit_on=None):
+        # workspaces: {token: {auth, counts, history, replies}}
+        self.workspaces = workspaces
+        self.fail_rate_limit_on = fail_rate_limit_on
+        self.calls: list[tuple[str, str, dict]] = []   # (token, method, params)
+
+    def make_client(self, token, cookie, users=None, throttle=None, stats=None):
+        outer = self
+        ws = self.workspaces[token]
+
+        class _Client:
+            def __init__(self):
+                self.token = token
+                self.cookie = cookie
+                self.users = users if users is not None else dict(NAMES)
+
+            def api(self, method, **params):
+                outer.calls.append((token, method, dict(params)))
+                if outer.fail_rate_limit_on and outer.fail_rate_limit_on(token, method, params):
+                    raise slack_api.RateLimited(f"{method} 模拟 429 限流")
+                if method == "auth.test":
+                    return dict(ws["auth"])
+                if method == "users.counts":
+                    return dict(ws.get("counts") or {"ok": True})
+                if method == "conversations.history":
+                    cid = params["channel"]
+                    oldest = float(params.get("oldest") or 0)
+                    limit = int(params.get("limit") or 50)
+                    msgs = [
+                        m for m in ws.get("history", {}).get(cid, [])
+                        if float(m["ts"]) >= oldest or float((m.get("edited") or {}).get("ts") or 0) >= oldest
+                    ]
+                    msgs.sort(key=lambda m: -float(m["ts"]))
+                    return {"ok": True, "messages": msgs[:limit], "has_more": False}
+                if method == "conversations.replies":
+                    key = (params["channel"], params["ts"])
+                    return {"ok": True, "messages": list(ws.get("replies", {}).get(key, [])), "has_more": False}
+                raise AssertionError(f"partial 模式不应调用 {method}")
+
+            def name(self, uid):
+                return self.users.get(uid) or uid
+
+            def download(self, *a, **kw):
+                raise AssertionError("partial 模式不应下载图片")
+
+        return _Client()
+
+
+def _seed_adaptive_state(state_dir: Path, token: str, team_id: str, team: str, user_id: str,
+                         convs: dict[str, dict], *, channels: dict | None = None,
+                         threads: dict | None = None, rate_limited_until: float = 0.0):
+    state_dir.mkdir(parents=True, exist_ok=True)
+    data = {
+        "rate_limited_until": rate_limited_until,
+        "workspaces": {
+            team_id: {
+                "team_id": team_id,
+                "team": team,
+                "user_id": user_id,
+                "token_keys": [sp._token_key(token)],
+                "convs": convs,
+                "channels": channels or {},
+                "threads": threads or {},
+            }
+        },
+    }
+    p = state_dir / "slack" / "adaptive.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data), encoding="utf-8")
+    return data
+
+
+def test_partial_active_channels_1_5_10_request_budget(tmp_path, monkeypatch, capsys):
+    """验证 1 / 5 / 10 个活跃频道时局部轮请求数严格可控，且超过 10 个时按硬上限截断。"""
+    now_dt = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    since = now_dt - timedelta(minutes=15)
+
+    for active_n, expected_fetched in ((1, 1), (5, 5), (10, 10), (14, sp.ADAPTIVE_MAX_CHANNELS)):
+        state_dir = tmp_path / f"state_{active_n}"
+        monkeypatch.setenv("MEMLOG_STATE_DIR", str(state_dir))
+        token = f"xoxc-sim-{active_n}"
+        convs = {f"C{i}": {"id": f"C{i}", "name": f"chan-{i}", "is_private": False} for i in range(active_n)}
+        scopes = {cid: "all" for cid in convs}
+        counts_channels = [{"id": cid, "latest": f"{now_ts - 10:.6f}", "has_unreads": True} for cid in convs]
+        history = {
+            cid: [{"ts": f"{now_ts - 10:.6f}", "user": "U2", "text": f"msg in {cid}"}]
+            for cid in convs
+        }
+        _seed_adaptive_state(state_dir, token, "T_ACME", "Acme", "U1", convs)
+        mock = MockPartialSlack({
+            token: {
+                "auth": {"ok": True, "team_id": "T_ACME", "team": "Acme", "user_id": "U1"},
+                "counts": {"ok": True, "channels": counts_channels},
+                "history": history,
+            }
+        })
+        monkeypatch.setattr(sp, "Slack", mock.make_client)
+        seen, scanned = set(), set()
+        summary = sp._collect_partial_all(
+            [token], "xoxd", now_dt, since, scopes, {},
+            seen, scanned, dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+            targets=[], quiet_hours=False, now_ts=now_ts,
+        )
+        out = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+        assert not any(m.get("type") == "cursor" for m in out)
+        methods = [m for _, m, _ in mock.calls]
+        assert methods.count("users.counts") == 1
+        assert methods.count("conversations.history") == expected_fetched
+        assert "users.conversations" not in methods
+        assert "search.messages" not in methods
+        assert summary["requests"] == 1 + expected_fetched
+        assert summary["channels_fetched"] == expected_fetched
+        assert summary["events"] == expected_fetched
+
+
+def test_partial_workspace_isolation_no_amplification_and_unauthorized_guard(tmp_path, monkeypatch, capsys):
+    """多工作区隔离 + 共享 DM 不重复放大 + 未授权目标与 related 非 DM 频道严格拦截。"""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(state_dir))
+    now_dt = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    since = now_dt - timedelta(minutes=15)
+
+    tok1, tok2 = "demo-tok-ws1", "demo-tok-ws2"
+    state = {
+        "rate_limited_until": 0.0,
+        "workspaces": {
+            "T1": {
+                "team_id": "T1", "team": "Alpha", "user_id": "U1",
+                "token_keys": [sp._token_key(tok1)],
+                "convs": {
+                    "C_A": {"id": "C_A", "name": "alpha-all", "is_private": False},
+                    "C_REL": {"id": "C_REL", "name": "alerts", "is_private": False},
+                    "D_SHARED": {"id": "D_SHARED", "is_im": True, "user": "U2"},
+                },
+                "channels": {}, "threads": {},
+            },
+            "T2": {
+                "team_id": "T2", "team": "Beta", "user_id": "U1",
+                "token_keys": [sp._token_key(tok2)],
+                "convs": {
+                    "C_B": {"id": "C_B", "name": "beta-all", "is_private": False},
+                    "D_SHARED": {"id": "D_SHARED", "is_im": True, "user": "U2"},
+                },
+                "channels": {}, "threads": {},
+            },
+        },
+    }
+    p = state_dir / "slack" / "adaptive.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(state), encoding="utf-8")
+
+    t_msg = f"{now_ts - 20:.6f}"
+    t_parent = f"{now_ts - 600:.6f}"
+    mock = MockPartialSlack({
+        tok1: {
+            "auth": {"ok": True, "team_id": "T1", "team": "Alpha", "user_id": "U1"},
+            "counts": {"ok": True, "channels": [{"id": "C_A", "latest": t_msg}],
+                       "ims": [{"id": "D_SHARED", "latest": t_msg}]},
+            "history": {
+                "C_A": [{"ts": t_msg, "user": "U2", "text": "alpha hello"}],
+                "D_SHARED": [{"ts": t_msg, "user": "U2", "text": "shared dm"}],
+            },
+            "replies": {
+                ("C_REL", t_parent): [
+                    {"ts": t_parent, "user": "U1", "text": "parent"},
+                    {"ts": t_msg, "user": "U2", "text": "related thread reply", "thread_ts": t_parent},
+                ]
+            },
+        },
+        tok2: {
+            "auth": {"ok": True, "team_id": "T2", "team": "Beta", "user_id": "U1"},
+            "counts": {"ok": True, "ims": [{"id": "D_SHARED", "latest": t_msg}]},
+            "history": {
+                "C_B": [{"ts": t_msg, "user": "U2", "text": "beta should not be fetched"}],
+                "D_SHARED": [{"ts": t_msg, "user": "U2", "text": "shared dm"}],
+            },
+        },
+    })
+    monkeypatch.setattr(sp, "Slack", mock.make_client)
+
+    scopes = {"C_A": "all", "C_REL": "related", "D_SHARED": "related", "C_B": "all"}
+    summary = sp._collect_partial_all(
+        [tok1, tok2], "xoxd", now_dt, since, scopes, {},
+        set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+        targets=["T1/C_A", "C_UNAUTH", "C_REL", f"T1/C_REL:{t_parent}", "D_SHARED"],
+        quiet_hours=False, now_ts=now_ts,
+    )
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    events = [m["event"] for m in out if m.get("type") == "event"]
+    hist_cids = [params["channel"] for _, method, params in mock.calls if method == "conversations.history"]
+    reply_keys = [(params["channel"], params["ts"]) for _, method, params in mock.calls if method == "conversations.replies"]
+
+    # 共享 DM 只拉一次，C_B / C_UNAUTH / C_REL 主历史均未拉，related 显式 thread 允许拉
+    assert hist_cids == ["C_A", "D_SHARED"]
+    assert reply_keys == [("C_REL", t_parent)]
+    assert summary["unauthorized_skipped"] >= 1
+    assert any(e["conversation"]["id"] == "C_A" and e["extra"]["team_id"] == "T1" for e in events)
+    assert sum(1 for e in events if e["conversation"]["id"] == "D_SHARED") == 1
+    # adaptive.json 绝不存明文 token
+    raw_state = p.read_text(encoding="utf-8")
+    assert tok1 not in raw_state and tok2 not in raw_state
+
+
+def test_partial_cooldown_and_quiet_hours_slowdown(tmp_path, monkeypatch, capsys):
+    """验证静默冷却与休息时间 3 倍降频：未过冷却跳过请求，过冷却后才定向拉取。"""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(state_dir))
+    now_dt = datetime(2026, 12, 22, 23, 0, tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    since = now_dt - timedelta(minutes=15)
+    token = "xoxc-cd"
+    convs = {"C1": {"id": "C1", "name": "general", "is_private": False}}
+    scopes = {"C1": "all"}
+
+    # 1) 活跃频道刚在 30s 前查过且 latest 未推进 → 普通模式(60s 冷却)跳过
+    _seed_adaptive_state(
+        state_dir, token, "T1", "Acme", "U1", convs,
+        channels={"C1": {"last_activity": now_ts - 600, "last_latest": now_ts - 600,
+                         "last_checked": now_ts - 30, "last_ts": now_ts - 600}},
+    )
+    mock = MockPartialSlack({
+        token: {
+            "auth": {"ok": True, "team_id": "T1", "team": "Acme", "user_id": "U1"},
+            "counts": {"ok": True, "channels": [{"id": "C1", "latest": f"{now_ts - 600:.6f}"}]},
+            "history": {"C1": []},
+        }
+    })
+    monkeypatch.setattr(sp, "Slack", mock.make_client)
+    s1 = sp._collect_partial_all(
+        [token], "xoxd", now_dt, since, scopes, {},
+        set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+        targets=[], quiet_hours=False, now_ts=now_ts,
+    )
+    assert s1["channels_fetched"] == 0 and s1["cooldown_skipped"] == 1
+    assert [m for _, m, _ in mock.calls] == ["users.counts"]
+
+    # 2) 100s 前查过：普通模式(60s)已到期，但休息时间(60*3=180s)仍在冷却期 → 跳过
+    _seed_adaptive_state(
+        state_dir, token, "T1", "Acme", "U1", convs,
+        channels={"C1": {"last_activity": now_ts - 600, "last_latest": now_ts - 600,
+                         "last_checked": now_ts - 100, "last_ts": now_ts - 600}},
+    )
+    mock.calls.clear()
+    s2 = sp._collect_partial_all(
+        [token], "xoxd", now_dt, since, scopes, {},
+        set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+        targets=[], quiet_hours=True, now_ts=now_ts,
+    )
+    assert s2["channels_fetched"] == 0 and s2["cooldown_skipped"] == 1
+
+    # 3) 200s 前查过：休息时间(180s)已过冷却 → 正常定向拉取 1 次
+    _seed_adaptive_state(
+        state_dir, token, "T1", "Acme", "U1", convs,
+        channels={"C1": {"last_activity": now_ts - 600, "last_latest": now_ts - 600,
+                         "last_checked": now_ts - 200, "last_ts": now_ts - 600}},
+    )
+    mock.calls.clear()
+    s3 = sp._collect_partial_all(
+        [token], "xoxd", now_dt, since, scopes, {},
+        set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+        targets=[], quiet_hours=True, now_ts=now_ts,
+    )
+    assert s3["channels_fetched"] == 1
+    assert [m for _, m, _ in mock.calls] == ["users.counts", "conversations.history"]
+    capsys.readouterr()
+
+
+def test_partial_rate_limit_triggers_backoff_and_zero_requests_until_full_recovers(tmp_path, monkeypatch):
+    """限流退避优先：局部轮遇到 RateLimited 立即写入退避窗口，退避期内后续局部轮 0 请求，不推进游标。"""
+    import pytest
+
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(state_dir))
+    now_dt = datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    since = now_dt - timedelta(minutes=15)
+    token = "xoxc-rl"
+    convs = {"C1": {"id": "C1", "name": "general", "is_private": False}}
+    _seed_adaptive_state(state_dir, token, "T1", "Acme", "U1", convs)
+
+    mock = MockPartialSlack(
+        {
+            token: {
+                "auth": {"ok": True, "team_id": "T1", "team": "Acme", "user_id": "U1"},
+                "counts": {"ok": True, "channels": [{"id": "C1", "latest": f"{now_ts - 5:.6f}"}]},
+                "history": {"C1": []},
+            }
+        },
+        fail_rate_limit_on=lambda tok, method, params: method == "conversations.history",
+    )
+    monkeypatch.setattr(sp, "Slack", mock.make_client)
+
+    with pytest.raises(slack_api.RateLimited):
+        sp._collect_partial_all(
+            [token], "xoxd", now_dt, since, {"C1": "all"}, {},
+            set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+            targets=["C1"], quiet_hours=False, now_ts=now_ts,
+        )
+
+    saved = sp.load_adaptive_state()
+    assert saved["rate_limited_until"] == pytest.approx(now_ts + sp.ADAPTIVE_RATE_LIMIT_BACKOFF)
+
+    # 退避期内再次触发局部轮：0 次 API 请求，直接跳过
+    mock.calls.clear()
+    s2 = sp._collect_partial_all(
+        [token], "xoxd", now_dt + timedelta(seconds=60), since, {"C1": "all"}, {},
+        set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+        targets=["C1"], quiet_hours=False, now_ts=now_ts + 60,
+    )
+    assert s2["backoff_skipped"] is True
+    assert s2["requests"] == 0
+    assert mock.calls == []
+
+
+def test_partial_preserves_cached_ocr_and_catches_recent_edits(tmp_path, monkeypatch, capsys):
+    """局部轮不覆盖完整轮已存的 [图片 OCR]，且通过重叠窗口捕获短时消息编辑。"""
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(state_dir))
+    now_dt = datetime(2026, 12, 22, 10, 10, tzinfo=timezone.utc)
+    now_ts = now_dt.timestamp()
+    since = now_dt - timedelta(minutes=15)
+    token = "xoxc-ocr"
+    convs = {"C1": {"id": "C1", "name": "general", "is_private": False}}
+    _seed_adaptive_state(
+        state_dir, token, "T1", "Acme", "U1", convs,
+        channels={"C1": {"last_activity": now_ts - 120, "last_latest": now_ts - 120,
+                         "last_checked": now_ts - 120, "last_ts": now_ts - 120}},
+    )
+
+    # 预先写入完整轮已完成的 OCR 索引和本地图文件
+    img_root = state_dir / "slack" / "images"
+    img_file = img_root / "2026-12" / "F_IMG1.png"
+    img_file.parent.mkdir(parents=True, exist_ok=True)
+    img_file.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (img_root / "index.json").write_text(json.dumps({
+        "F_IMG1": {"path": str(img_file), "ocr": "订单号 9527", "status": "ok", "fails": 0, "ts": now_ts - 120, "size": 12}
+    }), encoding="utf-8")
+
+    # 120s 前发的消息在 10s 前被编辑，并带有已 OCR 的图片附件
+    edited_msg = {
+        "ts": f"{now_ts - 180:.6f}",
+        "user": "U2",
+        "text": "修正后的文案",
+        "edited": {"user": "U2", "ts": f"{now_ts - 10:.6f}"},
+        "files": [{"id": "F_IMG1", "name": "shot.png", "mimetype": "image/png", "original_w": 200, "original_h": 200}],
+    }
+    mock = MockPartialSlack({
+        token: {
+            "auth": {"ok": True, "team_id": "T1", "team": "Acme", "user_id": "U1"},
+            "counts": {"ok": True, "channels": [{"id": "C1", "latest": f"{now_ts - 180:.6f}"}]},
+            "history": {"C1": [edited_msg]},
+        }
+    })
+    monkeypatch.setattr(sp, "Slack", mock.make_client)
+
+    img_proc = sp.SlackImageProcessor(state_dir=str(state_dir), quick=True)
+    try:
+        sp._collect_partial_all(
+            [token], "xoxd", now_dt, since, {"C1": "all"}, {},
+            set(), set(), dict(NAMES), sp.Throttle(sleep=lambda _: None), sp.CallStats(), set(),
+            targets=["C1"], quiet_hours=False, image_processor=img_proc, now_ts=now_ts,
+        )
+    finally:
+        img_proc.close()
+
+    out = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    events = [m["event"] for m in out if m.get("type") == "event"]
+    assert len(events) == 1
+    assert "修正后的文案" in events[0]["text"]
+    assert "[图片 OCR] 订单号 9527" in events[0]["text"]
+    assert img_proc.stats["hit"] == 1 and img_proc.stats["downloaded"] == 0
+
+
+def test_partial_after_long_sleep_and_legacy_protocol_compat(tmp_path, monkeypatch, capsys):
+    """长休眠后局部轮截断窗口且不推进全局游标；旧协议（无 MEMLOG_RUN_MODE）保持原行为。"""
+    t0 = datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)
+    now_dt = t0 + timedelta(days=3)
+    captured = []
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now_dt
+
+    monkeypatch.setattr(sp, "datetime", FixedDateTime)
+    monkeypatch.setattr(sp, "d_cookie", lambda: "cookie")
+    monkeypatch.setattr(sp, "configured_workspaces", lambda: None)
+    monkeypatch.setattr(sp, "load_cached_tokens", lambda only: ["tok"])
+    monkeypatch.setattr(sp, "get_tokens", lambda cookie, only: ["tok"])
+    monkeypatch.setattr(sp, "load_scopes", lambda: {"C1": "all"})
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("MEMLOG_CURSOR", json.dumps({"last_run": t0.isoformat()}))
+
+    # A) 新协议 partial + 长休眠（3 天）：since 截断至 MAX_CATCHUP_HOURS，不吐游标，退出码正常
+    def fake_partial(*args, **kwargs):
+        captured.append(("partial", args[3], kwargs.get("targets"), kwargs.get("quiet_hours")))
+        return {"requests": 2, "cooldown_skipped": 0, "backoff_skipped": False}
+
+    monkeypatch.setattr(sp, "_collect_partial_all", fake_partial)
+    monkeypatch.setenv("MEMLOG_RUN_MODE", "partial")
+    monkeypatch.setenv("MEMLOG_TARGETS", json.dumps(["C1"]))
+    monkeypatch.setenv("MEMLOG_QUIET_HOURS", "1")
+    monkeypatch.delenv("MEMLOG_QUICK", raising=False)
+    sp.run()
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.strip()]
+    assert not any(m.get("type") == "cursor" for m in out)
+    assert captured[-1] == ("partial", now_dt - timedelta(hours=sp.MAX_CATCHUP_HOURS), ["C1"], True)
+
+    # B) 旧协议（无 MEMLOG_RUN_MODE，仅 MEMLOG_QUICK=1）：走原有快速轮路径
+    def fake_full(tokens, cookie, started, since, *args, **kwargs):
+        captured.append(("full_or_quick", since, kwargs.get("quick"), kwargs.get("partial")))
+
+    monkeypatch.setattr(sp, "_collect_all", fake_full)
+    monkeypatch.delenv("MEMLOG_RUN_MODE", raising=False)
+    monkeypatch.delenv("MEMLOG_TARGETS", raising=False)
+    monkeypatch.delenv("MEMLOG_QUIET_HOURS", raising=False)
+    monkeypatch.setenv("MEMLOG_QUICK", "1")
+    sp.run()
+    assert captured[-1] == ("full_or_quick", now_dt - timedelta(hours=sp.MAX_CATCHUP_HOURS), True, False)
+
+
+
 

@@ -3,7 +3,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from memlog import paths, settings
+from memlog import adaptive, paths, settings
 from memlog.notify import notify as system_notify
 from memlog.plugin import PARTIAL_ERROR_MSG, Manifest
 from memlog.store import Store
@@ -13,6 +13,15 @@ ALERT_COOLDOWN = 3600
 ALERT_LOG_SIZE = 50
 CRASH_WINDOW, CRASH_LIMIT = 600, 5
 PENDING_EVERY = 600        # 待确认账号数多久重算一次
+
+
+def _parse_ts(ts: str | None) -> float | None:
+    if not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts).timestamp()
+    except ValueError:
+        return None
 
 
 def _age(ts: str | None, *, now_ts: float | None = None,
@@ -73,7 +82,9 @@ class Health:
     def evaluate(self, paused: bool = False, woke_recently: bool = False,
                  sleeps: list[tuple[float, float]] | None = None,
                  now_ts: float | None = None,
-                 catching_up: set[str] | None = None) -> None:
+                 catching_up: set[str] | None = None,
+                 tz=None,
+                 quiet_left_at: float | None = None) -> None:
         """woke_recently：刚睡醒（memlog/wake.py）。睡着时各源本来就采不了，扣除真实休眠时间并给醒来宽限期，
         这段时间不报「没有成功」；崩溃提醒照报。catching_up：正在分块续采且无真实错误的源。"""
         if paused:                                # 暂停期间各源本来就不采集，不报「停了」
@@ -82,15 +93,20 @@ class Health:
         rows = {r["plugin"]: r for r in self.store.health()}
         disabled = set(settings.load()["disabled_sources"])
         active_catchup = catching_up or set()
+        quiet_cfg = settings.quiet_hours()
         for name, m in self.manifests.items():
             if name in disabled:                  # 用户在菜单栏停用的源，不报「停了」
                 continue
             r = rows.get(name, {})
             last = r.get("last_heartbeat") if m.kind == "stream" else r.get("last_ok")
             age = _age(last, now_ts=cur, sleeps=sleeps)
+            stale_after = adaptive.effective_stale_after(
+                m, now_ts=cur, config=quiet_cfg, tz=tz, last_ok_ts=_parse_ts(last),
+                quiet_left_at=quiet_left_at,
+            )
             err = active_error(r)
             in_clean_catchup = name in active_catchup and (err is None or err == PARTIAL_ERROR_MSG)
-            if age > m.stale_after and not woke_recently and not in_clean_catchup:
+            if age > stale_after and not woke_recently and not in_clean_catchup:
                 minutes = "从未成功" if age == float("inf") else f"已 {int(age // 60)} 分钟没有成功"
                 detail = f"（最近错误：{err}）" if err else ""
                 self.alert(f"{name}:stale", f"{name} 采集{minutes}{detail}")
@@ -108,12 +124,15 @@ class Health:
                           sleeps: list[tuple[float, float]] | None = None,
                           now_ts: float | None = None,
                           recovery: dict | None = None,
-                          source_states: dict[str, str] | None = None) -> None:
+                          source_states: dict[str, str] | None = None,
+                          tz=None,
+                          quiet_left_at: float | None = None) -> None:
         """菜单栏程序读的状态文件（每次整理周期或恢复状态变化时写一次）。"""
         cur = time.time() if now_ts is None else now_ts
         counts = self.today_counts() if counts is None else counts
         rows = {r["plugin"]: r for r in self.store.health()}
         disabled = set(settings.load()["disabled_sources"])
+        quiet_cfg = settings.quiet_hours()
         states = source_states or {}
         sources = []
         for name, m in self.manifests.items():
@@ -121,6 +140,10 @@ class Health:
             last = r.get("last_heartbeat") if m.kind == "stream" else r.get("last_ok")
             enabled = name not in disabled
             age = _age(last, now_ts=cur, sleeps=sleeps)
+            stale_after = adaptive.effective_stale_after(
+                m, now_ts=cur, config=quiet_cfg, tz=tz, last_ok_ts=_parse_ts(last),
+                quiet_left_at=quiet_left_at,
+            )
             err = active_error(r)
             s_state = states.get(name) if (enabled and paused is None) else None
             clean_partial = (err == PARTIAL_ERROR_MSG and s_state == "syncing")
@@ -129,7 +152,7 @@ class Health:
                 s_state in ("syncing", "waiting_network")
                 or (woke_recently and last is not None)
             )
-            ok = not enabled or age <= m.stale_after or recovering
+            ok = not enabled or age <= stale_after or recovering
             if not enabled:
                 final_state = "disabled"
             elif s_state in ("syncing", "waiting_network") and shown_err is None:
@@ -143,7 +166,9 @@ class Health:
                             "enabled": enabled, "state": final_state})
         effective_recovery = None if paused is not None else recovery
         data = {"updated": datetime.fromtimestamp(cur, timezone.utc).isoformat(), "paused": paused,
-                "recovery": effective_recovery, "sources": sources,
+                "recovery": effective_recovery,
+                "quiet_hours": adaptive.quiet_status(now_ts=cur, config=quiet_cfg, tz=tz),
+                "sources": sources,
                 "pending_people": self.pending_people()}              # 菜单栏显示「N 个账号待确认是谁」
         f = paths.state_dir() / "status.json"
         with self._status_lock:

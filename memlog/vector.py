@@ -123,16 +123,26 @@ def pending_rows(db, model=DEFAULT_MODEL, limit=64) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def requeue_missing(db, model=DEFAULT_MODEL) -> int:
+def requeue_missing(db, model=DEFAULT_MODEL, batch: int = 200) -> int:
     """把没有向量的事件全部排进队列（扫一遍全表）。队列上线前就缺向量的、换了模型的、被放弃过的
-    （向量算出来不合法）靠它补；每个进程第一次补算时跑一次，之后只看队列。"""
-    n = db.execute(
-        """insert or ignore into embed_todo(source, id)
-            select e.source, e.id from events e left join embeddings m
-              on m.source=e.source and m.id=e.id and m.model=?
-            where m.id is null""", (model,)).rowcount
-    db.commit()
-    return n
+    （向量算出来不合法）靠它补；每个进程第一次补算时跑一次，之后只看队列。
+
+    先只读查出缺失清单再分小批写入提交，不在全表扫描期间持有 SQLite 写锁（和 bigram.sync 同理）。"""
+    missing = db.execute(
+        """select e.source, e.id from events e left join embeddings m
+             on m.source=e.source and m.id=e.id and m.model=?
+           where m.id is null""", (model,)).fetchall()
+    if not missing:
+        return 0
+    batch = max(1, batch)
+    added = 0
+    for i in range(0, len(missing), batch):
+        chunk = [(r[0], r[1]) for r in missing[i:i + batch]]
+        added += db.executemany(
+            "insert or ignore into embed_todo(source, id) values (?, ?)", chunk
+        ).rowcount
+        db.commit()
+    return added
 
 
 _requeued: set[tuple[str, str]] = set()      # (库路径, 模型)：这个进程里已经全表补排过一次的

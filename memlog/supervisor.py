@@ -7,7 +7,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from memlog import pause, paths, refresh, settings
+from memlog import adaptive, local_watch, pause, paths, refresh, settings
 from memlog.bigram import sync as bigram_sync
 from memlog.agents import Sensors
 from memlog.health import Health
@@ -50,10 +50,11 @@ def poll_retry_seconds(failures: int, interval: int) -> int:
 
 class StreamProcess:
     def __init__(self, m: Manifest, store: Store, whitelist: Whitelist, alert,
-                 was_interrupted_by_sleep=None, clock=time.time):
+                 was_interrupted_by_sleep=None, clock=time.time, on_hint=None):
         self.m, self.store, self.whitelist, self.alert = m, store, whitelist, alert
         self.was_interrupted_by_sleep = was_interrupted_by_sleep
         self.clock = clock
+        self.on_hint = on_hint
         self.proc = None
         self.thread = None
         self.failures = 0
@@ -61,7 +62,8 @@ class StreamProcess:
         self.started = 0.0
 
     def start_once(self) -> None:
-        handler = Handler(self.m, self.store, self.whitelist, self.alert)
+        handler = Handler(self.m, self.store, self.whitelist, self.alert,
+                          on_hint=self.on_hint, clock=self.clock)
         log = open(paths.log_dir() / f"{self.m.name}.log", "a")
         self.started = self.clock()
         self.proc = subprocess.Popen(self.m.command, cwd=self.m.dir, env=plugin_env(self.m, None),
@@ -134,6 +136,13 @@ class Supervisor:
         self.next_poll = {m.name: 0.0 for m in self.polls}   # 启动即跑一次，补上睡眠期间错过的
         self.poll_failures = {m.name: 0 for m in self.polls}  # 连续失败次数，决定重试间隔
         self.running_polls: dict[str, threading.Thread] = {}
+        self.running_modes: dict[str, str] = {}
+        self.hints = adaptive.HintCoordinator()
+        self.local_watch = local_watch.LocalWatchManager(self.store)
+        self.probe_scheduler = adaptive.PeriodicProbeScheduler()
+        self._quiet_active = False
+        self._quiet_left_at: float | None = None
+        self.tz = None
         self.stopping = threading.Event()
         self.sensors = sensors or Sensors()   # 暂停时卸载读取程序
         self.paused = False
@@ -144,6 +153,8 @@ class Supervisor:
         self._wake_override: WakeWatch | None = wake
         self.clock = clock or (wake.clock if wake is not None else time.time)
         self._last_staggered_wake: float | None = wake.last_wake if wake is not None else None
+        for sp in self.streams:
+            sp.on_hint = self._on_plugin_hint
         self.deja = DejaMCP([deja_bin(), "mcp"], env=deja_env())   # memlog 独立的 deja 索引
         self.wake = WakeWatch()               # 休眠感知：刚睡醒没网不采、不报「没有成功」
         self.last_run: dict[str, float] = {}  # 整理周期里不用每分钟都跑的步骤：上次什么时候跑的
@@ -176,30 +187,91 @@ class Supervisor:
             sp.was_interrupted_by_sleep = w.slept_between
             sp.clock = self.clock
 
-    def _run_poll(self, m: Manifest, refresh_id: str | None = None) -> None:
+    def _on_plugin_hint(self, source: str, payload: dict) -> None:
+        self.hints.add_hints(source, [payload], self.clock())
+
+    def _run_poll(self, m: Manifest, refresh_id: str | None = None,
+                  partial_plan: adaptive.PartialPlan | None = None,
+                  quiet_active: bool | None = None) -> None:
         result = {}
+        is_quick = refresh.is_quick(refresh_id)
+        is_partial = partial_plan is not None and not refresh_id
+        if quiet_active is None:
+            quiet_active = self._quiet_active
+        run_mode = "quick" if is_quick else ("partial" if is_partial else "full")
+        trigger = ("manual_quick" if is_quick else ("manual" if refresh_id else (partial_plan.reason if is_partial else "scheduled")))
+        started_wall = self.clock()
+        started_mono = self.wake.mono()
+        self.running_modes[m.name] = run_mode
         try:
-            result = run_poll(m, self.store, self.whitelist, self.health.alert, urgent=bool(refresh_id),
-                              quick=refresh.is_quick(refresh_id), clock=self.clock, mono=self.wake.mono,
-                              was_interrupted_by_sleep=self.wake.slept_between)
+            kwargs: dict = {
+                "urgent": bool(refresh_id),
+                "quick": is_quick,
+                "clock": self.clock,
+                "mono": self.wake.mono,
+                "was_interrupted_by_sleep": self.wake.slept_between,
+            }
+            if is_partial:
+                kwargs.update(
+                    partial=True,
+                    targets=partial_plan.targets,
+                    trigger=partial_plan.reason,
+                    quiet_hours=quiet_active,
+                )
+            elif quiet_active:
+                kwargs["quiet_hours"] = True
+            result = run_poll(m, self.store, self.whitelist, self.health.alert, **kwargs)
             outcome = result.get("outcome", "ok")
         except Exception as e:  # 单个插件失败不能拖垮核心
-            try:
-                self.store.health_update(m.name, last_error=repr(e)[:500], last_error_at=now())
-            except Exception:
-                # 库被锁住时连错误也记不下（2026-12-01：三轮采集的线程因此带着异常退出，没有安排重试）
-                print(f"[core] {now()} {m.name} 这一轮失败，错误也没记进库：{e!r}"[:400], flush=True)
+            if run_mode == "full":
+                try:
+                    self.store.health_update(m.name, last_error=repr(e)[:500], last_error_at=now())
+                except Exception:
+                    # 库被锁住时连错误也记不下（2026-12-01：三轮采集的线程因此带着异常退出，没有安排重试）
+                    print(f"[core] {now()} {m.name} 这一轮失败，错误也没记进库：{e!r}"[:400], flush=True)
             outcome = "failed"
             result = {"outcome": outcome, "error": repr(e)[:300]}
         finally:
+            self.running_modes.pop(m.name, None)
             self.store.close_thread()           # 每轮一个新线程，用完马上关掉它的数据库连接
+        exec_ms = result.get("exec_ms")
+        if exec_ms is None:
+            exec_ms = max(0, int(round((self.wake.mono() - started_mono) * 1000)))
+        fallback: str | None = None
         if refresh_id:
             refresh.finish(m.name, refresh_id, result)
-        if not refresh.is_quick(refresh_id):       # 快速轮不算一轮采集：不重置失败计数，也不触发重试
+        if is_partial:
+            if self.hints.record_partial_result(m.name, outcome):
+                fallback = "circuit_tripped"
+        elif not is_quick:       # 快速轮和局部轮都不影响完整轮的排程和失败退避
+            if outcome == "ok":
+                self.hints.record_full_ok(m.name)
+                now_done = self.clock()
+                self.local_watch.sync_baseline(m.name, self.store.get_cursor(m.name), now_done)
+                self.probe_scheduler.mark_full_done(m.name, now_done)
             self._schedule_after(m, outcome)
+        queue_wait_ms = (
+            max(0, int(round((started_wall - partial_plan.first_hint_at) * 1000)))
+            if is_partial else None
+        )
+        adaptive.record_metric(
+            source=m.name,
+            run_mode=run_mode,
+            trigger=trigger,
+            outcome=outcome,
+            exec_ms=exec_ms,
+            quiet_hours=quiet_active,
+            target_count=len(partial_plan.targets) if is_partial else 0,
+            hint_count=partial_plan.hint_count if is_partial else 0,
+            queue_wait_ms=queue_wait_ms,
+            ingest_lag_ms=result.get("ingest_lag_ms"),
+            stats=result,
+            fallback=fallback,
+            now_ts=self.clock(),
+        )
 
     def _schedule_after(self, m: Manifest, outcome: str) -> None:
-        """成功：按原间隔；只做了一部分：很快接着做；休眠打断：很快重跑不算失败；失败 / 超时：退避重试（自动重连）。
+        """成功：按生效间隔；只做了一部分：很快接着做；休眠打断：很快重跑不算失败；失败 / 超时：退避重试（自动重连）。
         killed（核心退出或手工结束）不算失败。只会把下一轮提前，不会推后。"""
         changed = False
         if outcome == "ok":
@@ -229,7 +301,8 @@ class Supervisor:
             self.partial_sources.discard(m.name)
             self.recovery_pending.discard(m.name)
             self.waiting_network.discard(m.name)
-            delay = poll_retry_seconds(self.poll_failures[m.name], m.interval)
+            eff_interval = adaptive.effective_interval(m, now_ts=now_t, tz=self.tz)
+            delay = poll_retry_seconds(self.poll_failures[m.name], eff_interval)
             changed = True
         self.next_poll[m.name] = min(self.next_poll.get(m.name, 0.0), now_t + delay)
         if changed:
@@ -285,6 +358,8 @@ class Supervisor:
                 now_ts=now_t,
                 recovery=recovery,
                 source_states=source_states,
+                tz=self.tz,
+                quiet_left_at=self._quiet_left_at,
             )
         except Exception:
             pass
@@ -326,12 +401,17 @@ class Supervisor:
         self.wake.check()
         now_t = self.clock()
         now_dt = datetime.fromtimestamp(now_t, timezone.utc)
-        if pause.current(now=now_dt):             # 暂停全部采集（菜单栏或 memlog pause）
+        if pause.current(now=now_dt):             # 暂停全部采集（菜单栏或 memlog pause）；优先级高于休息时间与提示
             if not self.paused:
                 self.paused = True
                 for sp in self.streams:
                     sp.stop()
                 self.sensors.stop()
+            for m in self.polls:
+                refresh.drain_hints(m.name)
+                self.hints.drop_pending(m.name)
+                self.local_watch.reset(m.name)
+                self.probe_scheduler.reset(m.name)
             return
         if self.paused:                           # 手动恢复或到期：读取程序回来（停用的源除外），poll 立即补跑
             self.paused = False
@@ -340,6 +420,19 @@ class Supervisor:
             self.sensors.start(self._sensor_labels(enabled))
             self.next_poll = {name: 0.0 for name in self.next_poll}
         self._apply_source_switches()
+        quiet_now = adaptive.is_quiet_hours(now_ts=now_t, tz=self.tz)
+        if self._quiet_active and not quiet_now:
+            # 刚离开或中途关闭休息时间：按正常周期收回被拉长的下轮时间（已超过正常周期的立即补采）
+            self._quiet_left_at = now_t
+            for m in self.polls:
+                if m.name in self.disabled:
+                    continue
+                cur_due = self.next_poll.get(m.name, 0.0)
+                if cur_due > now_t:
+                    q_iv = adaptive.quiet_interval_for(m)
+                    recovered_due = (cur_due - q_iv) + m.interval
+                    self.next_poll[m.name] = min(cur_due, max(now_t, recovered_due), now_t + m.interval)
+        self._quiet_active = quiet_now
         woke_now = self.wake.last_wake is not None and self.wake.last_wake != self._last_staggered_wake
         if woke_now:
             self._last_staggered_wake = self.wake.last_wake
@@ -350,15 +443,60 @@ class Supervisor:
                 sp.ensure()
         recently_woke = self.wake.recently_woke()
         active_polls = sum(1 for t in self.running_polls.values() if t.is_alive())
+        active_partials = sum(
+            1 for name, t in self.running_polls.items()
+            if t.is_alive() and self.running_modes.get(name) == "partial"
+        )
         status_dirty = False
         for m in self.polls:
             if m.name in self.disabled:
+                refresh.drain_hints(m.name)
+                self.hints.drop_pending(m.name)
+                self.local_watch.reset(m.name)
+                self.probe_scheduler.reset(m.name)
                 continue
+            drained = refresh.drain_hints(m.name)
+            if drained:
+                self.hints.add_hints(m.name, drained, now_t)
             busy = self.running_polls.get(m.name)
             if busy and busy.is_alive():
-                continue
-            rid = refresh.claim(m.name)               # MCP「立刻采一轮」：不管周期，马上跑
-            if not rid and now_t >= self.next_poll[m.name] and self._offline_after_wake(m):
+                continue                              # 每源单活：上一轮未结束不并发拉起
+            # Supervisor 托管的轻量本地文件变化探测：仅对声明了 [adaptive.watch] 的启用 poll 做 stat，
+            # 休眠刚醒窗口内让位于唤醒补采，不额外叠加局部轮。
+            if not recently_woke and not self.hints.is_circuit_open(m.name):
+                w_hint, w_status = self.local_watch.poll(m, now_t, quiet_active=quiet_now)
+                if w_hint is not None:
+                    self.hints.add_hints(m.name, [w_hint], now_t)
+                elif w_status == "permission_denied":
+                    adaptive.record_metric(
+                        source=m.name,
+                        run_mode="partial",
+                        trigger="local_watch",
+                        outcome="skipped",
+                        exec_ms=0,
+                        quiet_hours=quiet_now,
+                        fallback="watch_permission_denied",
+                        now_ts=now_t,
+                    )
+            # 可选、默认关闭的通用定时轻探测（[adaptive.probe] enabled=true）：
+            # 休眠刚醒、离线、完整轮处于退避期或局部轮已熔断时均不触发，休息时间默认停止热轮。
+            if (not recently_woke
+                    and not self.hints.is_circuit_open(m.name)
+                    and self.poll_failures.get(m.name, 0) == 0
+                    and not self.hints.has_pending(m.name)
+                    and not self._offline_after_wake(m)):
+                p_hint, _p_status = self.probe_scheduler.poll(
+                    m,
+                    now_t,
+                    quiet_active=quiet_now,
+                    has_cursor=self.store.get_cursor(m.name) is not None,
+                    next_full_at=self.next_poll.get(m.name, 0.0),
+                )
+                if p_hint is not None:
+                    self.hints.add_hints(m.name, [p_hint], now_t)
+            rid = refresh.claim(m.name)               # 手动刷新优先：不管周期/休息时间/局部预算，马上跑
+            full_due = now_t >= self.next_poll[m.name]
+            if not rid and full_due and self._offline_after_wake(m):
                 self.next_poll[m.name] = now_t + POLL_RETRY_FIRST   # 推迟，不算失败、不退避
                 if m.name not in self.waiting_network:
                     self.waiting_network.add(m.name)
@@ -366,16 +504,56 @@ class Supervisor:
                 continue
             if not rid and recently_woke and active_polls >= WAKE_MAX_CONCURRENT:
                 continue                              # 唤醒恢复期控制并发数，避免所有源一起冲
-            if rid or now_t >= self.next_poll[m.name]:
+            if rid or full_due:
                 if m.name in self.waiting_network:
                     self.waiting_network.discard(m.name)
                     status_dirty = True
                 if not refresh.is_quick(rid):           # 快速轮不顶替、也不推迟定时的完整轮
-                    self.next_poll[m.name] = now_t + m.interval
-                t = threading.Thread(target=self._run_poll, args=(m, rid), name=f"poll-{m.name}", daemon=True)
+                    eff_interval = adaptive.effective_interval(m, now_ts=now_t, tz=self.tz)
+                    self.next_poll[m.name] = now_t + eff_interval
+                    self.hints.clear_pending_before(m.name, now_t)
+                t = threading.Thread(
+                    target=self._run_poll,
+                    args=(m, rid),
+                    name=f"poll-{m.name}",
+                    daemon=True,
+                )
                 self.running_polls[m.name] = t
                 t.start()
                 active_polls += 1
+                continue
+            # 变化提示触发的局部轮：不延后完整轮，不绕过断网保护，受防抖与资源预算约束
+            if not self.hints.has_pending(m.name):
+                continue
+            if self._offline_after_wake(m):
+                continue
+            if active_partials >= adaptive.MAX_CONCURRENT_PARTIALS:
+                continue
+            plan, block_reason = self.hints.try_claim_partial(m, now_t, quiet_active=quiet_now)
+            if block_reason in ("unsupported_partial", "circuit_open"):
+                adaptive.record_metric(
+                    source=m.name,
+                    run_mode="partial",
+                    trigger="hint",
+                    outcome="skipped",
+                    exec_ms=0,
+                    quiet_hours=quiet_now,
+                    fallback=block_reason,
+                    now_ts=now_t,
+                )
+                continue
+            if plan is not None:
+                t = threading.Thread(
+                    target=self._run_poll,
+                    args=(m, None),
+                    kwargs={"partial_plan": plan, "quiet_active": quiet_now},
+                    name=f"partial-{m.name}",
+                    daemon=True,
+                )
+                self.running_polls[m.name] = t
+                t.start()
+                active_polls += 1
+                active_partials += 1
         if status_dirty:
             self._flush_status_json(now_t)
 
@@ -403,7 +581,8 @@ class Supervisor:
         sleeps = self.wake.sleep_intervals()
         recovery, source_states = self._recovery_snapshot(now_t)
         step("health", self.health.evaluate, paused=self.paused, woke_recently=woke_recently,
-             sleeps=sleeps, now_ts=now_t, catching_up=set(self.partial_sources))
+             sleeps=sleeps, now_ts=now_t, catching_up=set(self.partial_sources), tz=self.tz,
+             quiet_left_at=self._quiet_left_at)
         try:
             from memlog import badge
             step("badge", badge.sample_all)          # QQ 的 Dock 角标：修正「手机上读过」的未读（memlog/badge.py）
@@ -419,7 +598,8 @@ class Supervisor:
         step("status_json", self.health.write_status_json,
              pause.current(now=datetime.fromtimestamp(now_t, timezone.utc)), counts,
              woke_recently=woke_recently, sleeps=sleeps, now_ts=now_t,
-             recovery=recovery, source_states=source_states)
+             recovery=recovery, source_states=source_states, tz=self.tz,
+             quiet_left_at=self._quiet_left_at)
         if os.environ.get("MEMLOG_EMBED", "1") != "0":
             step("embed", maintain_embeddings, self.store, budget_seconds=15.0)   # Ollama 没开时直接返回
         # 这两步原来每分钟都跑。两字词索引的核对要扫两遍全表，而新事件入库时已经顺手建了索引，这里只是给删除
@@ -502,3 +682,4 @@ class Supervisor:
             for sp in self.streams:
                 sp.stop()
             self.deja.close()
+            self.store.close_all()

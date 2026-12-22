@@ -6,9 +6,10 @@ import sys
 import time
 import tomllib
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from memlog import paths, related, settings
+from memlog import adaptive, paths, related, settings
 from memlog.events import EventError, parse_event
 from memlog.store import Store, now
 from memlog.whitelist import Whitelist
@@ -18,6 +19,7 @@ META_KEY_RE = re.compile(r"^[\w-]+$")
 # 截至此处的游标再退出；核心照常保存游标（下一轮接着做），记一条错误，并很快重试
 PARTIAL_EXIT = 75
 PARTIAL_ERROR_MSG = "本轮只完成一部分，已保存进度"
+KNOWN_CAPABILITIES = frozenset({"partial_refresh", "change_hint"})
 
 
 @dataclass
@@ -35,6 +37,9 @@ class Manifest:
     sensors: list[str] = field(default_factory=list)   # 依赖的读取程序 LaunchAgent；菜单栏停用该源时一起卸载
     retention_days: int | None = None                  # 原始事件只保留这么多天（核心每天清理一次）；None = 永久
     network: bool = False                              # 要联网才能采（Slack / Jira）：刚睡醒没网时推迟，不算失败
+    quiet_interval: int | None = None                  # 可选：休息时间内的完整轮间隔（秒）；None = 按默认降频规则计算
+    capabilities: list[str] = field(default_factory=list)  # 可选能力声明，如 ["partial_refresh", "change_hint"]
+    adaptive: dict = field(default_factory=dict)       # 可选 [adaptive] 策略参数（防抖、局部轮最小间隔、小时配额、超时）
 
 
 def load_manifest(plugin_dir: Path) -> Manifest:
@@ -43,12 +48,19 @@ def load_manifest(plugin_dir: Path) -> Manifest:
     command = [sys.executable if c == "{python}" else c.replace("{repo}", str(paths.REPO)) for c in raw["command"]]
     if raw["kind"] not in ("poll", "stream"):
         raise ValueError(f"{plugin_dir}: kind must be poll or stream")
+    raw_caps = raw.get("capabilities", [])
+    caps = [str(c).strip() for c in raw_caps if isinstance(c, str) and str(c).strip()] if isinstance(raw_caps, list) else []
+    raw_qi = raw.get("quiet_interval")
+    quiet_interval = int(raw_qi) if isinstance(raw_qi, int) and not isinstance(raw_qi, bool) and raw_qi > 0 else None
+    raw_adaptive = raw.get("adaptive")
+    adaptive_cfg = dict(raw_adaptive) if isinstance(raw_adaptive, dict) else {}
     return Manifest(name=raw["name"], kind=raw["kind"], command=command, dir=plugin_dir,
                     interval=raw.get("interval", 900), timeout=raw.get("timeout", 600),
                     whitelist=raw.get("whitelist", "none"), stale_after=raw.get("stale_after", 1800),
                     permissions=raw.get("permissions", []), enabled=bool(raw.get("enabled", True)),
                     sensors=raw.get("sensors", []), retention_days=raw.get("retention_days"),
-                    network=bool(raw.get("network", False)))
+                    network=bool(raw.get("network", False)), quiet_interval=quiet_interval,
+                    capabilities=caps, adaptive=adaptive_cfg)
 
 
 def discover(root: Path | None = None) -> list[Manifest]:
@@ -63,9 +75,11 @@ class Handler:
     """把插件输出的一行行 JSON 落到存储里。poll 和 stream 共用。"""
 
     def __init__(self, m: Manifest, store: Store, whitelist: Whitelist, alert=None,
-                 batch_threads: set[str] | None = None):
+                 batch_threads: set[str] | None = None, on_hint=None, clock=time.time):
         self.m, self.store, self.whitelist = m, store, whitelist
         self.alert = alert or (lambda key, msg: None)
+        self.on_hint = on_hint
+        self.clock = clock
         self.cursor = None
         # poll 插件的输出在进程结束后一次性处理：先收集「本批里我发过言的 thread」，
         # 逐条判断「与我相关」时才不会漏掉「别人的回复排在我的回复前面」的消息。
@@ -75,6 +89,8 @@ class Handler:
         self.error = ""              # 插件报的最近一条错误（如「网络不可用：…」），写进每轮日志
         self.deferred: list[dict] = []   # 锚点还没入库的上下文事件，本批结束时（finish）再判
         self.finishing = False
+        self.ingest_lags_ms: list[float] = []  # 本轮新入库事件的真实延迟（入库时刻 - 事件 ts），脱敏后写指标
+        self.hints: list[dict] = []            # 插件在 stdout 吐出的可选 change_hint 提示
 
     def handle_line(self, line: str) -> None:
         try:
@@ -120,6 +136,24 @@ class Handler:
             f = paths.meta_file(self.m.name, msg["key"])
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(json.dumps(msg.get("value"), ensure_ascii=False))
+        elif kind == "hint":
+            # 插件（特别是后续的 stream/watcher）可输出变化提示：{"type":"hint","targets":[...],"reason":"..."}
+            raw_targets = msg.get("targets")
+            if raw_targets is None:
+                raw_targets = msg.get("conversations")
+            if isinstance(raw_targets, str):
+                raw_targets = [raw_targets]
+            targets = [t.strip() for t in (raw_targets or [])
+                       if isinstance(t, str) and t.strip()][:adaptive.MAX_HINT_TARGETS]
+            hint_payload = {
+                "source": self.m.name,
+                "ts": float(self.clock()),
+                "targets": targets,
+                "reason": adaptive.sanitize_reason(msg.get("reason"), default="hint"),
+            }
+            self.hints.append(hint_payload)
+            if self.on_hint is not None:
+                self.on_hint(self.m.name, hint_payload)
         else:
             self.stats["invalid"] += 1
 
@@ -192,15 +226,38 @@ class Handler:
                 return
         result = self.store.upsert(e)
         self.stats["stored" if result in ("inserted", "updated") else "unchanged"] += 1
+        if result == "inserted":
+            try:
+                ev_ts = datetime.fromisoformat(e.ts).timestamp()
+                lag_ms = max(0.0, (float(self.clock()) - ev_ts) * 1000.0)
+                self.ingest_lags_ms.append(lag_ms)
+            except (TypeError, ValueError):
+                pass
         self.store.health_update(self.m.name, last_event=now())
 
 
-def plugin_env(m: Manifest, cursor) -> dict:
+def plugin_env(m: Manifest, cursor, *, run_mode: str = "full",
+               targets: list[str] | None = None, trigger: str | None = None,
+               quiet_hours: bool = False, timeout: int | None = None) -> dict:
     env = dict(os.environ)
-    env.update(MEMLOG_CURSOR=json.dumps(cursor), MEMLOG_STATE_DIR=str(paths.state_dir()),
-               MEMLOG_ALLOW_FILE=str(paths.allow_file(m.name)),
-               MEMLOG_SCOPE_FILE=str(paths.scope_file(m.name)), MEMLOG_REPO=str(paths.REPO),
-               MEMLOG_TIMEOUT=str(m.timeout))      # 插件据此留出余量，到点前先交已完成的部分
+    eff_timeout = m.timeout if timeout is None else timeout
+    env.update(
+        MEMLOG_CURSOR=json.dumps(cursor),
+        MEMLOG_STATE_DIR=str(paths.state_dir()),
+        MEMLOG_ALLOW_FILE=str(paths.allow_file(m.name)),
+        MEMLOG_SCOPE_FILE=str(paths.scope_file(m.name)),
+        MEMLOG_REPO=str(paths.REPO),
+        MEMLOG_TIMEOUT=str(eff_timeout),           # 插件据此留出余量，到点前先交已完成的部分
+        MEMLOG_PROTOCOL_VERSION=adaptive.PROTOCOL_VERSION,
+        MEMLOG_RUN_MODE=run_mode,                  # full | partial | quick
+        MEMLOG_QUIET_HOURS="1" if quiet_hours else "0",
+    )
+    if trigger:
+        env["MEMLOG_TRIGGER"] = adaptive.sanitize_reason(trigger, default=run_mode)
+    if targets is not None:
+        env["MEMLOG_TARGETS"] = json.dumps(list(targets), ensure_ascii=False)
+    else:
+        env.pop("MEMLOG_TARGETS", None)
     return env
 
 
@@ -239,26 +296,51 @@ QUICK_TIMEOUT = 60          # 快速轮最多跑这么久
 
 
 def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent: bool = False,
-             quick: bool = False, clock=time.time, mono=time.monotonic,
-             was_interrupted_by_sleep=None) -> dict:
+             quick: bool = False, partial: bool = False, targets: list[str] | None = None,
+             trigger: str | None = None, quiet_hours: bool = False,
+             clock=time.time, mono=time.monotonic,
+             was_interrupted_by_sleep=None, on_hint=None) -> dict:
     """跑一轮 poll 插件。返回入库统计，另带 `outcome`：ok / partial / failed / timeout / killed / sleep_interrupted，
-    供核心决定下一轮什么时候跑（失败很快重试，见 Supervisor._run_poll）。
-    urgent：MCP refresh_sources 请求的这一轮，插件跳出后台限速跑（见 foreground）。
-    quick：get_unread 要的快速轮（MEMLOG_QUICK=1）：插件只采有新消息的会话和已读位置，不交游标，
-    所以下一个完整轮照常从原位置采；快速轮成功不记 last_ok，免得盖住完整轮一直失败的情况。
+    以及 `run_mode`、`exec_ms`、`ingest_lag_ms` 供核心调度与脱敏指标使用。
+
+    三种轮次：
+    - full（默认）：正常完整轮或手动刷新（urgent=True 跳出后台限速）；成功推进游标并写 last_ok。
+    - quick（quick=True）：get_unread 要的快速轮（MEMLOG_QUICK=1、MEMLOG_RUN_MODE=quick）；不推进全局游标、不写 last_ok。
+    - partial（partial=True）：变化提示触发的局部轮（MEMLOG_RUN_MODE=partial、MEMLOG_TARGETS=[...]）；
+      只允许在原授权白名单范围内入库（Handler 照常校验白名单与三档范围），严禁推进全局游标、不写 last_ok。
+
     was_interrupted_by_sleep：可选回调 (started_wall, ended_wall) -> bool；仅在真实系统休眠跨过本轮
     且本轮异常中止（failed/timeout/killed）时返回 sleep_interrupted，不推进游标、不污染故障状态。"""
-    handler = Handler(m, store, whitelist, alert)
+    if quick and partial:
+        partial = False
+    run_mode = "quick" if quick else ("partial" if partial else "full")
+    eff_trigger = trigger or ("manual_quick" if quick else ("manual" if urgent else ("hint" if partial else "scheduled")))
+    handler = Handler(m, store, whitelist, alert, on_hint=on_hint, clock=clock)
     timed_out = False
     started = mono()
     started_wall = clock()
+    pol = adaptive.policy_for(m) if partial else None
+    timeout = m.timeout
+    if quick:
+        timeout = min(m.timeout, QUICK_TIMEOUT)
+    elif partial and pol is not None:
+        timeout = min(m.timeout, pol.partial_timeout)
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
+        # 只有手动/agent 在等的 urgent 或 quick 才切前台；后台变化提示触发的 partial 保持后台 QoS
         command = foreground(m.command) if urgent or quick else m.command
-        env = plugin_env(m, store.get_cursor(m.name))
-        timeout = m.timeout
+        env = plugin_env(
+            m,
+            store.get_cursor(m.name),
+            run_mode=run_mode,
+            targets=targets if partial else None,
+            trigger=eff_trigger,
+            quiet_hours=quiet_hours,
+            timeout=timeout,
+        )
         if quick:
             env["MEMLOG_QUICK"] = "1"
-            timeout = min(m.timeout, QUICK_TIMEOUT)
+        else:
+            env.pop("MEMLOG_QUICK", None)
         proc = subprocess.Popen(command, cwd=m.dir, env=env, stdout=subprocess.PIPE, stderr=log, text=True)
         try:
             out, _ = proc.communicate(timeout=timeout)
@@ -267,6 +349,7 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
             proc.kill()
             out, _ = proc.communicate()
     ended_wall = clock()
+    exec_ms = max(0, int(round((mono() - started) * 1000)))
     sleep_interrupted = False
     if proc.returncode not in (0, PARTIAL_EXIT) and was_interrupted_by_sleep is not None:
         try:
@@ -285,29 +368,33 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
                 pass
         handler.handle_line(line)
     handler.finish()
+    # 局部轮（partial）和快速轮（quick）绝不推进全局游标、不写 last_ok，避免漏掉未扫描会话或掩盖完整轮故障
+    allow_cursor = not partial and not quick
     if proc.returncode == 0:
-        if handler.cursor is not None:
+        if allow_cursor and handler.cursor is not None:
             store.set_cursor(m.name, handler.cursor)
-        if not quick:
+        if run_mode == "full":
             store.health_update(m.name, last_ok=now())
         outcome = "ok"
     elif proc.returncode == PARTIAL_EXIT:
-        if handler.cursor is not None:
+        if allow_cursor and handler.cursor is not None:
             store.set_cursor(m.name, handler.cursor)
-        if not handler.saw_error:
+        if not handler.saw_error and run_mode == "full":
             store.health_update(m.name, last_error=PARTIAL_ERROR_MSG, last_error_at=now())
         outcome = "partial"
     elif sleep_interrupted:
         # 真实休眠打断了睡前在途轮次：不推进游标、不写 last_error，唤醒后从原游标恢复
         outcome = "sleep_interrupted"
     elif timed_out:
-        store.health_update(m.name, last_error=f"timeout after {timeout}s", last_error_at=now())
+        if run_mode == "full":
+            store.health_update(m.name, last_error=f"timeout after {timeout}s", last_error_at=now())
         outcome = "timeout"
     elif proc.returncode > 0:
         # 插件已经报了原因（网络不可用 / 限流 / 登录失效）就保留它，不用「exit 1」盖掉（2026-11-02：
         # 周末 40 多次 Slack 失败只剩 exit 1，查不出是不是断网）
         reason = f"{handler.error}（exit {proc.returncode}）" if handler.error else f"exit {proc.returncode}"
-        store.health_update(m.name, last_error=reason[:500], last_error_at=now())
+        if run_mode == "full":
+            store.health_update(m.name, last_error=reason[:500], last_error_at=now())
         outcome = "failed"
     else:
         outcome = "killed"
@@ -315,6 +402,13 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
     stats = " ".join(f"{k}={v}" for k, v in handler.stats.items() if v)
     if handler.error and outcome not in ("ok", "sleep_interrupted"):
         stats = f"{stats} 原因：{handler.error}".strip()
+    tag = "（快速）" if quick else ("（局部）" if partial else ("（立即采集）" if urgent else ""))
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
-        log.write(f"[core] {now()} {m.name}{"（快速）" if quick else "（立即采集）" if urgent else ""} {outcome} 用时 {mono() - started:.1f}s {stats}\n")
-    return {**handler.stats, "outcome": outcome}
+        log.write(f"[core] {now()} {m.name}{tag} {outcome} 用时 {exec_ms / 1000:.1f}s {stats}\n")
+    return {
+        **handler.stats,
+        "outcome": outcome,
+        "run_mode": run_mode,
+        "exec_ms": exec_ms,
+        "ingest_lag_ms": adaptive.summarize_ingest_lags(handler.ingest_lags_ms),
+    }

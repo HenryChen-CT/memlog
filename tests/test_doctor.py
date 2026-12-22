@@ -62,3 +62,45 @@ def test_report_summarizes():
     text = doctor.report([doctor.Check(doctor.OK, "a", "x"), doctor.Check(doctor.FAIL, "b", "y"),
                           doctor.Check(doctor.WARN, "c", "z")])
     assert "❌ b：y" in text and "1 项坏了，1 项要留意" in text
+
+
+def test_doctor_run_checks_succeeds_under_active_write_lock(memlog_env, monkeypatch):
+    """并发 doctor 回归：后台持有 SQLite 写锁且存在 name=NULL 的 handle 时，doctor 仍只读成功不报 database is locked。"""
+    import sqlite3
+    from memlog import paths
+    from memlog.events import parse_event
+
+    s = Store()
+    s.upsert(parse_event({
+        "id": "e1",
+        "conversation": {"id": "c1", "name": "team-demo", "kind": "public"},
+        "ts": "2026-12-22T08:00:00+00:00",
+        "actor": {"id": "u1", "name": "Avery Lin"},
+        "text": "hello world",
+    }, source="slack"))
+    s.db.execute(
+        "insert into handles(source, actor_id, person_id, status, reason, name, updated_at) "
+        "values (?,?,?,?,?,?,?)",
+        ("qqdb", "ghost_actor", None, "suggested", "demo", None, "2026-12-22T08:00:00+00:00"),
+    )
+    s.db.commit()
+    s.close_thread()
+
+    # 隔离本机环境检查（launchctl / keychain / ollama / agent config）
+    monkeypatch.setattr(doctor, "check_core", lambda: doctor.Check(doctor.OK, "核心进程", "运行中"))
+    monkeypatch.setattr(doctor, "check_agents", lambda: [])
+    monkeypatch.setattr(doctor, "check_qq_tools", lambda: [])
+    monkeypatch.setattr("memlog.vector.embed", lambda texts, timeout=3: [[1.0, 0.0]])
+
+    holder = sqlite3.connect(paths.db_path(), timeout=1)
+    try:
+        holder.execute("begin immediate")
+        holder.execute("update health set last_error=last_error")
+        checks = doctor.run_checks()
+        assert checks
+        assert any(c.name == "向量补算" for c in checks)
+        assert any(c.name == "人员对应" for c in checks)
+    finally:
+        holder.rollback()
+        holder.close()
+

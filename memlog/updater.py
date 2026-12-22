@@ -92,6 +92,15 @@ SWIFT_BINARIES: dict[str, tuple[str, bool]] = {
     "memlog-image-ocr": ("image_ocr", False),
 }
 MANAGED_LAUNCHD_LABELS = ("com.memlog.daemon", "com.memlog.menubar")
+UPDATE_STAGES = (
+    "checking",
+    "downloading",
+    "verifying",
+    "backing_up",
+    "installing",
+    "restarting",
+    "verifying_health",
+)
 
 # 私有仓标识：任意命中即判定为私有版，禁止任何检查或更新
 PRIVATE_MARKERS = (
@@ -1296,6 +1305,160 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def update_state_path(home: Path | None = None) -> Path:
+    return (home or paths.home()).resolve() / "state" / "update-state.json"
+
+
+def _write_update_state(
+    home: Path,
+    *,
+    run_id: str,
+    status: str,
+    stage: str | None = None,
+    stage_label: str | None = None,
+    completed_stages: list[str] | None = None,
+    current_version: str | None = None,
+    target_version: str | None = None,
+    previous_version: str | None = None,
+    new_version: str | None = None,
+    code: str | None = None,
+    message: str | None = None,
+    blocks: list[dict[str, Any]] | None = None,
+    rolled_back: bool | None = None,
+    backup_path: str | None = None,
+    rebuilt_binaries: list[str] | None = None,
+    started_at: str | None = None,
+    pid: int | None = None,
+) -> dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "status": status,
+        "pid": os.getpid() if pid is None else pid,
+        "started_at": started_at or now_iso,
+        "updated_at": now_iso,
+    }
+    if status != "running":
+        payload["finished_at"] = now_iso
+    if stage is not None:
+        payload["stage"] = stage
+    if stage_label is not None:
+        payload["stage_label"] = stage_label
+    if completed_stages is not None:
+        payload["completed_stages"] = list(completed_stages)
+    if current_version:
+        payload["current_version"] = current_version
+    if target_version:
+        payload["target_version"] = target_version
+    if previous_version:
+        payload["previous_version"] = previous_version
+    if new_version:
+        payload["new_version"] = new_version
+    if code:
+        payload["code"] = code
+    if message:
+        payload["message"] = message
+    if blocks:
+        payload["blocks"] = blocks
+    if rolled_back is not None:
+        payload["rolled_back"] = rolled_back
+    if backup_path:
+        payload["backup_path"] = backup_path
+    if rebuilt_binaries is not None:
+        payload["rebuilt_binaries"] = list(rebuilt_binaries)
+    _atomic_write_json(update_state_path(home), payload)
+    return payload
+
+
+def read_update_state(
+    repo: Path | None = None,
+    home: Path | None = None,
+    *,
+    pid_alive: Callable[[int], bool] = _default_pid_alive,
+) -> dict[str, Any] | None:
+    """读取跨进程更新状态（进行中阶段或终态结果）。
+
+    - 若状态为 running 且更新进程已退出（且无活跃锁），转为 failed（code=process_exited），防止 UI 永久卡在更新中。
+    - 若状态为 updated 但 new_version 与当前实际运行版本不一致（如已被外部回滚），清理过期成功状态防旧通知冒充成功。
+    """
+    root = (repo or paths.REPO).resolve()
+    h = (home or paths.home()).resolve()
+    spath = update_state_path(h)
+    if not spath.is_file():
+        return None
+    try:
+        data = json.loads(spath.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+        return None
+
+    status = data["status"]
+    if status == "updated":
+        cur = read_local_version(root)
+        new_ver = str(data.get("new_version") or "")
+        if not new_ver or (SemVer.parse(new_ver) != SemVer.parse(cur) and new_ver != cur):
+            spath.unlink(missing_ok=True)
+            return None
+        return data
+
+    if status == "running":
+        pid = data.get("pid")
+        alive = isinstance(pid, int) and pid > 0 and pid_alive(pid)
+        if not alive:
+            # 进程已不在：复查是否仍持有锁（避免极短竞态）
+            lock_held = False
+            lock_path = h / "state" / "update.lock"
+            if lock_path.is_file():
+                try:
+                    fd = os.open(str(lock_path), os.O_RDWR)
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except BlockingIOError:
+                        lock_held = True
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    pass
+            if not lock_held:
+                stage_label = str(data.get("stage_label") or data.get("stage") or "更新")
+                journal = _read_journal(h)
+                hint = ""
+                if journal and journal.get("backup_path"):
+                    hint = f"可运行 `.venv/bin/memlog update rollback --backup {journal['backup_path']}` 恢复。"
+                data = dict(data)
+                data["status"] = "failed"
+                data["code"] = "process_exited"
+                data["message"] = f"更新进程在「{stage_label}」阶段意外退出，请检查状态后重试。{hint}".strip()
+                data["finished_at"] = datetime.now(timezone.utc).isoformat()
+                data["updated_at"] = data["finished_at"]
+                try:
+                    _atomic_write_json(spath, data)
+                except OSError:
+                    pass
+        return data
+
+    return data
+
+
+def dismiss_update_state(home: Path | None = None) -> None:
+    """用户手动关闭更新结果通知：清理 last-update.json，并在非 running 态时清理 update-state.json。"""
+    h = (home or paths.home()).resolve()
+    (h / "last-update.json").unlink(missing_ok=True)
+    spath = update_state_path(h)
+    if spath.is_file():
+        try:
+            data = json.loads(spath.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("status") == "running":
+                pid = data.get("pid")
+                if isinstance(pid, int) and pid > 0 and _default_pid_alive(pid):
+                    return
+        except (OSError, ValueError):
+            pass
+        spath.unlink(missing_ok=True)
+
+
 def _swap_managed_files(repo: Path, extracted_root: Path, old_manifest: dict[str, Any], new_manifest: dict[str, Any], staging_dir: Path) -> None:
     """在同卷内将新受管文件逐个原子替换进 repo，并移除仅属于旧清单的废弃受管文件。"""
     old_files = set(old_manifest.get("files") or {})
@@ -1520,8 +1683,10 @@ def rollback_from_backup(
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
-    # 回滚后清除上次成功标记
+    # 回滚后清除上次成功标记；手动回滚成功后同时清理终态更新结果，避免旧失败/成功提示残留
     (h / "last-update.json").unlink(missing_ok=True)
+    if manual:
+        (h / "state" / "update-state.json").unlink(missing_ok=True)
 
     # 3) 按原始应恢复清单全部拉起并逐项验活；只有全部验活通过才删除 update-journal.json
     if restart_services and labels_to_restore:
@@ -1580,6 +1745,66 @@ def apply_update(
     except UpdateError as e:
         return {"status": "blocked", "code": e.code, "message": e.message}
 
+    run_id = uuid.uuid4().hex[:12]
+    started_iso = datetime.now(timezone.utc).isoformat()
+    initial_version = read_local_version(root)
+    completed_stages: list[str] = []
+    current_stage = "checking"
+    current_stage_label = "正在检查版本与预检…"
+    target_version_seen: str | None = None
+
+    def mark_stage(stage: str, label: str, *, target_ver: str | None = None) -> None:
+        nonlocal current_stage, current_stage_label, target_version_seen
+        if current_stage and current_stage != stage and current_stage not in completed_stages:
+            completed_stages.append(current_stage)
+        current_stage = stage
+        current_stage_label = label
+        if target_ver:
+            target_version_seen = target_ver
+        _write_update_state(
+            h,
+            run_id=run_id,
+            status="running",
+            stage=current_stage,
+            stage_label=current_stage_label,
+            completed_stages=completed_stages,
+            current_version=initial_version,
+            target_version=target_version_seen,
+            started_at=started_iso,
+        )
+
+    def write_terminal(
+        status: str,
+        *,
+        code: str | None = None,
+        message: str | None = None,
+        blocks: list[dict[str, Any]] | None = None,
+        rolled_back: bool | None = None,
+        backup_path_val: str | None = None,
+        previous_version: str | None = None,
+        new_version: str | None = None,
+        rebuilt_binaries: list[str] | None = None,
+    ) -> None:
+        _write_update_state(
+            h,
+            run_id=run_id,
+            status=status,
+            stage=current_stage,
+            stage_label=current_stage_label,
+            completed_stages=completed_stages,
+            current_version=initial_version,
+            target_version=target_version_seen,
+            previous_version=previous_version,
+            new_version=new_version,
+            code=code,
+            message=message,
+            blocks=blocks,
+            rolled_back=rolled_back,
+            backup_path=backup_path_val,
+            rebuilt_binaries=rebuilt_binaries,
+            started_at=started_iso,
+        )
+
     staging_dir: Path | None = None
     backup_dir: Path | None = None
     swapped = False
@@ -1587,6 +1812,10 @@ def apply_update(
     prior_states: dict[str, ServiceState] = {}
 
     try:
+        # 开始新一次更新前先写 checking 阶段，并清除旧的成功通知（防旧通知冒充本次成功）
+        (h / "last-update.json").unlink(missing_ok=True)
+        mark_stage("checking", "正在检查版本与预检…")
+
         check = check_for_updates(
             root,
             h,
@@ -1597,6 +1826,24 @@ def apply_update(
             signature_inspector=signature_inspector,
         )
         if check["status"] != "available":
+            if check.get("latest_version"):
+                target_version_seen = str(check["latest_version"])
+            if check["status"] == "up_to_date":
+                completed_stages.append("checking")
+                write_terminal("up_to_date", message=check.get("message") or f"已是最新版本（v{initial_version}）。")
+            elif check["status"] == "blocked":
+                write_terminal(
+                    "blocked",
+                    code=check.get("code"),
+                    message=check.get("message") or "更新已被安全预检拦截。",
+                    blocks=check.get("blocks"),
+                )
+            else:
+                write_terminal(
+                    "failed",
+                    code=check.get("code") or "check_failed",
+                    message=check.get("message") or "检查更新失败。",
+                )
             return check
 
         meta_d = check["update"]
@@ -1604,13 +1851,16 @@ def apply_update(
         old_manifest = load_local_manifest(root)
         assert old_manifest is not None
         old_version = str(old_manifest["version"])
+        target_version_seen = meta.version
 
         staging_dir = root / f".memlog-update-{uuid.uuid4().hex[:10]}"
         staging_dir.mkdir(parents=True, exist_ok=True)
 
+        mark_stage("downloading", f"正在下载 v{meta.version} 安装包…", target_ver=meta.version)
         archive_path = staging_dir / meta.asset_name
         downloader(meta.download_url, archive_path, DOWNLOAD_TIMEOUT)
 
+        mark_stage("verifying", f"正在校验 v{meta.version} 安装包并复检环境…", target_ver=meta.version)
         actual_sha = file_sha256(archive_path)
         if actual_sha.lower() != meta.sha256.lower():
             raise UpdateError("checksum_mismatch", "下载的安装包 SHA-256 校验失败，已取消更新。")
@@ -1621,34 +1871,40 @@ def apply_update(
 
         # 首版不可靠回滚的依赖/运行环境或 schema 变化一律拦截，不原地修改用户 .venv
         if int(new_manifest.get("runtime_version", 1)) != int(old_manifest.get("runtime_version", 1)):
+            blocks = [BlockReason(
+                "incompatible_runtime_upgrade",
+                "新版 runtime_version 发生变化，首版一键更新不原地修改用户 .venv，请手动升级。",
+            ).to_dict()]
+            write_terminal("blocked", code="incompatible_runtime_upgrade", message=blocks[0]["message"], blocks=blocks)
             return {
                 "status": "blocked",
                 "current_version": old_version,
                 "latest_version": meta.version,
-                "blocks": [BlockReason(
-                    "incompatible_runtime_upgrade",
-                    "新版 runtime_version 发生变化，首版一键更新不原地修改用户 .venv，请手动升级。",
-                ).to_dict()],
+                "blocks": blocks,
             }
         if int(new_manifest.get("schema_version", 1)) != int(old_manifest.get("schema_version", 1)):
+            blocks = [BlockReason(
+                "incompatible_schema",
+                "新版 schema_version 发生变化，需要手动迁移，已拦截一键更新。",
+            ).to_dict()]
+            write_terminal("blocked", code="incompatible_schema", message=blocks[0]["message"], blocks=blocks)
             return {
                 "status": "blocked",
                 "current_version": old_version,
                 "latest_version": meta.version,
-                "blocks": [BlockReason(
-                    "incompatible_schema",
-                    "新版 schema_version 发生变化，需要手动迁移，已拦截一键更新。",
-                ).to_dict()],
+                "blocks": blocks,
             }
         if _extract_dep_spec(root / "pyproject.toml") != _extract_dep_spec(extracted_root / "pyproject.toml"):
+            blocks = [BlockReason(
+                "dependencies_changed",
+                "新版 pyproject.toml 变更了 Python 依赖或运行环境声明，首版一键更新不原地执行 pip 修改用户 .venv，请手动升级。",
+            ).to_dict()]
+            write_terminal("blocked", code="dependencies_changed", message=blocks[0]["message"], blocks=blocks)
             return {
                 "status": "blocked",
                 "current_version": old_version,
                 "latest_version": meta.version,
-                "blocks": [BlockReason(
-                    "dependencies_changed",
-                    "新版 pyproject.toml 变更了 Python 依赖或运行环境声明，首版一键更新不原地执行 pip 修改用户 .venv，请手动升级。",
-                ).to_dict()],
+                "blocks": blocks,
             }
 
         # 检查用户自定义插件是否与新版官方插件重名
@@ -1657,15 +1913,17 @@ def apply_update(
         custom_plugins = list_custom_plugins(root, old_builtin)
         collisions = sorted(set(custom_plugins) & new_builtin)
         if collisions:
+            blocks = [BlockReason(
+                "custom_plugin_collision",
+                f"新版官方插件与你的自定义插件重名（{', '.join(collisions)}），为防止覆盖已拦截更新。",
+                details=collisions,
+            ).to_dict()]
+            write_terminal("blocked", code="custom_plugin_collision", message=blocks[0]["message"], blocks=blocks)
             return {
                 "status": "blocked",
                 "current_version": old_version,
                 "latest_version": meta.version,
-                "blocks": [BlockReason(
-                    "custom_plugin_collision",
-                    f"新版官方插件与你的自定义插件重名（{', '.join(collisions)}），为防止覆盖已拦截更新。",
-                    details=collisions,
-                ).to_dict()],
+                "blocks": blocks,
             }
 
         if before_swap_hook is not None:
@@ -1682,13 +1940,16 @@ def apply_update(
             signature_inspector=signature_inspector,
         )
         if live_blocks:
+            blocks = [b.to_dict() for b in live_blocks]
+            write_terminal("blocked", code=blocks[0]["code"], message=blocks[0]["message"], blocks=blocks)
             return {
                 "status": "blocked",
                 "current_version": old_version,
                 "latest_version": meta.version,
-                "blocks": [b.to_dict() for b in live_blocks],
+                "blocks": blocks,
             }
 
+        mark_stage("backing_up", f"正在备份当前版本 v{old_version} 与数据库…", target_ver=meta.version)
         bins_to_rebuild = _changed_swift_binaries(root, old_manifest, new_manifest)
         backup_dir = _create_backup(root, h, old_manifest, meta.version, bins_to_rebuild)
 
@@ -1707,6 +1968,7 @@ def apply_update(
             "started_at": datetime.now(timezone.utc).isoformat(),
         })
 
+        mark_stage("installing", f"正在停止旧服务并安装 v{meta.version}…", target_ver=meta.version)
         # 逐项停止已运行的服务，每停好一项立即记入 stopped_labels；无法确认停机绝不写文件
         if running_labels:
             svc.stop(
@@ -1735,10 +1997,13 @@ def apply_update(
         if after_swap_hook is not None:
             after_swap_hook()
 
+        mark_stage("restarting", f"正在启动 v{meta.version} 后台服务与菜单栏…", target_ver=meta.version)
         # 启动之前实际运行的服务，并核实新 PID、菜单栏运行态与新心跳
         start_ts = svc._clock()
         if stopped_labels:
             svc.start(stopped_labels)
+
+        mark_stage("verifying_health", f"正在验证 v{meta.version} 启动与健康心跳…", target_ver=meta.version)
         svc.verify_health(
             root,
             meta.version,
@@ -1748,15 +2013,26 @@ def apply_update(
             timeout=HEALTH_VERIFY_TIMEOUT,
         )
 
-        # 全部验收通过后才写成功标记并删除恢复日志
+        # 全部验收通过后才写成功标记、终态状态并删除恢复日志
+        if current_stage not in completed_stages:
+            completed_stages.append(current_stage)
         notice = {
             "previous_version": old_version,
             "new_version": meta.version,
             "backup_path": str(backup_dir),
             "rebuilt_binaries": bins_to_rebuild,
             "updated_at": datetime.now(timezone.utc).isoformat(),
+            "run_id": run_id,
         }
         _atomic_write_json(h / "last-update.json", notice)
+        write_terminal(
+            "updated",
+            message=f"已成功从 v{old_version} 更新至 v{meta.version}。",
+            backup_path_val=str(backup_dir),
+            previous_version=old_version,
+            new_version=meta.version,
+            rebuilt_binaries=bins_to_rebuild,
+        )
         (h / "state" / "update-journal.json").unlink(missing_ok=True)
 
         return {
@@ -1792,10 +2068,19 @@ def apply_update(
                     "prior_states": _serialize_states(prior_states),
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 })
+                rb_fail_msg = f"更新失败（{err_msg}），且自动回滚失败（{re_err}），恢复日志与备份已保留在 {backup_dir}。"
+                write_terminal(
+                    "rollback_failed",
+                    code=err_code,
+                    message=rb_fail_msg,
+                    rolled_back=False,
+                    backup_path_val=str(backup_dir),
+                    previous_version=initial_version,
+                )
                 return {
                     "status": "rollback_failed",
                     "code": err_code,
-                    "message": f"更新失败（{err_msg}），且自动回滚失败（{re_err}），恢复日志与备份已保留在 {backup_dir}。",
+                    "message": rb_fail_msg,
                     "backup_path": str(backup_dir),
                 }
         elif stopped_labels:
@@ -1817,6 +2102,14 @@ def apply_update(
             # 未停服且未写文件，清理临时 journal
             (h / "state" / "update-journal.json").unlink(missing_ok=True)
 
+        write_terminal(
+            "failed",
+            code=err_code,
+            message=err_msg,
+            rolled_back=rollback_info is not None,
+            backup_path_val=str(backup_dir) if backup_dir else None,
+            previous_version=initial_version,
+        )
         return {
             "status": "failed",
             "code": err_code,

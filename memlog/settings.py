@@ -4,6 +4,7 @@
 文件里只存改过的项；没改过的用默认值。核心进程每轮重新读，改完不用重启。
 """
 import json
+import re
 
 from memlog import paths
 from memlog.filters import SESSION_SOURCES
@@ -12,14 +13,64 @@ from memlog.filters import SESSION_SOURCES
 # 不装、不开都不影响别的功能（2026-12-09 用户定）。见 adopt_sources。
 BASE_SOURCES = SESSION_SOURCES
 
+QUIET_DEFAULT_START = "22:00"
+QUIET_DEFAULT_END = "08:00"
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
 DEFAULTS = {
     "disabled_sources": ["jira"],   # 停用的数据源：不采集，对应的读取程序也卸载。还没跑过 adopt_sources 时的兜底值
     "notifications": True,       # 关掉后不弹系统通知，仍记进「最近提醒」
     "default_all_sources": [],   # 这些来源新发现的单元默认「全部」采集（如 agent session）；其余默认不采
     "default_dm_sources": [],    # 这些来源新发现的私聊默认「全部」采集（如 qqdb）；群仍按默认不采
     "mention_anywhere_sources": ["slack"],   # 这些来源里，没勾选的会话中 @我 的那一条也采（拉黑的除外），如 slack
+    "quiet_hours_enabled": False,            # 本地时区休息时间：默认关闭，开启后降频不停止（建议 22:00–08:00）
+    "quiet_hours_start": QUIET_DEFAULT_START,
+    "quiet_hours_end": QUIET_DEFAULT_END,
 }
-BOOL_KEYS = {"notifications"}
+BOOL_KEYS = {"notifications", "quiet_hours_enabled"}
+TIME_KEYS = {"quiet_hours_start", "quiet_hours_end"}
+
+
+def normalize_hhmm(value: str) -> str:
+    """校验并规范化 24 小时制 HH:MM 时间字符串。"""
+    if not isinstance(value, str):
+        raise ValueError("时间格式应为 HH:MM（如 22:00）")
+    m = _HHMM_RE.match(value.strip())
+    if not m:
+        raise ValueError(f"无效时间 {value!r}，应为 24 小时制 HH:MM（00:00–23:59）")
+    return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
+
+
+def quiet_hours() -> dict:
+    """读取已校验的休息时间配置；配置文件被手改损坏时安全回退默认值。"""
+    loaded = load()
+    enabled = bool(loaded.get("quiet_hours_enabled", False))
+    try:
+        start = normalize_hhmm(str(loaded.get("quiet_hours_start", QUIET_DEFAULT_START)))
+    except ValueError:
+        start = QUIET_DEFAULT_START
+    try:
+        end = normalize_hhmm(str(loaded.get("quiet_hours_end", QUIET_DEFAULT_END)))
+    except ValueError:
+        end = QUIET_DEFAULT_END
+    return {"enabled": enabled, "start": start, "end": end}
+
+
+def set_quiet_hours(enabled: bool | None = None, start: str | None = None,
+                    end: str | None = None) -> dict:
+    """原子更新休息时间配置，拒绝起止相同的空窗口。"""
+    cur = quiet_hours()
+    new_enabled = cur["enabled"] if enabled is None else bool(enabled)
+    new_start = cur["start"] if start is None else normalize_hhmm(start)
+    new_end = cur["end"] if end is None else normalize_hhmm(end)
+    if new_start == new_end:
+        raise ValueError("休息时间开始与结束不能相同")
+    data = _raw()
+    data["quiet_hours_enabled"] = new_enabled
+    data["quiet_hours_start"] = new_start
+    data["quiet_hours_end"] = new_end
+    _write(data)
+    return {"enabled": new_enabled, "start": new_start, "end": new_end}
 
 
 def path():
@@ -133,6 +184,20 @@ def set_value(key: str, value) -> None:
                 raise ValueError(f"{key} 只能是 on / off")
             value = value in ("on", "true")
         value = bool(value)
+    elif key in TIME_KEYS:
+        value = normalize_hhmm(value)
+        cur = quiet_hours()
+        other = cur["end"] if key == "quiet_hours_start" else cur["start"]
+        if value == other:
+            raise ValueError("休息时间开始与结束不能相同")
+    elif key == "quiet_hours":
+        if not isinstance(value, str):
+            raise ValueError("休息时间应为 HH:MM-HH:MM（如 22:00-08:00）")
+        parts = [p.strip() for p in re.split(r"[-–—~]", value.strip(), maxsplit=1)]
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            raise ValueError("休息时间应为 HH:MM-HH:MM（如 22:00-08:00）")
+        set_quiet_hours(start=parts[0], end=parts[1])
+        return
     else:
         raise ValueError(f"不能在界面上设置 {key}")
     data = _raw()

@@ -1,0 +1,20 @@
+name = "minimal-notes"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 900
+timeout = 120
+whitelist = "required"
+stale_after = 3600
+network = false
+
+# 以下为 v0.3.0 可选自适应调度扩展；v0.2.x 核心会自动忽略未知键
+# 如需核心托管本地文件变化监听或定时轻探测，可按需显式添加 [adaptive.watch] 或 [adaptive.probe]（默认均关闭）
+quiet_interval = 2700
+capabilities = ["partial_refresh"]
+
+[adaptive]
+debounce_seconds = 2.0
+max_debounce_seconds = 15.0
+min_partial_interval = 10.0
+max_partials_per_hour = 120
+partial_timeout = 30

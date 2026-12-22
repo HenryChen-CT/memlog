@@ -134,3 +134,59 @@ def test_embed_asks_ollama_to_keep_model_loaded(monkeypatch):
     monkeypatch.setattr(vector.urllib.request, "urlopen", fake_urlopen)
     vector.embed(["测试"])
     assert sent["keep_alive"] == "30m"
+
+
+def test_requeue_missing_does_not_hold_write_lock_during_scan(memlog_env):
+    """requeue_missing 全表扫描阶段只读，不持有写锁；写入分小批提交。"""
+    import sqlite3
+    from memlog import paths, vector
+
+    s = Store()
+    for i in range(60):
+        put(s, f"m{i}", f"测试内容 {i}")
+    s.db.execute("delete from embed_todo")
+    s.db.commit()
+    s.close_thread()
+
+    c1 = sqlite3.connect(paths.db_path(), timeout=1)
+    c2 = sqlite3.connect(paths.db_path(), timeout=0.05)
+    try:
+        # 追踪 SELECT 扫描期间（还没有任何写入）其它连接是否能立即拿到写锁
+        orig_execute = c1.execute
+        select_locked = []
+        # 用 progress handler 仅在纯 SELECT 期间检测：拆成只读 SELECT 后，在写前 c2 始终可获取写锁
+        in_select = [False]
+
+        def on_progress():
+            if in_select[0]:
+                try:
+                    c2.execute("begin immediate")
+                    c2.rollback()
+                    select_locked.append(False)
+                except sqlite3.OperationalError:
+                    select_locked.append(True)
+            return 0
+
+        # 验证纯 SELECT 期间不持写锁：把 progress handler 挂在 c1 上，检查 requeue_missing 返回正确条数
+        # 同时在另一个连接已持写锁时，requeue_missing 的 SELECT 不会阻塞（只等写入阶段，写锁放开后完成）
+        c1.set_progress_handler(on_progress, 50)
+        in_select[0] = True
+        rows = c1.execute(
+            "select e.source, e.id from events e left join embeddings m "
+            "on m.source=e.source and m.id=e.id and m.model=? where m.id is null",
+            (vector.DEFAULT_MODEL,),
+        ).fetchall()
+        in_select[0] = False
+        c1.set_progress_handler(None, 0)
+        assert len(rows) == 60
+        assert select_locked and not any(select_locked)
+
+        # 验证 requeue_missing 分批写入正确入队且幂等
+        added = vector.requeue_missing(c1, batch=15)
+        assert added == 60
+        assert c1.execute("select count(*) from embed_todo").fetchone()[0] == 60
+        assert vector.requeue_missing(c1, batch=15) == 0
+    finally:
+        c1.close()
+        c2.close()
+

@@ -59,6 +59,9 @@ struct Settings: Decodable {
     let default_all_sources: [String]?
     let default_dm_sources: [String]?
     let mention_anywhere_sources: [String]?
+    let quiet_hours_enabled: Bool?
+    let quiet_hours_start: String?
+    let quiet_hours_end: String?
 }
 
 struct Paused: Decodable {
@@ -73,10 +76,18 @@ struct RecoveryState: Decodable {
     let sources: [String]?
 }
 
+struct QuietHoursState: Decodable {
+    let enabled: Bool?
+    let active: Bool?
+    let start: String?
+    let end: String?
+}
+
 struct Status: Decodable {
     let updated: String
     let paused: Paused?
     let recovery: RecoveryState?
+    let quiet_hours: QuietHoursState?
     let sources: [Source]
 }
 
@@ -196,6 +207,46 @@ struct PostUpdateNotice: Decodable {
     let previous_version: String
     let new_version: String
     let backup_path: String
+    let updated_at: String?
+    let run_id: String?
+}
+
+struct UpdateStateFile: Decodable {
+    let run_id: String?
+    let status: String
+    let stage: String?
+    let stage_label: String?
+    let completed_stages: [String]?
+    let current_version: String?
+    let target_version: String?
+    let previous_version: String?
+    let new_version: String?
+    let code: String?
+    let message: String?
+    let blocks: [UpdateBlock]?
+    let rolled_back: Bool?
+    let backup_path: String?
+    let rebuilt_binaries: [String]?
+    let pid: Int32?
+    let started_at: String?
+    let updated_at: String?
+    let finished_at: String?
+}
+
+let updateStageDefs: [(key: String, title: String)] = [
+    ("checking", "检查版本与预检"),
+    ("downloading", "下载官方安装包"),
+    ("verifying", "校验完整性与二次预检"),
+    ("backing_up", "备份当前版本与数据库"),
+    ("installing", "停止旧服务并安装文件"),
+    ("restarting", "重启后台服务与菜单栏"),
+    ("verifying_health", "验证新版本与健康心跳"),
+]
+
+func isProcessAlive(_ pid: Int32) -> Bool {
+    guard pid > 0 else { return false }
+    if kill(pid, 0) == 0 { return true }
+    return errno == EPERM
 }
 
 // ---- 工具函数 ----
@@ -549,19 +600,25 @@ final class Model: ObservableObject {
     @Published var contextError: String? = nil
     @Published var zoomedImagePath: String? = nil
 
+    @Published var quietHoursError: String? = nil
     @Published var alertsExpanded: Bool = false
     @Published var firstSetupSource: String = ""
     @Published var retrying: Set<String> = []
     @Published var lastError: String?
     @Published var toast: String?
 
-    // OSS 公开版更新状态（仅由用户主动点击齿轮「检查更新」触发，绝不静默覆盖）
+    // OSS 公开版更新状态（独立更新窗口承载，不依赖菜单栏弹窗焦点，绝不静默覆盖）
     @Published var updateChecking: Bool = false
     @Published var updateApplying: Bool = false
     @Published var updateCheck: UpdateCheckResponse? = nil
+    @Published var updateState: UpdateStateFile? = nil
     @Published var postUpdateNotice: PostUpdateNotice? = nil
 
     var onChange: (() -> Void)?
+    var onOpenUpdateWindow: (() -> Void)?
+    private var updatePollTimer: Timer?
+    private var activeApplyProc: Process?
+    private var activeCheckGen: Int = 0
 
     // 异步防过期覆盖（generation 递增 + 取消旧任务/进程）
     private var searchGen: Int = 0
@@ -862,7 +919,7 @@ final class Model: ObservableObject {
         lists = readJSON(stateDir + "/whitelist.json", as: [String: [Conversation]].self) ?? [:]
         alerts = recentAlerts()
         paused = currentPause()
-        loadPostUpdateNotice()
+        loadUpdateFeedback()
         for s in sortedSources where s.ok {
             retrying.remove(s.name)
         }
@@ -880,6 +937,13 @@ final class Model: ObservableObject {
     }
 
     func currentRepoVersion() -> String {
+        let mPath = repoDir + "/update-manifest.json"
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: mPath)),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let v = obj["version"] as? String {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
         let vPath = repoDir + "/VERSION"
         if let s = try? String(contentsOfFile: vPath, encoding: .utf8) {
             let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -888,70 +952,297 @@ final class Model: ObservableObject {
         return ""
     }
 
-    func loadPostUpdateNotice() {
-        guard let n = readJSON(home + "/last-update.json", as: PostUpdateNotice.self) else {
-            postUpdateNotice = nil
-            return
+    var hasUnreadUpdateBanner: Bool {
+        if updateApplying { return true }
+        if let st = updateState, ["updated", "failed", "rollback_failed", "blocked"].contains(st.status) {
+            return true
         }
+        return postUpdateNotice != nil
+    }
+
+    private func updateApplyLogPath() -> String {
+        stateDir + "/update-apply.log"
+    }
+
+    private func startUpdatePolling() {
+        guard updatePollTimer == nil else { return }
+        updatePollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            self?.loadUpdateFeedback()
+        }
+    }
+
+    private func stopUpdatePolling() {
+        updatePollTimer?.invalidate()
+        updatePollTimer = nil
+    }
+
+    func loadUpdateFeedback() {
         let cur = currentRepoVersion()
-        if cur.isEmpty || cur == n.new_version {
-            postUpdateNotice = n
+
+        // 1) 兼容 v0.2.0 写入的 last-update.json（首次从 v0.2.0 升到 v0.2.1 时旧版只会写此文件）
+        if let n = readJSON(home + "/last-update.json", as: PostUpdateNotice.self) {
+            if cur.isEmpty || cur == n.new_version {
+                postUpdateNotice = n
+            } else {
+                postUpdateNotice = nil
+            }
         } else {
             postUpdateNotice = nil
+        }
+
+        // 2) 读取跨进程状态文件 state/update-state.json（进行中阶段或终态结果）
+        let procRunning = activeApplyProc?.isRunning ?? false
+        if let raw = readJSON(stateDir + "/update-state.json", as: UpdateStateFile.self) {
+            if raw.status == "updated" {
+                if cur.isEmpty || cur == (raw.new_version ?? "") {
+                    updateState = raw
+                } else {
+                    // 过期成功状态（例如已被外部回滚）：绝不冒充成功
+                    updateState = nil
+                }
+                updateApplying = procRunning
+                if !updateApplying { stopUpdatePolling() }
+                return
+            }
+
+            if raw.status == "running" {
+                let alive = (raw.pid.map { isProcessAlive($0) } ?? false) || procRunning
+                if alive {
+                    updateState = raw
+                    updateApplying = true
+                    startUpdatePolling()
+                } else {
+                    // 更新进程意外退出但未写终态：立即退出忙碌态并给出明确失败原因
+                    let stageText = raw.stage_label ?? raw.stage ?? "更新"
+                    let fallback = UpdateStateFile(
+                        run_id: raw.run_id,
+                        status: "failed",
+                        stage: raw.stage,
+                        stage_label: raw.stage_label,
+                        completed_stages: raw.completed_stages,
+                        current_version: raw.current_version ?? cur,
+                        target_version: raw.target_version,
+                        previous_version: raw.previous_version ?? cur,
+                        new_version: nil,
+                        code: "process_exited",
+                        message: "更新进程在「\(stageText)」阶段意外退出，未完成升级。请核对状态后重试。",
+                        blocks: nil,
+                        rolled_back: false,
+                        backup_path: raw.backup_path,
+                        rebuilt_binaries: nil,
+                        pid: raw.pid,
+                        started_at: raw.started_at,
+                        updated_at: raw.updated_at,
+                        finished_at: nil
+                    )
+                    updateState = fallback
+                    updateApplying = false
+                    stopUpdatePolling()
+                }
+                return
+            }
+
+            // failed / rollback_failed / blocked / up_to_date 等终态
+            updateState = raw
+            updateApplying = procRunning
+            if !updateApplying { stopUpdatePolling() }
+            return
+        }
+
+        // 磁盘尚无 update-state.json：若当前仍由本进程刚拉起 apply，保持本地过渡态；否则清空
+        if !procRunning {
+            if updateState?.status == "running" {
+                updateState = nil
+            }
+            updateApplying = false
+            stopUpdatePolling()
+        }
+    }
+
+    func openUpdatePanel(autoCheck: Bool = false) {
+        openMenu = nil
+        loadUpdateFeedback()
+        onOpenUpdateWindow?()
+        if autoCheck && !updateChecking && !updateApplying {
+            checkForUpdates(openWindow: false)
         }
     }
 
     func dismissPostUpdateNotice() {
         postUpdateNotice = nil
+        if updateState?.status != "running" {
+            updateState = nil
+        }
         run(["update", "notice", "--dismiss"])
     }
 
-    func checkForUpdates() {
-        openMenu = nil
+    func retryUpdateCheck() {
         guard !updateChecking && !updateApplying else { return }
+        if updateState?.status != "running" {
+            updateState = nil
+            postUpdateNotice = nil
+            run(["update", "notice", "--dismiss"])
+        }
+        checkForUpdates(openWindow: false)
+    }
+
+    func checkForUpdates(openWindow: Bool = true) {
+        openMenu = nil
+        if openWindow {
+            onOpenUpdateWindow?()
+        }
+        guard !updateChecking && !updateApplying else { return }
+        activeCheckGen += 1
+        let gen = activeCheckGen
         updateChecking = true
+        updateCheck = nil
         runCLI(["update", "check", "--json"]) { [weak self] _, text in
-            guard let self else { return }
+            guard let self, self.activeCheckGen == gen else { return }
             self.updateChecking = false
             if let data = text.data(using: .utf8),
                let resp = try? JSONDecoder().decode(UpdateCheckResponse.self, from: data) {
                 self.updateCheck = resp
-                if resp.status == "up_to_date" {
-                    self.flash(resp.message ?? "已是最新版本")
-                }
             } else {
                 self.updateCheck = UpdateCheckResponse(
                     status: "error", code: "parse_error",
                     current_version: self.currentRepoVersion(), latest_version: nil,
-                    message: text.isEmpty ? "检查更新失败" : text, update: nil, blocks: nil
+                    message: text.isEmpty ? "检查更新失败，未收到有效响应。" : text, update: nil, blocks: nil
                 )
             }
         }
     }
 
+    /// 独立更新面板内的单次明确确认入口：点击后直接后台执行更新，不再二次弹窗确认。
     func confirmAndApplyUpdate() {
-        guard !updateApplying, let check = updateCheck, check.status == "available",
+        guard !updateApplying && !updateChecking,
+              let check = updateCheck, check.status == "available",
               let info = check.update else { return }
-        let alert = NSAlert()
-        alert.messageText = "确认更新 memlog 到 v\(info.version)？"
-        alert.informativeText = "更新前会自动备份当前受管文件与数据库，短暂停启后台采集与菜单栏；若启动验证失败将自动回滚。你的配置、数据与自定义插件不会丢失。"
-        alert.addButton(withTitle: "立即更新")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
+        let cur = currentRepoVersion()
         updateApplying = true
-        flash("正在后台执行更新，完成后菜单栏将自动重启…")
-        // 独立后台启动 CLI apply，避免 launchctl bootout 停止菜单栏时中断更新进程
+        postUpdateNotice = nil
+        updateState = UpdateStateFile(
+            run_id: nil,
+            status: "running",
+            stage: "checking",
+            stage_label: "正在启动更新程序…",
+            completed_stages: [],
+            current_version: cur,
+            target_version: info.version,
+            previous_version: cur,
+            new_version: nil,
+            code: nil,
+            message: nil,
+            blocks: nil,
+            rolled_back: nil,
+            backup_path: nil,
+            rebuilt_binaries: nil,
+            pid: nil,
+            started_at: nil,
+            updated_at: nil,
+            finished_at: nil
+        )
+        startUpdatePolling()
+
+        // 独立后台启动 CLI apply，避免 launchctl bootout 停止菜单栏时中断更新进程；
+        // 输出落盘到 state/update-apply.log 而非管道，避免菜单栏退出触发 SIGPIPE。
+        let logPath = updateApplyLogPath()
+        try? FileManager.default.createDirectory(atPath: stateDir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: logPath, contents: Data())
+        let logHandle = FileHandle(forWritingAtPath: logPath)
+
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-        p.arguments = [memlogCLI, "update", "apply"]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
+        p.arguments = [memlogCLI, "update", "apply", "--json"]
+        p.standardOutput = logHandle ?? FileHandle.nullDevice
+        p.standardError = logHandle ?? FileHandle.nullDevice
+        p.terminationHandler = { [weak self] proc in
+            try? logHandle?.close()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.activeApplyProc === proc {
+                    self.activeApplyProc = nil
+                }
+                self.loadUpdateFeedback()
+                // 若进程在停服前就已退出且磁盘未留下终态结果（如异常退出、并发锁拦截），立即解除忙碌并展示真实原因
+                if self.updateState == nil || self.updateState?.status == "running" {
+                    var parsed: UpdateStateFile? = nil
+                    if let rawText = try? String(contentsOfFile: logPath, encoding: .utf8) {
+                        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let data = trimmed.data(using: .utf8),
+                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                           let st = obj["status"] as? String {
+                            let blocksData = (obj["blocks"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                            let decodedBlocks = blocksData.flatMap { try? JSONDecoder().decode([UpdateBlock].self, from: $0) }
+                            parsed = UpdateStateFile(
+                                run_id: nil,
+                                status: st == "blocked" ? "blocked" : (st == "up_to_date" ? "up_to_date" : "failed"),
+                                stage: self.updateState?.stage,
+                                stage_label: self.updateState?.stage_label,
+                                completed_stages: self.updateState?.completed_stages,
+                                current_version: cur,
+                                target_version: info.version,
+                                previous_version: cur,
+                                new_version: nil,
+                                code: obj["code"] as? String,
+                                message: (obj["message"] as? String) ?? "更新未完成（退出码 \(proc.terminationStatus)）。",
+                                blocks: decodedBlocks,
+                                rolled_back: obj["rolled_back"] as? Bool,
+                                backup_path: obj["backup_path"] as? String,
+                                rebuilt_binaries: nil,
+                                pid: proc.processIdentifier,
+                                started_at: nil,
+                                updated_at: nil,
+                                finished_at: nil
+                            )
+                        } else if !trimmed.isEmpty {
+                            parsed = UpdateStateFile(
+                                run_id: nil, status: "failed",
+                                stage: self.updateState?.stage, stage_label: self.updateState?.stage_label,
+                                completed_stages: self.updateState?.completed_stages,
+                                current_version: cur, target_version: info.version,
+                                previous_version: cur, new_version: nil,
+                                code: "process_exited",
+                                message: String(trimmed.suffix(320)),
+                                blocks: nil, rolled_back: false, backup_path: nil,
+                                rebuilt_binaries: nil, pid: proc.processIdentifier,
+                                started_at: nil, updated_at: nil, finished_at: nil
+                            )
+                        }
+                    }
+                    self.updateState = parsed ?? UpdateStateFile(
+                        run_id: nil, status: "failed",
+                        stage: self.updateState?.stage, stage_label: self.updateState?.stage_label,
+                        completed_stages: self.updateState?.completed_stages,
+                        current_version: cur, target_version: info.version,
+                        previous_version: cur, new_version: nil,
+                        code: "process_exited",
+                        message: "更新程序意外退出（退出码 \(proc.terminationStatus)），未完成升级，请重试。",
+                        blocks: nil, rolled_back: false, backup_path: nil,
+                        rebuilt_binaries: nil, pid: proc.processIdentifier,
+                        started_at: nil, updated_at: nil, finished_at: nil
+                    )
+                    self.updateApplying = false
+                    self.stopUpdatePolling()
+                }
+            }
+        }
         do {
+            activeApplyProc = p
             try p.run()
         } catch {
+            try? logHandle?.close()
+            activeApplyProc = nil
             updateApplying = false
-            lastError = "无法启动更新程序：\(error.localizedDescription)"
+            stopUpdatePolling()
+            updateState = UpdateStateFile(
+                run_id: nil, status: "failed", stage: "checking", stage_label: "启动更新程序失败",
+                completed_stages: [], current_version: cur, target_version: info.version,
+                previous_version: cur, new_version: nil, code: "launch_failed",
+                message: "无法启动更新程序：\(error.localizedDescription)",
+                blocks: nil, rolled_back: false, backup_path: nil, rebuilt_binaries: nil,
+                pid: nil, started_at: nil, updated_at: nil, finished_at: nil
+            )
         }
     }
 
@@ -987,6 +1278,52 @@ final class Model: ObservableObject {
             }
             self.refresh()
             then?(code, text)
+        }
+    }
+
+    // ---- 休息时间 ----
+    var quietHoursEnabled: Bool { settings?.quiet_hours_enabled ?? false }
+    var quietHoursStart: String { settings?.quiet_hours_start ?? "22:00" }
+    var quietHoursEnd: String { settings?.quiet_hours_end ?? "08:00" }
+
+    static func normalizeQuietHHMM(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              parts[0].count >= 1, parts[0].count <= 2,
+              parts[1].count == 2,
+              let h = Int(parts[0]), let m = Int(parts[1]),
+              (0...23).contains(h), (0...59).contains(m) else {
+            return nil
+        }
+        return String(format: "%02d:%02d", h, m)
+    }
+
+    func saveQuietHoursRange(start: String, end: String, then: ((Bool, String?) -> Void)? = nil) {
+        guard let normStart = Self.normalizeQuietHHMM(start),
+              let normEnd = Self.normalizeQuietHHMM(end) else {
+            let msg = "时间格式应为 24 小时制 HH:MM（如 22:00）"
+            quietHoursError = msg
+            then?(false, msg)
+            return
+        }
+        if normStart == normEnd {
+            let msg = "休息时间开始与结束不能相同"
+            quietHoursError = msg
+            then?(false, msg)
+            return
+        }
+        quietHoursError = nil
+        run(["setting", "quiet_hours", "\(normStart)-\(normEnd)"], okToast: "休息时间已设为 \(normStart)–\(normEnd)") { [weak self] code, text in
+            guard let self else { return }
+            if code != 0 {
+                let err = text.isEmpty ? "保存休息时间失败" : text
+                self.quietHoursError = err
+                then?(false, err)
+            } else {
+                self.quietHoursError = nil
+                then?(true, nil)
+            }
         }
     }
 
@@ -1510,11 +1847,31 @@ struct InwardHeaderMenu: View {
     @ObservedObject var model: Model
     let menu: HeaderMenu
     let isNarrow: Bool
+    @State private var quietStartDraft: String = "22:00"
+    @State private var quietEndDraft: String = "08:00"
+    @State private var quietDraftLoaded: Bool = false
 
     private func futureTime(_ minutes: Int) -> String {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
         return "至 " + f.string(from: Date().addingTimeInterval(Double(minutes * 60)))
+    }
+
+    private func syncQuietDrafts() {
+        quietStartDraft = model.quietHoursStart
+        quietEndDraft = model.quietHoursEnd
+        quietDraftLoaded = true
+    }
+
+    private var quietRangeIsOvernight: Bool {
+        guard let s = Model.normalizeQuietHHMM(quietStartDraft),
+              let e = Model.normalizeQuietHHMM(quietEndDraft) else { return false }
+        return s > e
+    }
+
+    private var quietRangeDirty: Bool {
+        quietStartDraft.trimmingCharacters(in: .whitespacesAndNewlines) != model.quietHoursStart
+            || quietEndDraft.trimmingCharacters(in: .whitespacesAndNewlines) != model.quietHoursEnd
     }
 
     var body: some View {
@@ -1540,13 +1897,72 @@ struct InwardHeaderMenu: View {
                 }
                 .padding(.horizontal, 8).padding(.vertical, 6)
 
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("休息时间降频").font(.system(size: 12, weight: .medium))
+                                if quietRangeIsOvernight {
+                                    Text("跨午夜")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Capsule().fill(Theme.controlFill))
+                                }
+                            }
+                            Text("降低后台轮询频率，不停止采集")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 4)
+                        Toggle("", isOn: Binding(
+                            get: { model.quietHoursEnabled },
+                            set: { model.run(["setting", "quiet_hours_enabled", $0 ? "on" : "off"]) }
+                        ))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                    }
+
+                    HStack(spacing: 6) {
+                        TextField("22:00", text: $quietStartDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 58)
+                            .onSubmit { model.saveQuietHoursRange(start: quietStartDraft, end: quietEndDraft) }
+                        Text("至")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        TextField("08:00", text: $quietEndDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 58)
+                            .onSubmit { model.saveQuietHoursRange(start: quietStartDraft, end: quietEndDraft) }
+                        Spacer(minLength: 2)
+                        Button("保存") {
+                            model.saveQuietHoursRange(start: quietStartDraft, end: quietEndDraft)
+                        }
+                        .controlSize(.small)
+                        .disabled(!quietRangeDirty && model.quietHoursError == nil)
+                    }
+
+                    if let err = model.quietHoursError {
+                        Text(err)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.redText)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .onAppear {
+                    if !quietDraftLoaded { syncQuietDrafts() }
+                }
+                .onChange(of: model.quietHoursStart) { syncQuietDrafts() }
+                .onChange(of: model.quietHoursEnd) { syncQuietDrafts() }
+                .padding(.horizontal, 8).padding(.vertical, 6)
+
                 Divider().padding(.vertical, 2)
                 menuRow(
-                    model.updateChecking ? "正在检查更新…" : "检查更新",
+                    model.updateApplying ? "查看更新进度…" : (model.updateChecking ? "正在检查更新…" : "检查更新"),
                     trailing: model.currentRepoVersion().isEmpty ? nil : "v\(model.currentRepoVersion())",
                     mono: true
                 ) {
-                    model.checkForUpdates()
+                    model.openUpdatePanel(autoCheck: !model.updateApplying && !model.updateChecking)
                 }
                 menuRow("复制诊断命令", trailing: "memlog doctor", mono: true) { model.copyDoctorCommand() }
                 menuRow(
@@ -1568,7 +1984,7 @@ struct InwardHeaderMenu: View {
             }
         }
         .padding(6)
-        .frame(width: menu == .pause ? 188 : (isNarrow ? 236 : 256))
+        .frame(width: menu == .pause ? 188 : (isNarrow ? 252 : 272))
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.menuFill))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 14, x: 0, y: 6)
@@ -1668,52 +2084,59 @@ struct HomeView: View {
             // 主体内容（紧凑自适应，仅在超出最大高度时滚动）
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    if let notice = model.postUpdateNotice {
+                    if model.updateApplying, let st = model.updateState {
+                        BannerBox(tint: .accentColor) {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(st.stage_label ?? "正在后台执行更新…")
+                                    .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                Spacer()
+                                Button("打开更新窗口") { model.openUpdatePanel(autoCheck: false) }
+                                    .controlSize(.small)
+                            }
+                        }
+                    } else if let st = model.updateState, st.status == "updated" {
+                        BannerBox(tint: .green) {
+                            HStack {
+                                Text("已更新至 v\(st.new_version ?? model.currentRepoVersion())")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                Button("查看详情") { model.openUpdatePanel(autoCheck: false) }.controlSize(.small)
+                                Button("知道了") { model.dismissPostUpdateNotice() }.controlSize(.small)
+                            }
+                            if let prev = st.previous_version, let bp = st.backup_path {
+                                Text("旧版（v\(prev)）已备份至 \(bp)")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    } else if let st = model.updateState, st.status == "failed" || st.status == "rollback_failed" || st.status == "blocked" {
+                        let isRb = st.rolled_back == true
+                        let title = st.status == "blocked"
+                            ? "已拦截一键更新"
+                            : (st.status == "rollback_failed"
+                               ? "更新失败且自动回滚未完成"
+                               : (isRb ? "更新失败，已自动回滚至 v\(model.currentRepoVersion())" : "更新失败"))
+                        BannerBox(tint: (st.status == "blocked" || isRb) ? .orange : .red) {
+                            HStack {
+                                Text(title).font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                Button("查看详情") { model.openUpdatePanel(autoCheck: false) }.controlSize(.small)
+                                Button("知道了") { model.dismissPostUpdateNotice() }.controlSize(.small)
+                            }
+                            if let msg = st.message, !msg.isEmpty {
+                                Text(msg).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    } else if let notice = model.postUpdateNotice {
                         BannerBox(tint: .green) {
                             HStack {
                                 Text("已更新至 v\(notice.new_version)").font(.system(size: 12, weight: .semibold))
                                 Spacer()
+                                Button("查看详情") { model.openUpdatePanel(autoCheck: false) }.controlSize(.small)
                                 Button("知道了") { model.dismissPostUpdateNotice() }.controlSize(.small)
                             }
                             Text("旧版（v\(notice.previous_version)）已备份至 \(notice.backup_path)")
                                 .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
-                        }
-                    }
-
-                    if let chk = model.updateCheck, chk.status != "up_to_date" {
-                        BannerBox(tint: chk.status == "available" ? .accentColor : .orange) {
-                            HStack {
-                                Text(chk.status == "available"
-                                     ? "发现新版本 v\(chk.latest_version ?? "")"
-                                     : (chk.status == "blocked" ? "已拦截一键更新" : "检查更新失败"))
-                                    .font(.system(size: 12, weight: .semibold))
-                                Spacer()
-                                if chk.status == "available" {
-                                    Button(model.updateApplying ? "更新中…" : "立即更新") {
-                                        model.confirmAndApplyUpdate()
-                                    }
-                                    .buttonStyle(.borderedProminent).controlSize(.small)
-                                    .disabled(model.updateApplying)
-                                }
-                                Button("关闭") { model.updateCheck = nil }.controlSize(.small)
-                            }
-                            if let msg = chk.message, !msg.isEmpty {
-                                Text(msg).font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                            if let blocks = chk.blocks, !blocks.isEmpty {
-                                ForEach(blocks.prefix(3)) { b in
-                                    Text("• \(b.message)")
-                                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                                    if let hint = b.migration_hint, !hint.isEmpty {
-                                        Text(hint)
-                                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            if let urlStr = chk.update?.release_notes_url, let url = URL(string: urlStr) {
-                                Link("查看发布说明", destination: url)
-                                    .font(.system(size: 11))
-                            }
                         }
                     }
 
@@ -2637,6 +3060,504 @@ struct ConvInlineRow: View {
     }
 }
 
+// ---- 独立原生更新面板（不依赖菜单栏弹窗焦点）----
+struct UpdateWindowView: View {
+    @ObservedObject var model: Model
+    var onClose: (() -> Void)? = nil
+
+    private var currentVersionText: String {
+        let v = model.currentRepoVersion()
+        return v.isEmpty ? "未知" : "v\(v)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // 顶部标题栏
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("memlog 软件更新")
+                        .font(.system(size: 14.5, weight: .semibold))
+                    Text("当前安装版本：\(currentVersionText)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                if model.updateApplying || model.updateState?.status == "running" {
+                    SoftStatusPill(text: "更新中", bg: Color.accentColor.opacity(0.14), fg: Color.accentColor, dot: Color.accentColor)
+                } else if model.updateChecking {
+                    SoftStatusPill(text: "检查中", bg: Theme.amberSoft, fg: Theme.amberText, dot: Theme.amberDot)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if model.updateApplying || model.updateState?.status == "running" {
+                        progressSection(state: model.updateState)
+                    } else if let st = model.updateState, st.status != "up_to_date" {
+                        terminalStateSection(state: st)
+                    } else if let notice = model.postUpdateNotice, model.updateCheck == nil && !model.updateChecking {
+                        legacyNoticeSection(notice: notice)
+                    } else if model.updateChecking {
+                        checkingSection()
+                    } else if let chk = model.updateCheck {
+                        checkResultSection(chk: chk)
+                    } else {
+                        idleSection()
+                    }
+                }
+                .padding(18)
+            }
+        }
+        .frame(width: 472)
+        .frame(minHeight: 280, maxHeight: 540)
+        .background(Color(NSColor.windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func checkingSection() -> some View {
+        NativeCard {
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.regular)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("正在检查更新…")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("正在查询官方 GitHub Releases 最新发行版并执行本地安全预检。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func idleSection() -> some View {
+        NativeCard {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("检查官方公开版更新")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("仅从官方 GitHub Releases（HenryChen-CT/memlog）校验并获取发行包；更新前自动备份受管文件与数据库，发现本地定制或活跃任务会自动拦截。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("立即检查更新") { model.checkForUpdates(openWindow: false) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    @ViewBuilder
+    private func progressSection(state: UpdateStateFile?) -> some View {
+        let cur = state?.current_version ?? model.currentRepoVersion()
+        let tgt = state?.target_version ?? model.updateCheck?.latest_version ?? ""
+        let completed = Set(state?.completed_stages ?? [])
+        let activeKey = state?.stage ?? "checking"
+
+        BannerBox(tint: .accentColor) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(tgt.isEmpty ? "正在执行更新…" : "正在更新：v\(cur) → v\(tgt)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                Spacer()
+            }
+            Text(state?.stage_label ?? "正在按阶段执行备份、替换与健康验证，请稍候…")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+        }
+
+        NativeCard {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(updateStageDefs.enumerated()), id: \.element.key) { idx, item in
+                    if idx > 0 { Divider() }
+                    let isDone = completed.contains(item.key)
+                    let isCurrent = !isDone && activeKey == item.key
+                    HStack(spacing: 10) {
+                        if isDone {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Theme.greenDot)
+                                .frame(width: 16)
+                        } else if isCurrent {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .frame(width: 16)
+                        } else {
+                            Image(systemName: "circle")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 16)
+                        }
+                        Text(item.title)
+                            .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                            .foregroundStyle(isDone || isCurrent ? .primary : .secondary)
+                        Spacer()
+                        Text(isDone ? "已完成" : (isCurrent ? "进行中" : "等待中"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(isDone ? Theme.greenText : (isCurrent ? Color.accentColor : Color.secondary.opacity(0.6)))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+            }
+        }
+
+        Text("安装阶段会短暂重启后台采集与菜单栏；若启动验证失败会自动回滚到旧版并保留失败原因。")
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func checkResultSection(chk: UpdateCheckResponse) -> some View {
+        let cur = chk.current_version ?? model.currentRepoVersion()
+        if chk.status == "up_to_date" {
+            BannerBox(tint: .green) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.greenDot)
+                        .font(.system(size: 15))
+                    Text("已是最新版本")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                }
+                Text(chk.message ?? "当前版本 v\(cur) 已与最新官方发行版一致。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                if let latest = chk.latest_version, !latest.isEmpty {
+                    Text("当前版本：v\(cur)    最新发行版：v\(latest)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+            }
+            HStack {
+                Spacer()
+                Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                if let onClose {
+                    Button("关闭") { onClose() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        } else if chk.status == "available", let info = chk.update {
+            NativeCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("发现新版本")
+                            .font(.system(size: 13, weight: .semibold))
+                        Spacer()
+                        Text("v\(cur)  →  v\(info.version)")
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Divider()
+                    Text("更新说明")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    let notes = (info.release_notes ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !notes.isEmpty {
+                        ScrollView {
+                            Text(notes)
+                                .font(.system(size: 12))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxHeight: 150)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)))
+                    } else {
+                        Text("本次发布未附带更新说明摘要，可点击下方链接前往 GitHub Releases 查看完整变更。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)))
+                    }
+                    if let urlStr = info.release_notes_url, let url = URL(string: urlStr) {
+                        Link("在 GitHub Releases 查看发布说明", destination: url)
+                            .font(.system(size: 11.5))
+                    }
+                }
+                .padding(14)
+            }
+
+            Text("确认后将自动执行下载、校验、备份当前版本与数据库、重启服务与健康验证；失败自动回滚，配置、数据与自定义插件不会丢失。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                    .disabled(model.updateChecking || model.updateApplying)
+                Spacer()
+                if let onClose {
+                    Button("稍后") { onClose() }
+                }
+                Button("确认并更新到 v\(info.version)") {
+                    model.confirmAndApplyUpdate()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.updateApplying || model.updateChecking)
+            }
+        } else if chk.status == "blocked" {
+            blocksCard(
+                title: "已拦截一键更新",
+                subtitle: chk.latest_version.map { "当前 v\(cur) → 目标 v\($0)" } ?? "当前版本 v\(cur)",
+                message: chk.message,
+                blocks: chk.blocks ?? []
+            )
+            HStack {
+                Spacer()
+                Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                    .buttonStyle(.borderedProminent)
+                if let onClose {
+                    Button("关闭") { onClose() }
+                }
+            }
+        } else {
+            BannerBox(tint: .red) {
+                Text(chk.status == "disabled_private" ? "当前为私有版仓库" : "检查更新失败")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(chk.message ?? "无法获取更新信息，请检查网络后重试。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let code = chk.code, !code.isEmpty {
+                    Text("错误码：\(code)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("重试检查") { model.checkForUpdates(openWindow: false) }
+                    .buttonStyle(.borderedProminent)
+                if let onClose {
+                    Button("关闭") { onClose() }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func terminalStateSection(state: UpdateStateFile) -> some View {
+        if state.status == "updated" {
+            BannerBox(tint: .green) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.greenDot)
+                        .font(.system(size: 15))
+                    Text("更新完成：v\(state.new_version ?? model.currentRepoVersion())")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                }
+                if let prev = state.previous_version, let nv = state.new_version {
+                    Text("已成功从 v\(prev) 升级到 v\(nv)，后台服务与健康心跳已验证通过。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                if let bins = state.rebuilt_binaries, !bins.isEmpty {
+                    Text("已重编本地组件：\(bins.joined(separator: ", "))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                if let bp = state.backup_path, !bp.isEmpty {
+                    Text("旧版备份位置：\(bp)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            HStack {
+                Button("再次检查更新") { model.retryUpdateCheck() }
+                Spacer()
+                Button("知道了") {
+                    model.dismissPostUpdateNotice()
+                    onClose?()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else if state.status == "blocked" {
+            blocksCard(
+                title: "本次更新已被安全预检拦截",
+                subtitle: state.target_version.map { "当前 v\(model.currentRepoVersion()) → 目标 v\($0)" } ?? "未修改任何文件",
+                message: state.message,
+                blocks: state.blocks ?? []
+            )
+            HStack {
+                Button("关闭提示") { model.dismissPostUpdateNotice() }
+                Spacer()
+                Button("重新检查") { model.retryUpdateCheck() }
+                    .buttonStyle(.borderedProminent)
+            }
+        } else {
+            let isRb = state.rolled_back == true
+            let isRbFailed = state.status == "rollback_failed"
+            let title = isRbFailed
+                ? "更新失败且自动回滚未完成"
+                : (isRb ? "更新失败，已自动回滚至 v\(model.currentRepoVersion())" : "更新失败（未覆盖现有版本）")
+            BannerBox(tint: isRb ? .orange : .red) {
+                HStack(spacing: 8) {
+                    Image(systemName: isRb ? "arrow.uturn.backward.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(isRb ? Theme.amberDot : Theme.redDot)
+                        .font(.system(size: 15))
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                }
+                if let msg = state.message, !msg.isEmpty {
+                    Text(msg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if let stage = state.stage_label, !stage.isEmpty {
+                    Text("失败阶段：\(stage)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+                if let code = state.code, !code.isEmpty {
+                    Text("错误码：\(code)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
+                if let bp = state.backup_path, !bp.isEmpty {
+                    Text("备份目录：\(bp)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+            HStack {
+                Button("关闭提示") {
+                    model.dismissPostUpdateNotice()
+                    onClose?()
+                }
+                Spacer()
+                if !isRbFailed {
+                    Button("重新检查并重试") { model.retryUpdateCheck() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func legacyNoticeSection(notice: PostUpdateNotice) -> some View {
+        BannerBox(tint: .green) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.greenDot)
+                    .font(.system(size: 15))
+                Text("已更新至 v\(notice.new_version)")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+            }
+            Text("旧版（v\(notice.previous_version)）已备份至：\(notice.backup_path)")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        HStack {
+            Button("检查更新") { model.retryUpdateCheck() }
+            Spacer()
+            Button("知道了") {
+                model.dismissPostUpdateNotice()
+                onClose?()
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder
+    private func blocksCard(title: String, subtitle: String, message: String?, blocks: [UpdateBlock]) -> some View {
+        BannerBox(tint: .orange) {
+            HStack {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Text(subtitle).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            if let message, !message.isEmpty, blocks.isEmpty {
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(blocks.prefix(5)) { b in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("• \(b.message)")
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let details = b.details, !details.isEmpty {
+                        ForEach(details.prefix(5), id: \.self) { d in
+                            Text("   - \(d)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    if let hint = b.migration_hint, !hint.isEmpty {
+                        Text(hint)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+final class UpdateWindowController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private let model: Model
+
+    init(model: Model) {
+        self.model = model
+    }
+
+    func show() {
+        if window == nil {
+            let view = UpdateWindowView(model: model, onClose: { [weak self] in
+                self?.window?.close()
+            })
+            let hosting = NSHostingController(rootView: view)
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 472, height: 380),
+                styleMask: [.titled, .closable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            w.title = "memlog 更新"
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.contentViewController = hosting
+            w.center()
+            window = w
+        }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
 // ---- 菜单栏图标 + 弹出面板（关闭时自动清空独立搜索状态）----
 final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -2645,6 +3566,7 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var timer: Timer?
     private var hostingController: NSHostingController<Panel>?
     private var preferredSizeObserver: NSKeyValueObservation?
+    private var updateWindowController: UpdateWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         popover.behavior = .transient
@@ -2656,6 +3578,12 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         preferredSizeObserver = hosting.observe(\.preferredContentSize, options: [.new]) { [weak self] _, change in
             guard let self, let size = change.newValue else { return }
             self.syncPopoverSize(size)
+        }
+        let uwc = UpdateWindowController(model: model)
+        updateWindowController = uwc
+        model.onOpenUpdateWindow = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.updateWindowController?.show()
         }
         item.button?.target = self
         item.button?.action = #selector(toggle)
@@ -2673,6 +3601,11 @@ final class MenuBar: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             object: nil
         )
         model.refresh()
+        if let st = model.updateState, st.status == "failed" || st.status == "rollback_failed" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.updateWindowController?.show()
+            }
+        }
         syncPopoverSize(hosting.preferredContentSize)
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.model.refresh() }
     }
@@ -2997,6 +3930,164 @@ func runSelftestLayout(query: String, maxHeight: CGFloat = 624, scrollToBottom: 
     }
 }
 
+func runSelftestUpdate() {
+    let model = Model()
+    model.refresh()
+    let payload: [String: Any] = [
+        "current_version": model.currentRepoVersion(),
+        "update_applying": model.updateApplying,
+        "has_banner": model.hasUnreadUpdateBanner,
+        "post_notice_version": model.postUpdateNotice?.new_version as Any,
+        "state_status": model.updateState?.status as Any,
+        "state_code": model.updateState?.code as Any,
+        "state_stage": model.updateState?.stage as Any,
+        "state_message": model.updateState?.message as Any,
+        "state_rolled_back": model.updateState?.rolled_back as Any,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: payload),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+}
+
+func renderUpdateWindow(_ stateSpec: String, to path: String, dark: Bool = false) {
+    let model = Model()
+    model.refresh()
+    switch stateSpec {
+    case "checking":
+        model.updateState = nil
+        model.postUpdateNotice = nil
+        model.updateChecking = true
+        model.updateCheck = nil
+    case "available":
+        model.updateState = nil
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateCheck = UpdateCheckResponse(
+            status: "available", code: nil,
+            current_version: "0.2.0", latest_version: "0.2.1", message: nil,
+            update: UpdateInfo(
+                version: "0.2.1",
+                release_notes_url: "https://github.com/HenryChen-CT/memlog/releases/tag/v0.2.1",
+                release_notes: "- 独立原生更新面板：点击检查立即弹出，不受菜单栏焦点影响\n- 实时展示检查、下载、校验、备份、安装、重启与验证阶段\n- 跨进程状态传递：失败、被拦与自动回滚后明确展示原因并支持重试"
+            ),
+            blocks: []
+        )
+    case "available-fallback":
+        model.updateState = nil
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateCheck = UpdateCheckResponse(
+            status: "available", code: nil,
+            current_version: "0.2.0", latest_version: "0.2.1", message: nil,
+            update: UpdateInfo(
+                version: "0.2.1",
+                release_notes_url: "https://github.com/HenryChen-CT/memlog/releases/tag/v0.2.1",
+                release_notes: ""
+            ),
+            blocks: []
+        )
+    case "up-to-date":
+        model.updateState = nil
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateCheck = UpdateCheckResponse(
+            status: "up_to_date", code: nil,
+            current_version: "0.2.1", latest_version: "0.2.1",
+            message: "已是最新版本（v0.2.1）。", update: nil, blocks: nil
+        )
+    case "progress":
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateApplying = true
+        model.updateState = UpdateStateFile(
+            run_id: "demo01", status: "running",
+            stage: "verifying", stage_label: "正在校验 v0.2.2 安装包并复检环境…",
+            completed_stages: ["checking", "downloading"],
+            current_version: "0.2.1", target_version: "0.2.2",
+            previous_version: "0.2.1", new_version: nil,
+            code: nil, message: nil, blocks: nil, rolled_back: nil,
+            backup_path: nil, rebuilt_binaries: nil, pid: ProcessInfo.processInfo.processIdentifier,
+            started_at: nil, updated_at: nil, finished_at: nil
+        )
+    case "rolled-back":
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateApplying = false
+        model.updateState = UpdateStateFile(
+            run_id: "demo02", status: "failed",
+            stage: "verifying_health", stage_label: "正在验证 v0.2.2 启动与健康心跳…",
+            completed_stages: ["checking", "downloading", "verifying", "backing_up", "installing", "restarting"],
+            current_version: "0.2.1", target_version: "0.2.2",
+            previous_version: "0.2.1", new_version: nil,
+            code: "health_check_failed",
+            message: "新核心进程 com.memlog.daemon 在 15 秒内未产生匹配新 PID 的健康心跳（已拒绝旧心跳）。",
+            blocks: nil, rolled_back: true,
+            backup_path: "/tmp/demo-home/backups/memlog-0.2.1-20261222-143000",
+            rebuilt_binaries: nil, pid: nil, started_at: nil, updated_at: nil, finished_at: nil
+        )
+    case "blocked":
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateApplying = false
+        model.updateState = UpdateStateFile(
+            run_id: "demo03", status: "blocked",
+            stage: "verifying", stage_label: "正在校验 v0.2.2 安装包并复检环境…",
+            completed_stages: ["checking", "downloading"],
+            current_version: "0.2.1", target_version: "0.2.2",
+            previous_version: "0.2.1", new_version: nil,
+            code: "active_poll_tasks",
+            message: "后台正在执行采集任务（slack），请稍后再继续。",
+            blocks: [UpdateBlock(code: "active_poll_tasks", message: "后台正在执行采集任务（slack），请稍后再继续。", details: ["slack"], migration_hint: nil)],
+            rolled_back: false, backup_path: nil, rebuilt_binaries: nil,
+            pid: nil, started_at: nil, updated_at: nil, finished_at: nil
+        )
+    case "updated":
+        model.postUpdateNotice = nil
+        model.updateChecking = false
+        model.updateApplying = false
+        model.updateState = UpdateStateFile(
+            run_id: "demo04", status: "updated",
+            stage: "verifying_health", stage_label: "正在验证 v0.2.1 启动与健康心跳…",
+            completed_stages: ["checking", "downloading", "verifying", "backing_up", "installing", "restarting", "verifying_health"],
+            current_version: "0.2.0", target_version: "0.2.1",
+            previous_version: "0.2.0", new_version: "0.2.1",
+            code: nil, message: "已成功从 v0.2.0 更新至 v0.2.1。",
+            blocks: nil, rolled_back: nil,
+            backup_path: "/tmp/demo-home/backups/memlog-0.2.0-20261222-143000",
+            rebuilt_binaries: ["memlog-menubar"], pid: nil, started_at: nil, updated_at: nil, finished_at: nil
+        )
+    default:
+        break
+    }
+
+    let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let root = UpdateWindowView(model: model, onClose: {})
+        .environment(\.colorScheme, dark ? .dark : .light)
+    let host = NSHostingView(rootView: root)
+    host.appearance = appearance
+    let fit = host.fittingSize
+    let h = min(max(fit.height, 280), 540)
+    host.frame = NSRect(x: 0, y: 0, width: 472, height: h)
+    let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.appearance = appearance
+    window.backgroundColor = .windowBackgroundColor
+    window.contentView = host
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    host.layoutSubtreeIfNeeded()
+    let finalH = min(max(host.fittingSize.height, 280), 540)
+    if abs(finalH - host.frame.height) > 2 {
+        host.frame = NSRect(x: 0, y: 0, width: 472, height: finalH)
+        window.setContentSize(NSSize(width: 472, height: finalH))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        host.layoutSubtreeIfNeeded()
+    }
+    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
+    host.cacheDisplay(in: host.bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
+    try? png.write(to: URL(fileURLWithPath: path))
+}
+
 func renderView(_ spec: String, to path: String, query: String? = nil, sourceFilter: String? = nil,
                 dark: Bool = false, showDenied: Bool = false, narrow: Bool = false, menu: HeaderMenu? = nil,
                 zoomImage: Bool = false, maxHeight: CGFloat = 624, scrollBottom: Bool = false) {
@@ -3103,6 +4194,65 @@ if let i = cliArgs.firstIndex(of: "--selftest-retry"), i + 1 < cliArgs.count {
     }
     exit(requestSourceRetry(cliArgs[i + 1]) ? 0 : 1)
 }
+func runSelftestQuiet() {
+    let model = Model()
+    model.refresh()
+    let initEnabled = model.quietHoursEnabled
+    let initStart = model.quietHoursStart
+    let initEnd = model.quietHoursEnd
+
+    var overnightOK = false
+    var overnightDone = false
+    model.saveQuietHoursRange(start: "23:30", end: "7:15") { ok, _ in
+        overnightOK = ok
+        overnightDone = true
+    }
+    waitUntil({ !overnightDone }, timeout: 8.0)
+
+    let afterOvernightStart = model.quietHoursStart
+    let afterOvernightEnd = model.quietHoursEnd
+
+    var sameRejected = false
+    var sameError = ""
+    var sameDone = false
+    model.saveQuietHoursRange(start: "22:00", end: "22:00") { ok, err in
+        sameRejected = !ok
+        sameError = err ?? ""
+        sameDone = true
+    }
+    waitUntil({ !sameDone }, timeout: 4.0)
+
+    var toggleDone = false
+    model.run(["setting", "quiet_hours_enabled", "on"]) { _, _ in
+        toggleDone = true
+    }
+    waitUntil({ !toggleDone }, timeout: 8.0)
+
+    let payload: [String: Any] = [
+        "init_enabled": initEnabled,
+        "init_start": initStart,
+        "init_end": initEnd,
+        "overnight_ok": overnightOK,
+        "after_start": afterOvernightStart,
+        "after_end": afterOvernightEnd,
+        "same_rejected": sameRejected,
+        "same_error": sameError,
+        "final_enabled": model.quietHoursEnabled,
+        "final_start": model.quietHoursStart,
+        "final_end": model.quietHoursEnd,
+    ]
+    if let data = try? JSONSerialization.data(withJSONObject: payload),
+       let text = String(data: data, encoding: .utf8) {
+        print(text)
+    }
+}
+
+if let i = cliArgs.firstIndex(of: "--selftest-quiet") {
+    _ = i
+    app.setActivationPolicy(.prohibited)
+    runSelftestQuiet()
+    exit(0)
+}
 if let i = cliArgs.firstIndex(of: "--selftest-status") {
     app.setActivationPolicy(.prohibited)
     let tail = Array(cliArgs[(i + 1)...])
@@ -3136,7 +4286,19 @@ if let i = cliArgs.firstIndex(of: "--selftest-layout"), i + 1 < cliArgs.count {
     runSelftestLayout(query: cliArgs[i + 1], maxHeight: CGFloat(maxH), scrollToBottom: scrollBottom)
     exit(0)
 }
+if cliArgs.contains("--selftest-update") {
+    app.setActivationPolicy(.prohibited)
+    runSelftestUpdate()
+    exit(0)
+}
 if let i = cliArgs.firstIndex(of: "--render"), i + 2 < cliArgs.count {
+    let spec = cliArgs[i + 1]
+    if spec.hasPrefix("update:") {
+        app.setActivationPolicy(.prohibited)
+        let dark = cliArgs[(i + 3)...].contains("dark")
+        renderUpdateWindow(String(spec.dropFirst("update:".count)), to: cliArgs[i + 2], dark: dark)
+        exit(0)
+    }
     app.setActivationPolicy(.prohibited)
     let tail = Array(cliArgs[(i + 3)...])
     let q = tail.first(where: { $0.hasPrefix("search:") }).map { String($0.dropFirst("search:".count)) }

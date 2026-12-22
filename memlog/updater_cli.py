@@ -89,14 +89,19 @@ def run_update_cli(args) -> int:
         return 0
 
     if action == "notice":
-        notice = updater.read_post_update_notice()
         if getattr(args, "dismiss", False):
-            (paths.home() / "last-update.json").unlink(missing_ok=True)
+            updater.dismiss_update_state()
             notice = None
+            state = None
+        else:
+            notice = updater.read_post_update_notice()
+            state = updater.read_update_state()
         if as_json:
-            print(json.dumps({"notice": notice}, ensure_ascii=False))
+            print(json.dumps({"notice": notice, "state": state}, ensure_ascii=False))
         elif notice:
             print(f"已从 v{notice['previous_version']} 更新到 v{notice['new_version']}（备份：{notice['backup_path']}）")
+        elif state and state.get("status") not in (None, "running"):
+            print(f"上次更新结果 [{state.get('status')}]：{state.get('message') or ''}")
         return 0
 
     print(f"未知操作：{action}", file=sys.stderr)

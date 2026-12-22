@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 0.2.0; defaults to VERSION file)'
+        description: 'Release version (e.g. 0.3.0; defaults to VERSION file)'
         required: false
         type: string
 

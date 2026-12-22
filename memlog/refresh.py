@@ -19,6 +19,7 @@ import time
 import uuid
 
 from memlog import paths
+from memlog.adaptive import MAX_HINT_TARGETS, sanitize_reason
 
 POLL_EVERY = 0.5
 HEARTBEAT_STALE = 30   # 心跳超过这么多秒没更新，就当核心没在运行或卡住了
@@ -26,6 +27,12 @@ HEARTBEAT_STALE = 30   # 心跳超过这么多秒没更新，就当核心没在�
 
 def _dir():
     d = paths.state_dir() / "refresh"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _hints_dir():
+    d = _dir() / "hints"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -45,6 +52,73 @@ def request(name: str, quick: bool = False) -> str:
     os.replace(tmp, path)
     nudge()
     return rid
+
+
+def hint(name: str, targets: list[str] | None = None, reason: str = "hint",
+         clock=time.time) -> str:
+    """投递一条变化提示（供后续 QQ 本地库监听 / Slack 轻探测 / 外部传感器调用）。
+
+    只唤醒核心、不阻塞等待完成；写入 ``state/refresh/hints/<name>.<id>.hint.json``
+    避免并发覆盖，并复用 ``nudge()`` (SIGUSR1) 立即叫醒核心。
+    """
+    hid = uuid.uuid4().hex
+    clean_targets: list[str] = []
+    seen: set[str] = set()
+    for t in (targets or ()):
+        if isinstance(t, str) and t.strip() and t.strip() not in seen:
+            clean = t.strip()
+            clean_targets.append(clean)
+            seen.add(clean)
+            if len(clean_targets) >= MAX_HINT_TARGETS:
+                break
+    payload = {
+        "id": hid,
+        "source": name,
+        "ts": float(clock()),
+        "targets": clean_targets,
+        "reason": sanitize_reason(reason, default="hint"),
+    }
+    path = _hints_dir() / f"{name}.{hid}.hint.json"
+    tmp = path.with_suffix(".hint.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+    nudge()
+    return hid
+
+
+def drain_hints(name: str) -> list[dict]:
+    """核心调用：原子认领并删除某个来源当前积压的全部变化提示文件。"""
+    d = _dir() / "hints"
+    if not d.is_dir():
+        return []
+    out: list[dict] = []
+    prefix = f"{name}."
+    for entry in sorted(d.iterdir()):
+        fname = entry.name
+        if not (fname.startswith(prefix) and fname.endswith(".hint.json")):
+            continue
+        try:
+            raw = entry.read_text(encoding="utf-8")
+            entry.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            continue
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            out.append(data)
+    return out
+
+
+def pending_hints(name: str) -> int:
+    d = _dir() / "hints"
+    if not d.is_dir():
+        return 0
+    prefix = f"{name}."
+    return sum(1 for entry in d.iterdir() if entry.name.startswith(prefix) and entry.name.endswith(".hint.json"))
 
 
 NUDGE_FRESH = 5        # 心跳在这么多秒之内才发信号：进程号被别的进程重用时，SIGUSR1 会把那个进程结束掉

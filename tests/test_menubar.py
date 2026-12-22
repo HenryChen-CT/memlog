@@ -98,6 +98,14 @@ def test_menubar_source_contracts():
         "maxPanelHeight",
         ".preferredContentSize",
         "syncPopoverSize",
+        # 休息时间设置契约
+        "quiet_hours_enabled",
+        "quiet_hours_start",
+        "quiet_hours_end",
+        "saveQuietHoursRange",
+        "normalizeQuietHHMM",
+        "休息时间降频",
+        "跨午夜",
     ):
         assert required in src, f"missing required contract in menubar.swift: {required}"
 
@@ -681,6 +689,61 @@ def test_menubar_sleep_wake_status_transitions(memlog_env):
     assert st_paused["is_recovering"] is False
     assert st_paused["status_pill"].startswith("暂停至 ")
     pause_file.unlink(missing_ok=True)
+
+
+def test_menubar_quiet_hours_persistence_and_render(memlog_env):
+    """验证菜单栏原生二进制可直接配置跨午夜休息起止时间、拒绝起止相同、不覆盖其他偏好，并完成齿轮菜单离屏渲染。"""
+    home, vault = memlog_env
+    binary = paths.REPO / "bin" / "memlog-menubar"
+    if not binary.is_file():
+        return
+    # 预先写入其他偏好，确认 UI 写休息时间不会覆盖
+    settings.set_value("notifications", False)
+    settings.set_source("slack", False)
+    settings.set_default_all("claude-session", True)
+    settings.set_default_dm("qqdb", True)
+
+    env = {
+        **os.environ,
+        "MEMLOG_HOME": str(home),
+        "MEMLOG_VAULT": str(vault),
+        "MEMLOG_CLI": _memlog_cli_path(),
+        "PYTHONPATH": str(paths.REPO),
+    }
+    r = subprocess.run([str(binary), "--selftest-quiet"], env=env, capture_output=True, text=True, timeout=20)
+    assert r.returncode == 0, f"selftest-quiet failed: {r.stderr}"
+    res = json.loads(r.stdout.strip())
+    assert res["init_enabled"] is False
+    assert res["init_start"] == "22:00" and res["init_end"] == "08:00"
+    assert res["overnight_ok"] is True
+    assert res["after_start"] == "23:30" and res["after_end"] == "07:15"
+    assert res["same_rejected"] is True and "相同" in res["same_error"]
+    assert res["final_enabled"] is True
+    assert res["final_start"] == "23:30" and res["final_end"] == "07:15"
+
+    # CLI / settings.load 持久化一致，且原有其他偏好未被覆盖
+    loaded = settings.load()
+    assert loaded["quiet_hours_enabled"] is True
+    assert loaded["quiet_hours_start"] == "23:30"
+    assert loaded["quiet_hours_end"] == "07:15"
+    assert loaded["notifications"] is False
+    assert "slack" in loaded["disabled_sources"]
+    assert loaded["default_all_sources"] == ["claude-session"]
+    assert loaded["default_dm_sources"] == ["qqdb"]
+
+    # 原生离屏渲染齿轮菜单（浅色 & 深色）
+    store = Store()
+    manifests = [
+        Manifest(name="slack", kind="poll", command=["true"], dir=paths.REPO),
+        Manifest(name="claude-session", kind="poll", command=["true"], dir=paths.REPO),
+    ]
+    Health(store, manifests).write_status_json(paused=None)
+    for fname, extra in (("gear-quiet-light.png", ["gear"]), ("gear-quiet-dark.png", ["gear", "dark"])):
+        out = home / fname
+        rr = subprocess.run([str(binary), "--render", "home", str(out), *extra],
+                            env=env, capture_output=True, text=True, timeout=25)
+        assert rr.returncode == 0, f"render {fname} failed: {rr.stderr}"
+        assert out.is_file() and out.stat().st_size > 1000
 
 
 def test_menubar_retry_nudge_guardrails(memlog_env):

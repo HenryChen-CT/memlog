@@ -31,6 +31,7 @@
   - **D（`search.messages` `is:thread` 辅助）**：每 workspace 每轮 1 页 `is:thread after:<yesterday>`，
     发现 `all` 频道里超老父消息的新回复并转入 `watched`。
 """
+import hashlib
 import json
 import os
 import re
@@ -74,6 +75,25 @@ BACKFILL_SECONDS = 240     # 每轮最多花这么久给新勾选的会话补历
 MAX_CATCHUP_HOURS = float(os.environ.get("MEMLOG_SLACK_CATCHUP_HOURS") or 24)
 PARTIAL_EXIT = 75
 SCOPES = ("all", "related")
+
+# 自适应定向增量（v2 partial_refresh）参数：
+# - 活跃目标状态单独落在 state/slack/adaptive.json（按 workspace team_id 隔离），不推进全局游标。
+# - 轻量首次探测依赖已有授权接口 users.counts（每 workspace 1 次调用），只覆盖主时间线最新消息与未读计数；
+#   不覆盖老消息的 thread 回复（静默 thread / 老父消息编辑由完整轮兜底）。
+# - 静默/休息降频：按活跃窗口分级冷却，同时受单轮预算与 429 退避优先约束。
+ADAPTIVE_ACTIVE_WINDOW = 2 * 3600       # 2 小时内有变化的会话/线程视为活跃目标
+ADAPTIVE_WARM_WINDOW = 12 * 3600        # 2–12 小时无新变化转入静默降频，超过则冷却退出局部追踪
+ADAPTIVE_ACTIVE_COOLDOWN = 60           # 活跃目标最小定向检查间隔（秒）
+ADAPTIVE_WARM_COOLDOWN = 300            # 静默降频目标最小定向检查间隔（秒）
+ADAPTIVE_QUIET_MULTIPLIER = 3           # 休息时间内定向冷却乘数
+ADAPTIVE_MAX_CHANNELS = 10              # 单轮局部增量最多拉取多少个活跃频道/私聊
+ADAPTIVE_MAX_THREADS = 10               # 单轮局部增量最多拉取多少条活跃 thread
+ADAPTIVE_MAX_REQUESTS = 24              # 单轮局部增量硬请求上限（含 users.counts / history / replies）
+ADAPTIVE_HISTORY_LIMIT = 50             # 局部增量每频道最多拉最近 1 页（不翻多页，防放大）
+ADAPTIVE_OVERLAP_SECONDS = 300          # 局部增量回看重叠 5 分钟，降低漏掉短时编辑/乱序消息概率
+ADAPTIVE_RATE_LIMIT_BACKOFF = 300       # 命中 429 / RateLimited 后局部增量全局退避（秒），交由完整轮兜底
+ADAPTIVE_MAX_TARGETS_PER_WS = 64        # 每个 workspace 最多保留多少活跃目标记录
+ADAPTIVE_EDIT_LOOKBACK_PAGES = 1        # 局部增量只看单页最新历史；超过窗口的旧消息编辑由完整轮兜底
 
 
 def emit(obj):
@@ -1055,15 +1075,562 @@ class StaleToken(Exception):
     pass
 
 
+def _token_key(token: str) -> str:
+    """用不可逆短哈希把 token 映射到已缓存的 workspace 元信息，绝不把明文 token 写入 adaptive.json。"""
+    return hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16]
+
+
+def adaptive_state_file() -> str | None:
+    state = os.environ.get("MEMLOG_STATE_DIR")
+    return os.path.join(state, "slack", "adaptive.json") if state else None
+
+
+def load_adaptive_state() -> dict:
+    path = adaptive_state_file()
+    if not path:
+        return {"workspaces": {}, "rate_limited_until": 0.0}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, TypeError, ValueError):
+        return {"workspaces": {}, "rate_limited_until": 0.0}
+    if not isinstance(data, dict):
+        return {"workspaces": {}, "rate_limited_until": 0.0}
+    workspaces = data.get("workspaces")
+    if not isinstance(workspaces, dict):
+        workspaces = {}
+    return {
+        "workspaces": workspaces,
+        "rate_limited_until": _ts(data.get("rate_limited_until")),
+    }
+
+
+def save_adaptive_state(state: dict) -> None:
+    path = adaptive_state_file()
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def _ws_entry(state: dict, ws_key: str) -> dict:
+    workspaces = state.setdefault("workspaces", {})
+    ws = workspaces.get(ws_key)
+    if not isinstance(ws, dict):
+        ws = {}
+        workspaces[ws_key] = ws
+    ws.setdefault("channels", {})
+    ws.setdefault("threads", {})
+    ws.setdefault("convs", {})
+    ws.setdefault("token_keys", [])
+    return ws
+
+
+def _compact_conv(c: dict) -> dict:
+    out = {"id": c["id"]}
+    for k in ("name", "is_private", "is_im", "is_mpim", "user"):
+        if k in c:
+            out[k] = c[k]
+    return out
+
+
+def parse_partial_targets(raw: str | None) -> list[str]:
+    """解析核心下发的 MEMLOG_TARGETS（JSON 字符串数组）；无效输入返回空列表。"""
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return []
+    if isinstance(data, str):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    out, seen = [], set()
+    for item in data:
+        if isinstance(item, str):
+            clean = item.strip()
+            if clean and clean not in seen:
+                out.append(clean)
+                seen.add(clean)
+    return out
+
+
+def parse_target_spec(spec: str) -> tuple[str | None, str, str | None]:
+    """解析目标标识，支持 4 种格式：
+    - ``C123``（频道/DM）
+    - ``C123:1700000000.000100``（thread）
+    - ``T123/C123``（限定 workspace 的频道/DM）
+    - ``T123/C123:1700000000.000100``（限定 workspace 的 thread）
+    """
+    ws_id = None
+    rest = spec.strip()
+    if "/" in rest:
+        ws_part, rest = rest.split("/", 1)
+        ws_id = ws_part.strip() or None
+        rest = rest.strip()
+    if ":" in rest:
+        cid, tts = rest.split(":", 1)
+        return ws_id, cid.strip(), tts.strip() or None
+    return ws_id, rest, None
+
+
+def target_cooldown(last_activity: float, now_ts: float, *, quiet_hours: bool = False) -> float | None:
+    """按目标最近活跃时间计算定向轮询冷却间隔；超过 ADAPTIVE_WARM_WINDOW 返回 None（已静默退出）。"""
+    age = max(0.0, now_ts - last_activity)
+    if age > ADAPTIVE_WARM_WINDOW:
+        return None
+    base = ADAPTIVE_ACTIVE_COOLDOWN if age <= ADAPTIVE_ACTIVE_WINDOW else ADAPTIVE_WARM_COOLDOWN
+    return float(base * (ADAPTIVE_QUIET_MULTIPLIER if quiet_hours else 1))
+
+
+def prune_adaptive_ws(ws: dict, now_ts: float, limit: int = ADAPTIVE_MAX_TARGETS_PER_WS) -> None:
+    """裁剪单个 workspace 内过期或超限的活跃目标记录。"""
+    for bucket in ("channels", "threads"):
+        raw = ws.get(bucket)
+        if not isinstance(raw, dict):
+            ws[bucket] = {}
+            continue
+        kept = {}
+        for k, v in raw.items():
+            if not isinstance(v, dict):
+                continue
+            last_act = _ts(v.get("last_activity"))
+            if last_act > 0 and (now_ts - last_act) <= ADAPTIVE_WARM_WINDOW:
+                kept[str(k)] = v
+        if len(kept) > limit:
+            ranked = sorted(kept.items(), key=lambda kv: _ts(kv[1].get("last_activity")), reverse=True)
+            kept = dict(ranked[:limit])
+        ws[bucket] = kept
+
+
+def update_adaptive_from_full(state: dict, ws_key: str, token: str, auth: dict, convs: dict,
+                              scopes: dict, latest: dict[str, float], hits: dict,
+                              watched: dict, now_ts: float) -> None:
+    """完整轮结束后刷新该 workspace 的缓存元信息与活跃频道/线程表，供后续 partial 轮定向增量使用。"""
+    ws = _ws_entry(state, ws_key)
+    ws["team_id"] = auth.get("team_id") or ws_key
+    ws["team"] = auth.get("team") or ""
+    ws["user_id"] = auth.get("user_id") or ""
+    tkey = _token_key(token)
+    if tkey not in ws["token_keys"]:
+        ws["token_keys"] = (ws["token_keys"] + [tkey])[-4:]
+    ws["updated_at"] = now_ts
+
+    # 只缓存当前授权选中的会话元信息，防止未授权会话被写入本地自适应状态
+    selected_convs = {cid: _compact_conv(convs[cid]) for cid in scopes if cid in convs}
+    ws["convs"] = selected_convs
+
+    ch_map = ws["channels"]
+    th_map = ws["threads"]
+    for cid in selected_convs:
+        lat = _ts(latest.get(cid))
+        if lat > 0 and (now_ts - lat) <= ADAPTIVE_WARM_WINDOW:
+            prev = ch_map.get(cid) if isinstance(ch_map.get(cid), dict) else {}
+            ch_map[cid] = {
+                "last_activity": max(_ts(prev.get("last_activity")), lat),
+                "last_latest": max(_ts(prev.get("last_latest")), lat),
+                "last_checked": now_ts,
+                "last_ts": max(_ts(prev.get("last_ts")), lat),
+            }
+    for (cid, ts_str), (_, m, _) in hits.items():
+        if cid not in selected_convs:
+            continue
+        t_val = _ts(ts_str)
+        if t_val <= 0:
+            continue
+        prev = ch_map.get(cid) if isinstance(ch_map.get(cid), dict) else {}
+        ch_map[cid] = {
+            "last_activity": max(_ts(prev.get("last_activity")), t_val),
+            "last_latest": max(_ts(prev.get("last_latest")), _ts(latest.get(cid)), t_val),
+            "last_checked": now_ts,
+            "last_ts": max(_ts(prev.get("last_ts")), t_val),
+        }
+        tts = m.get("thread_ts")
+        if tts and (tts != ts_str or int(m.get("reply_count") or 0) > 0):
+            tkey_str = f"{cid}:{tts}"
+            tprev = th_map.get(tkey_str) if isinstance(th_map.get(tkey_str), dict) else {}
+            th_map[tkey_str] = {
+                "last_activity": max(_ts(tprev.get("last_activity")), t_val),
+                "last_checked": now_ts,
+                "last_ts": max(_ts(tprev.get("last_ts")), t_val),
+            }
+    for wkey, wentry in watched.items():
+        if ":" not in wkey:
+            continue
+        cid, tts = wkey.split(":", 1)
+        if cid not in selected_convs:
+            continue
+        at = _ts(wentry.get("at") if isinstance(wentry, dict) else wentry)
+        if at > 0 and (now_ts - at) <= ADAPTIVE_WARM_WINDOW:
+            tprev = th_map.get(wkey) if isinstance(th_map.get(wkey), dict) else {}
+            th_map[wkey] = {
+                "last_activity": max(_ts(tprev.get("last_activity")), at),
+                "last_checked": max(_ts(tprev.get("last_checked")), _ts(wentry.get("checked") if isinstance(wentry, dict) else 0)),
+                "last_ts": max(_ts(tprev.get("last_ts")), at),
+            }
+    prune_adaptive_ws(ws, now_ts)
+
+
+def _message_edited_ts(m: dict) -> float:
+    edited = m.get("edited")
+    if isinstance(edited, dict):
+        return _ts(edited.get("ts"))
+    return 0.0
+
+
+def _resolve_partial_workspace(state: dict, token: str) -> tuple[str | None, dict | None]:
+    tkey = _token_key(token)
+    for ws_key, ws in (state.get("workspaces") or {}).items():
+        if isinstance(ws, dict) and tkey in (ws.get("token_keys") or []):
+            return ws_key, ws
+    return None, None
+
+
+def _collect_partial_all(tokens, cookie, started, since, scopes, watched,
+                         seen, scanned, users, throttle, stats, reported,
+                         *, targets: list[str], quiet_hours: bool = False,
+                         image_processor=None, adaptive_state: dict | None = None,
+                         now_ts: float | None = None) -> dict:
+    """v2 局部轮（MEMLOG_RUN_MODE=partial）：
+    1. 严格按 workspace 隔离（`team_id`），绝不跨 workspace 复用频道元信息或重复拉取共享 DM。
+    2. 优先检查 429 退避窗口与硬请求上限（ADAPTIVE_MAX_REQUESTS）：命中限流即刻记录退避并停止局部轮，
+       不推进全局游标、不延后完整轮，由完整轮兜底。
+    3. 轻量首次探测：每 workspace 1 次 `users.counts`（已有授权数据接口），发现授权范围内 `all`/DM/MPIM
+       主时间线 `latest` 前进或出现新未读；不覆盖老父消息的 thread 回复与旧消息编辑（由完整轮兜底）。
+    4. 定向增量：仅拉取授权白名单（`scopes`）内的目标频道（单页 `conversations.history`，回看
+       `ADAPTIVE_OVERLAP_SECONDS` 覆盖短时编辑）和目标活跃 thread（`conversations.replies`）；
+       不跑 `search.messages`、不跑 `users.conversations` 全量列举、不跑 backfill、不吐全局 cursor。
+    5. OCR 保护：`image_processor` 以只读缓存模式运行（`quick=True`），绝不把完整轮已存好的 `[图片 OCR]`
+       覆盖回 `[图片]`，也不在短超时局部轮里下载/重跑 OCR。
+    """
+    now = time.time() if now_ts is None else float(now_ts)
+    state = adaptive_state if adaptive_state is not None else load_adaptive_state()
+    summary = {
+        "mode": "partial",
+        "requests": 0,
+        "channels_fetched": 0,
+        "threads_fetched": 0,
+        "cooldown_skipped": 0,
+        "unauthorized_skipped": 0,
+        "rate_limited": False,
+        "backoff_skipped": False,
+        "events": 0,
+    }
+    if _ts(state.get("rate_limited_until")) > now:
+        summary["backoff_skipped"] = True
+        return summary
+
+    parsed_targets = [parse_target_spec(t) for t in targets]
+    budget_left = ADAPTIVE_MAX_REQUESTS
+    channels_left = ADAPTIVE_MAX_CHANNELS
+    threads_left = ADAPTIVE_MAX_THREADS
+    read_merged: dict[str, dict] = {}
+    state_dirty = False
+
+    def _consume(n: int = 1) -> bool:
+        nonlocal budget_left
+        if budget_left < n:
+            return False
+        budget_left -= n
+        summary["requests"] += n
+        return True
+
+    def _emit_msg(c: dict, m: dict, auth: dict, slack, reasons: set[str]):
+        cid = c["id"]
+        ts_str = m.get("ts")
+        if not ts_str or (cid, ts_str) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
+            return
+        seen.add((cid, ts_str))
+        summary["events"] += 1
+        emit({"type": "event", "event": to_event(
+            m, c, auth["user_id"], auth["team"], slack.name, reasons,
+            team_id=auth.get("team_id"), image_processor=image_processor,
+            downloader=None)})
+
+    try:
+        for token in tokens:
+            if budget_left <= 0 or (channels_left <= 0 and threads_left <= 0):
+                break
+            slack = Slack(token, cookie, users=users, throttle=throttle, stats=stats)
+            ws_key, ws = _resolve_partial_workspace(state, token)
+            if ws is None or not ws.get("user_id") or not ws.get("convs"):
+                if not _consume(1):
+                    break
+                auth = slack.api("auth.test")
+                if not auth.get("ok"):
+                    raise StaleToken(f"Slack token 失效（{auth.get('error')}），等下一个完整轮重新取")
+                ws_key = auth.get("team_id") or auth.get("team") or _token_key(token)
+                ws = _ws_entry(state, ws_key)
+                ws["team_id"] = auth.get("team_id") or ws_key
+                ws["team"] = auth.get("team") or ""
+                ws["user_id"] = auth.get("user_id") or ""
+                tkey = _token_key(token)
+                if tkey not in ws["token_keys"]:
+                    ws["token_keys"] = (ws["token_keys"] + [tkey])[-4:]
+                state_dirty = True
+            else:
+                auth = {
+                    "ok": True,
+                    "team_id": ws.get("team_id") or ws_key,
+                    "team": ws.get("team") or "",
+                    "user_id": ws.get("user_id") or "",
+                }
+
+            ws_convs = ws.get("convs") if isinstance(ws.get("convs"), dict) else {}
+            # 只允许本 workspace 已知且当前仍在 scopes 内的会话，绝不越权或跨 workspace 泄露
+            authorized_convs = {cid: c for cid, c in ws_convs.items() if cid in scopes}
+            if not authorized_convs:
+                continue
+
+            # 轻量首次探测：每 workspace 1 次 users.counts（已有授权接口）
+            ws_latest: dict[str, float] = {}
+            ws_counts: dict = {}
+            if _consume(1):
+                ws_counts = slack.api("users.counts", simple_unreads="true", mpim_aware="true")
+                if not ws_counts.get("ok"):
+                    if ws_counts.get("error") in ("invalid_auth", "token_revoked", "not_authed", "account_inactive"):
+                        raise StaleToken(f"Slack token 失效（{ws_counts.get('error')}），等下一个完整轮重新取")
+                    ws_counts = {}
+                else:
+                    ws_latest = latest_by_conversation(slack, ws_counts)
+                    merge_read_state(read_merged, read_state(ws_counts))
+
+            ch_state = ws.setdefault("channels", {})
+            th_state = ws.setdefault("threads", {})
+            explicit_channels: list[str] = []
+            explicit_threads: list[tuple[str, str]] = []
+            for t_ws, t_cid, t_tts in parsed_targets:
+                if t_ws and t_ws != ws_key:
+                    continue
+                if t_cid not in scopes:
+                    summary["unauthorized_skipped"] += 1
+                    continue
+                if t_cid not in authorized_convs:
+                    continue
+                if t_tts:
+                    explicit_threads.append((t_cid, t_tts))
+                else:
+                    explicit_channels.append(t_cid)
+
+            # 1) 组装本 workspace 待拉取的活跃频道（显式提示优先，其次 users.counts 探测到新主消息的授权频道，
+            #    最后是活跃追踪表内已过冷却的频道；related 非 DM 频道仍不翻历史，避免高噪音告警频道放大）
+            chan_candidates: list[tuple[int, float, str, bool]] = []   # (priority, last_checked, cid, changed)
+            seen_cids: set[str] = set()
+            for cid in explicit_channels:
+                if cid in seen_cids or cid in scanned:
+                    continue
+                c = authorized_convs[cid]
+                is_dm = bool(c.get("is_im") or c.get("is_mpim"))
+                if not is_dm and scopes.get(cid) != "all":
+                    continue
+                seen_cids.add(cid)
+                prev = ch_state.get(cid) if isinstance(ch_state.get(cid), dict) else {}
+                prev_latest = _ts(prev.get("last_latest"))
+                cur_latest = _ts(ws_latest.get(cid))
+                changed = cur_latest > prev_latest
+                chan_candidates.append((0, _ts(prev.get("last_checked")), cid, changed))
+
+            for cid, c in authorized_convs.items():
+                if cid in seen_cids or cid in scanned:
+                    continue
+                is_dm = bool(c.get("is_im") or c.get("is_mpim"))
+                if not is_dm and scopes.get(cid) != "all":
+                    continue
+                prev = ch_state.get(cid) if isinstance(ch_state.get(cid), dict) else {}
+                prev_latest = _ts(prev.get("last_latest"))
+                cur_latest = _ts(ws_latest.get(cid))
+                last_checked = _ts(prev.get("last_checked"))
+                last_activity = max(_ts(prev.get("last_activity")), cur_latest)
+                if cur_latest > prev_latest and cur_latest >= since.timestamp():
+                    seen_cids.add(cid)
+                    chan_candidates.append((1, last_checked, cid, True))
+                elif not explicit_channels and not explicit_threads and last_activity > 0:
+                    cd = target_cooldown(last_activity, now, quiet_hours=quiet_hours)
+                    if cd is None:
+                        continue
+                    if (now - last_checked) < cd:
+                        summary["cooldown_skipped"] += 1
+                        continue
+                    seen_cids.add(cid)
+                    chan_candidates.append((2, last_checked, cid, False))
+
+            chan_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            for prio, last_checked, cid, changed in chan_candidates:
+                if channels_left <= 0 or budget_left <= 0:
+                    break
+                prev = ch_state.get(cid) if isinstance(ch_state.get(cid), dict) else {}
+                if prio == 0 and not changed:
+                    last_act = max(_ts(prev.get("last_activity")), _ts(ws_latest.get(cid)))
+                    if last_act > 0:
+                        cd = target_cooldown(last_act, now, quiet_hours=quiet_hours)
+                        if cd is not None and (now - last_checked) < cd:
+                            summary["cooldown_skipped"] += 1
+                            continue
+                if not _consume(1):
+                    break
+                scanned.add(cid)
+                channels_left -= 1
+                summary["channels_fetched"] += 1
+                c = authorized_convs[cid]
+                is_dm = bool(c.get("is_im") or c.get("is_mpim"))
+                why = "dm" if is_dm else "all"
+                prev_ts = _ts(prev.get("last_ts"))
+                base_oldest = max(since.timestamp(), prev_ts - ADAPTIVE_OVERLAP_SECONDS) if prev_ts > 0 else since.timestamp()
+                r = slack.api(
+                    "conversations.history",
+                    channel=cid,
+                    oldest=f"{base_oldest:.6f}",
+                    limit=ADAPTIVE_HISTORY_LIMIT,
+                )
+                state_dirty = True
+                if not r.get("ok"):
+                    if r.get("error") in ("invalid_auth", "token_revoked", "not_authed", "account_inactive"):
+                        raise StaleToken(f"Slack token 失效（{r.get('error')}），等下一个完整轮重新取")
+                    ch_state[cid] = {**prev, "last_checked": now}
+                    continue
+                msgs = r.get("messages") or []
+                newest_ts = prev_ts
+                newest_act = max(_ts(prev.get("last_activity")), _ts(ws_latest.get(cid)))
+                for m in msgs:
+                    m_ts = _ts(m.get("ts"))
+                    ed_ts = _message_edited_ts(m)
+                    if m_ts >= base_oldest or ed_ts >= base_oldest:
+                        _emit_msg(c, m, auth, slack, {why, "partial"})
+                    if m_ts > newest_ts:
+                        newest_ts = m_ts
+                    if max(m_ts, ed_ts) > newest_act:
+                        newest_act = max(m_ts, ed_ts)
+                    # 活跃频道中刚出现新回复的 thread，顺手排进本轮定向 thread 候选
+                    if m.get("thread_ts") and m["thread_ts"] != m.get("ts"):
+                        explicit_threads.append((cid, m["thread_ts"]))
+                    elif has_new_replies(m, datetime.fromtimestamp(base_oldest, timezone.utc)):
+                        explicit_threads.append((cid, m["ts"]))
+                ch_state[cid] = {
+                    "last_activity": newest_act or now,
+                    "last_latest": max(_ts(prev.get("last_latest")), _ts(ws_latest.get(cid)), newest_ts),
+                    "last_checked": now,
+                    "last_ts": newest_ts,
+                }
+
+            # 2) 组装本 workspace 待拉取的活跃 thread（显式提示 / 刚从频道历史发现的优先，其次活跃表内过冷却的）
+            thread_candidates: list[tuple[int, float, str, str]] = []
+            seen_tkeys: set[tuple[str, str]] = set()
+            for cid, tts in explicit_threads:
+                t_tag = f"thread:{cid}:{tts}"
+                if (cid, tts) in seen_tkeys or t_tag in scanned or cid not in authorized_convs:
+                    continue
+                seen_tkeys.add((cid, tts))
+                tprev = th_state.get(f"{cid}:{tts}") if isinstance(th_state.get(f"{cid}:{tts}"), dict) else {}
+                thread_candidates.append((0, _ts(tprev.get("last_checked")), cid, tts))
+
+            if not explicit_channels and not explicit_threads:
+                for key, tprev in list(th_state.items()):
+                    if ":" not in key or not isinstance(tprev, dict):
+                        continue
+                    cid, tts = key.split(":", 1)
+                    t_tag = f"thread:{cid}:{tts}"
+                    if (cid, tts) in seen_tkeys or t_tag in scanned or cid not in authorized_convs:
+                        continue
+                    last_act = _ts(tprev.get("last_activity"))
+                    cd = target_cooldown(last_act, now, quiet_hours=quiet_hours) if last_act > 0 else None
+                    if cd is None:
+                        continue
+                    last_checked = _ts(tprev.get("last_checked"))
+                    if (now - last_checked) < cd:
+                        summary["cooldown_skipped"] += 1
+                        continue
+                    seen_tkeys.add((cid, tts))
+                    thread_candidates.append((1, last_checked, cid, tts))
+
+            thread_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+            for prio, last_checked, cid, tts in thread_candidates:
+                if threads_left <= 0 or budget_left <= 0:
+                    break
+                tkey_str = f"{cid}:{tts}"
+                tprev = th_state.get(tkey_str) if isinstance(th_state.get(tkey_str), dict) else {}
+                if prio == 0 and tprev:
+                    last_act = _ts(tprev.get("last_activity"))
+                    cd = target_cooldown(last_act, now, quiet_hours=quiet_hours) if last_act > 0 else None
+                    if cd is not None and (now - last_checked) < cd and not any(
+                        t_cid == cid and t_tts == tts for _, t_cid, t_tts in parsed_targets
+                    ):
+                        summary["cooldown_skipped"] += 1
+                        continue
+                if not _consume(1):
+                    break
+                scanned.add(f"thread:{cid}:{tts}")
+                threads_left -= 1
+                summary["threads_fetched"] += 1
+                r = slack.api("conversations.replies", channel=cid, ts=tts, limit=200)
+                state_dirty = True
+                if not r.get("ok"):
+                    if r.get("error") in ("invalid_auth", "token_revoked", "not_authed", "account_inactive"):
+                        raise StaleToken(f"Slack token 失效（{r.get('error')}），等下一个完整轮重新取")
+                    th_state[tkey_str] = {**tprev, "last_checked": now}
+                    continue
+                replies = r.get("messages") or []
+                prev_ts = _ts(tprev.get("last_ts"))
+                base_oldest = max(since.timestamp(), prev_ts - ADAPTIVE_OVERLAP_SECONDS) if prev_ts > 0 else since.timestamp()
+                newest_ts = prev_ts
+                newest_act = _ts(tprev.get("last_activity"))
+                c = authorized_convs[cid]
+                is_dm = bool(c.get("is_im") or c.get("is_mpim"))
+                why = "dm" if is_dm else scopes.get(cid, "all")
+                if any(max(_ts(x.get("ts")), _message_edited_ts(x)) >= base_oldest for x in replies):
+                    for x in replies:
+                        _emit_msg(c, x, auth, slack, {why, "thread", "partial"})
+                        x_ts = _ts(x.get("ts"))
+                        ed_ts = _message_edited_ts(x)
+                        if x_ts > newest_ts:
+                            newest_ts = x_ts
+                        if max(x_ts, ed_ts) > newest_act:
+                            newest_act = max(x_ts, ed_ts)
+                th_state[tkey_str] = {
+                    "last_activity": newest_act or _ts(tts),
+                    "last_checked": now,
+                    "last_ts": newest_ts,
+                }
+
+            prune_adaptive_ws(ws, now)
+    except RateLimited:
+        summary["rate_limited"] = True
+        state["rate_limited_until"] = now + ADAPTIVE_RATE_LIMIT_BACKOFF
+        save_adaptive_state(state)
+        raise
+
+    if read_merged:
+        emit({"type": "meta", "key": "read", "value": {"at": started.isoformat(), "conversations": read_merged}})
+    save_users_cache(users)
+    if state_dirty:
+        save_adaptive_state(state)
+    return summary
+
+
 def run():
     begun = time.monotonic()
     cursor = json.loads(os.environ.get("MEMLOG_CURSOR") or "null") or {}
     started = datetime.now(timezone.utc)
-    # 快速轮（get_unread 现查）：缓存的 token 不先验证（省一次 auth.test）、不限速（总共只有几次请求）、
-    # 不交游标。还没跑过完整轮就没什么可快的，照常跑完整轮；超过 MAX_CATCHUP_HOURS 时快速轮只看最近
-    # MAX_CATCHUP_HOURS 的最新未读，绝不推进游标，也不影响后续完整轮从原游标逐步补采。
-    quick = os.environ.get("MEMLOG_QUICK") == "1" and bool(cursor.get("last_run")) and BACKFILL_DAYS <= 0
-    if quick:
+    run_mode = (os.environ.get("MEMLOG_RUN_MODE") or "").strip().lower()
+    quiet_hours = os.environ.get("MEMLOG_QUIET_HOURS") == "1"
+    # 兼容旧协议（无 MEMLOG_RUN_MODE）：保持 MEMLOG_QUICK=1 走快速轮，其余走完整轮
+    quick = (
+        (run_mode == "quick" or (not run_mode and os.environ.get("MEMLOG_QUICK") == "1"))
+        and bool(cursor.get("last_run"))
+        and BACKFILL_DAYS <= 0
+    )
+    partial_refresh = (
+        run_mode == "partial"
+        and not quick
+        and bool(cursor.get("last_run"))
+        and BACKFILL_DAYS <= 0
+    )
+    targets = parse_partial_targets(os.environ.get("MEMLOG_TARGETS")) if partial_refresh else []
+
+    if quick or partial_refresh:
         since = since_for(started, cursor)
         if MAX_CATCHUP_HOURS > 0:
             floor = started - timedelta(hours=MAX_CATCHUP_HOURS)
@@ -1076,7 +1643,7 @@ def run():
     try:
         cookie = d_cookie()
         only = configured_workspaces()
-        tokens = (load_cached_tokens(only) if quick else None) or get_tokens(cookie, only)
+        tokens = (load_cached_tokens(only) if (quick or partial_refresh) else None) or get_tokens(cookie, only)
     except AuthError as e:
         emit({"type": "error", "message": str(e)})
         emit({"type": "alert", "key": "auth",
@@ -1098,27 +1665,56 @@ def run():
     reported: set[str] = set()
     # 补历史最晚到整轮超时的六成为止：最后一页可能还要拉上百个 thread，留出余量，别被核心杀掉丢了游标
     total_timeout = float(os.environ.get("MEMLOG_TIMEOUT") or 600)
-    history = {"days": 0.0 if (quick or more) else configured_backfill_days(), "state": dict(cursor.get("backfill") or {}),
+    history = {"days": 0.0 if (quick or partial_refresh or more) else configured_backfill_days(),
+               "state": dict(cursor.get("backfill") or {}),
                "until": begun + 0.6 * total_timeout}
+    # quick 与 partial 都以只读缓存模式运行图片处理器：带出已有 OCR，绝不覆盖完整轮已存结果，也不抢占短超时预算
     img_proc = SlackImageProcessor(
         state_dir=os.environ.get("MEMLOG_STATE_DIR") or None,
-        quick=quick,
+        quick=(quick or partial_refresh),
         deadline=begun + 0.85 * total_timeout,
     )
+    partial_summary = None
     try:
-        _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
-                     seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
-                     history=history, probed=probed, image_processor=img_proc,
-                     cursor_end=window_end, partial=more)
+        if partial_refresh:
+            partial_summary = _collect_partial_all(
+                tokens, cookie, started, since, scopes, watched,
+                seen, scanned, users, throttle, stats, reported,
+                targets=targets, quiet_hours=quiet_hours,
+                image_processor=img_proc, now_ts=now,
+            )
+        else:
+            _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
+                         seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
+                         history=history, probed=probed, image_processor=img_proc,
+                         cursor_end=window_end, partial=more, quiet_hours=quiet_hours)
     finally:
         img_proc.close()
         if any(img_proc.stats.values()):
             print(f"[slack] 图片处理 {img_proc.stats}", file=sys.stderr, flush=True)
-        print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
-                            watched=len(watched), context_left=len(context_todo),
-                            **({"quick": 1} if quick else {}),
-                            **({"catchup_more": 1} if more else {})),
-              file=sys.stderr, flush=True)
+        extra = {
+            "workspaces": len(tokens),
+            "selected": len(scopes),
+            "skipped": len(skipped),
+            "events": len(seen),
+            "watched": len(watched),
+            "context_left": len(context_todo),
+        }
+        if quick:
+            extra["quick"] = 1
+        if partial_refresh:
+            extra["partial"] = 1
+            if partial_summary:
+                extra["req"] = partial_summary["requests"]
+                if partial_summary["cooldown_skipped"]:
+                    extra["cooldown_skip"] = partial_summary["cooldown_skipped"]
+                if partial_summary["backoff_skipped"]:
+                    extra["backoff_skip"] = 1
+        if quiet_hours:
+            extra["quiet"] = 1
+        if more:
+            extra["catchup_more"] = 1
+        print(stats.summary(**extra), file=sys.stderr, flush=True)
     if more:
         sys.exit(PARTIAL_EXIT)
 
@@ -1137,7 +1733,8 @@ def _setup(slack):
 
 def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                  seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False,
-                 history=None, probed=None, image_processor=None, cursor_end=None, partial=False):
+                 history=None, probed=None, image_processor=None, cursor_end=None, partial=False,
+                 quiet_hours=False):
     # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
     # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
     probed = probed if probed is not None else {}
@@ -1148,14 +1745,17 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
         auth, convs, counts = _setup(slack)
         if quick and not auth.get("ok"):           # 完整轮的 token 在 get_tokens 里验证过了
             raise StaleToken(f"Slack token 失效（{auth.get('error')}），等下一个完整轮重新取")
-        for cid, ts in latest_by_conversation(slack, counts).items():
+        ws_latest = latest_by_conversation(slack, counts)
+        for cid, ts in ws_latest.items():
             latest[cid] = max(ts, latest.get(cid, 0.0))
         merge_read_state(read, read_state(counts))
-        spaces.append((slack, auth, convs))
+        spaces.append((token, slack, auth, convs, ws_latest))
     if read:
         # 已读位置先交出去：后面拉消息时断网，这份照样留下。接口没给（出错）时不交，保留上一轮的
         emit({"type": "meta", "key": "read", "value": {"at": started.isoformat(), "conversations": read}})
-    for slack, auth, convs in spaces:
+    adaptive_state = None if quick else load_adaptive_state()
+    full_now = time.time()
+    for token, slack, auth, convs, ws_latest in spaces:
         if not quick:
             warm_dm_names(slack, convs)
             for cid, c in convs.items():
@@ -1163,9 +1763,10 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                     continue
                 reported.add(cid)
                 emit({"type": "conversation", "conversation": conversation_of(c, slack.name)})
-        for (cid, ts), (c, m, reasons) in collect(slack, auth["user_id"], since, first_run, watched, scanned, convs,
-                                                  scopes, latest, skipped, context_todo, quick=quick,
-                                                  probed=probed, until=effective_end if partial else None).items():
+        hits = collect(slack, auth["user_id"], since, first_run, watched, scanned, convs,
+                       scopes, latest, skipped, context_todo, quick=quick,
+                       probed=probed, until=effective_end if partial else None)
+        for (cid, ts), (c, m, reasons) in hits.items():
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
@@ -1173,19 +1774,29 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                 m, c, auth["user_id"], auth["team"], slack.name, reasons,
                 team_id=auth.get("team_id"), image_processor=image_processor,
                 downloader=None if quick else slack.download)})
+        if adaptive_state is not None:
+            ws_key = auth.get("team_id") or auth.get("team") or _token_key(token)
+            update_adaptive_from_full(
+                adaptive_state, ws_key, token, auth, convs, scopes,
+                {cid: latest.get(cid, ws_latest.get(cid, 0.0)) for cid in convs},
+                hits, watched, full_now,
+            )
     state = (history or {}).get("state") or {}
-    if history and history["days"] > 0:
+    if history and history["days"] > 0 and not quiet_hours:
         deadline = min(time.monotonic() + BACKFILL_SECONDS, history["until"])
         added = sum(backfill(slack, auth["user_id"], auth["team"], convs, scopes, state, history["days"],
                              started, deadline, seen, watched=watched, team_id=auth.get("team_id"),
                              image_processor=image_processor)
-                    for slack, auth, convs in spaces)
-        left = {cid for _, _, convs in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
+                    for _, slack, auth, convs, _ in spaces)
+        left = {cid for _, _, _, convs, _ in spaces for cid in backfill_pending(state, scopes, convs, history["days"])}
         if added or left:
             print(f"[slack] 补历史 {added} 条，还有 {len(left)} 个会话没补完", file=sys.stderr, flush=True)
     save_users_cache(users)
     if not quick:                                  # 快速轮不交游标：下一个完整轮照常从原位置采
         now = time.time()
+        if adaptive_state is not None:
+            adaptive_state["rate_limited_until"] = 0.0
+            save_adaptive_state(adaptive_state)
         watched_out = prune_watched(watched, now)
         probed_out = prune_probed(probed, now)
         emit({"type": "cursor", "value": {"last_run": effective_end.isoformat(), "watched": watched_out,

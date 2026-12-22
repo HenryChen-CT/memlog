@@ -82,13 +82,37 @@ def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = 
     return None
 
 
+def has_image_on_disk(account: Path | None, md5: str, local_path: str | None = None) -> bool:
+    """轻量检查图片缓存是否已落盘：只看 local_path 或最近两个月目录，不扫全量月份索引。"""
+    if local_path and "/Emoji/" not in local_path and Path(local_path).is_file():
+        return True
+    md5 = (md5 or "").lower()
+    if account is None or not re.fullmatch(r"[0-9a-f]{32}", md5):
+        return False
+    pic = account / "nt_data" / "Pic"
+    if not pic.is_dir():
+        return False
+    try:
+        months = sorted(e.name for e in os.scandir(pic) if e.is_dir())[-2:]
+    except OSError:
+        return False
+    for pattern in ("Ori/{}.*", "Thumb/{}_0.*", "Thumb/{}_720.*"):
+        for month in months:
+            for hit in pic.glob(f"{month}/" + pattern.format(md5)):
+                if hit.is_file():
+                    return True
+    return False
+
+
 class ImageOcr:
     """``ocr(att)`` → 图片里的文字（已清理），识别不了返回 None。"""
 
-    def __init__(self, account: Path | None, helper: Path = HELPER, timeout: float = PER_IMAGE_TIMEOUT):
-        self.account, self.helper, self.timeout = account, helper, timeout
-        self._client = VisionOcrClient(helper=helper, timeout=timeout, log_prefix="qqdb")
+    def __init__(self, account: Path | None, helper: Path | None = None, timeout: float = PER_IMAGE_TIMEOUT):
+        resolved_helper = HELPER if helper is None else helper
+        self.account, self.helper, self.timeout = account, resolved_helper, timeout
+        self._client = VisionOcrClient(helper=resolved_helper, timeout=timeout, log_prefix="qqdb")
         self.cache: dict[str, str | None] = {}
+        self.outcomes: dict[str, str] = {}   # key -> "ocr" | "empty" | "missing" | "skipped" | "failed"
         self.stats = {"ocr": 0, "missing": 0, "skipped": 0, "failed": 0}
         self._index: dict[str, Path] | None = None
         self.seconds = {"index": 0.0, "find": 0.0, "ocr": 0.0}     # 各步用时，写进 qqdb.log
@@ -109,17 +133,18 @@ class ImageOcr:
         key = att.get("md5") or att.get("local_path") or ""
         if key and key in self.cache:
             return self.cache[key]
-        text = self._recognize(att)
+        text, status = self._recognize(att)
         if key:
             self.cache[key] = text
+            self.outcomes[key] = status
         return text
 
-    def _recognize(self, att: dict) -> str | None:
+    def _recognize(self, att: dict) -> tuple[str | None, str]:
         if self.disabled:
-            return None
+            return None, "failed"
         if min(att.get("width") or MIN_SIDE, att.get("height") or MIN_SIDE) < MIN_SIDE:
             self.stats["skipped"] += 1
-            return None
+            return None, "skipped"
         t = time.monotonic()
         if self._index is None:
             self._index = image_index(self.account)
@@ -129,26 +154,27 @@ class ImageOcr:
         self.seconds["find"] += time.monotonic() - t
         if path is None:
             self.stats["missing"] += 1
-            return None
+            return None, "missing"
         if path.suffix.lower() == ".gif":          # 动图基本是表情
             self.stats["skipped"] += 1
-            return None
+            return None, "skipped"
         try:
             data = path.read_bytes()
         except OSError:
             self.stats["missing"] += 1
-            return None
+            return None, "missing"
         if len(data) > MAX_BYTES:
             self.stats["skipped"] += 1
-            return None
+            return None, "skipped"
         t = time.monotonic()
         result = self._ask(data)
         self.seconds["ocr"] += time.monotonic() - t
         if result is None or "lines" not in result:
             self.stats["failed"] += 1
-            return None
+            return None, "failed"
         self.stats["ocr"] += 1
-        return clean_lines(result["lines"]) or None
+        cleaned = clean_lines(result["lines"]) or None
+        return cleaned, ("ocr" if cleaned else "empty")
 
     def _ask(self, data: bytes) -> dict | None:
         return self._client.recognize_bytes(data)

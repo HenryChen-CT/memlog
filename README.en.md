@@ -55,9 +55,13 @@ plugins/<source-name>/
 └── plugin.py       # any executable script printing JSON lines (events / cursors / deletes)
 ```
 
-Using `plugins/slack` or `plugins/murmur` as a reference, you can simply tell your coding agent:
+- **Plugin Author Guide**: see [`docs/plugin-author-guide.md`](docs/plugin-author-guide.md) for the canonical protocol, whitelist/cursor rules, sleep-wake and retry contracts, and acceptance checklist.
+- **Minimal runnable example**: [`docs/examples/minimal-plugin/`](docs/examples/minimal-plugin/) (not auto-enabled; runs in an isolated temporary sandbox; verified by contract tests in `tests/test_plugin_author_example.py`).
+- **Agent Skill**: [`docs/skills/memlog-plugin-author/SKILL.md`](docs/skills/memlog-plugin-author/SKILL.md) (guides coding agents to read the canonical guide, ask scoping questions, implement, and verify; agents can read this path directly, or you can optionally copy it into `.claude/skills/memlog-plugin-author/SKILL.md` — `.claude/` is left unmanaged by memlog's updater).
 
-> Following `plugins/murmur/manifest.toml` and `plugin.py`, write a memlog plugin for `<your data source>` with unit tests.
+You can simply tell your coding agent:
+
+> Read `docs/skills/memlog-plugin-author/SKILL.md` and `docs/plugin-author-guide.md`, write a memlog plugin for `<your data source>`, and verify it against the acceptance checklist with isolated tests.
 
 ## Where the data goes
 
@@ -140,7 +144,7 @@ If you previously installed from `git clone` or an older build without `update-m
 | `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | Ticket keys in a text, messages by filter, conversations, read positions, collect a round now (JSON, for other programs; see `memlog/feed.py`) |
 | `memlog usage` | Report MCP call counts, empty-search rate, and hook injections |
 | `memlog pause 1h` / `memlog resume` | Pause / resume all collection |
-| `memlog update check` / `apply` / `rollback` | Check, apply, or roll back official OSS one-click updates (backs up first; blocks on local modifications) |
+| `memlog update check` / `apply` / `rollback` / `notice` | Check, apply, roll back official OSS one-click updates or inspect/dismiss cross-process update results (backs up first; blocks on local modifications; the menu bar gear "Check for Updates" opens a standalone native update window with live stages and results) |
 | `memlog forget …` | Permanently delete data for a source / conversation / time range |
 
 ## Optional sources & companion tools

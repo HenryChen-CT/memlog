@@ -842,10 +842,133 @@ def test_cli_update_subcommands_and_menubar_contract(tmp_path, memlog_env, monke
     assert json.loads(capsys.readouterr().out)["status"] == "updated"
 
     assert cli_main(["update", "notice", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["notice"]["new_version"] == "0.3.0"
+    notice_out = json.loads(capsys.readouterr().out)
+    assert notice_out["notice"]["new_version"] == "0.3.0"
+    assert notice_out["state"]["status"] == "updated"
+    assert notice_out["state"]["new_version"] == "0.3.0"
+
+    assert cli_main(["update", "notice", "--dismiss", "--json"]) == 0
+    dismissed = json.loads(capsys.readouterr().out)
+    assert dismissed["notice"] is None and dismissed["state"] is None
 
     mb_src = (Path(__file__).resolve().parents[1] / "sensors" / "menubar.swift").read_text(encoding="utf-8")
-    assert "检查更新" in mb_src and "confirmAndApplyUpdate" in mb_src
+    assert "检查更新" in mb_src and "confirmAndApplyUpdate" in mb_src and "UpdateWindowView" in mb_src
+
+
+def test_cross_process_update_state_stages_failure_rollback_and_stale_notice(tmp_path):
+    """覆盖 v0.2.1 跨进程状态传递：阶段追踪、断网/二次预检失败、自动回滚、异常退出兜底、过期成功不冒充当前成功。"""
+    home = tmp_path / "home"
+    repo = _make_fake_oss_install(tmp_path, version="0.2.1")
+    agents_dir = tmp_path / "LA"
+    _setup_launchd_plists(agents_dir, repo)
+    _rel, ff, fd = _build_release_fixture(tmp_path, version="0.2.2")
+
+    # 1) 断网失败：写入 failed 状态且无停服，随后可安全重试
+    def offline_fetch(_url: str, _timeout: float = 20.0) -> bytes:
+        raise updater.UpdateError("network_error", "无法连接更新服务：offline")
+
+    res_net = updater.apply_update(
+        repo, home, fetcher=offline_fetch, downloader=fd, agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+    )
+    assert res_net["status"] == "error" and res_net["code"] == "network_error"
+    st_net = updater.read_update_state(repo, home)
+    assert st_net is not None and st_net["status"] == "failed" and st_net["code"] == "network_error"
+
+    # 2) 下载阶段失败：不伪造成功、记录 downloading 阶段失败
+    def fail_dl(_url: str, _dest: Path, _timeout: float = 300.0) -> Path:
+        raise updater.UpdateError("network_error", "下载中断")
+
+    res_dl = updater.apply_update(
+        repo, home, fetcher=ff, downloader=fail_dl, agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+    )
+    assert res_dl["status"] == "failed" and res_dl["rolled_back"] is False
+    st_dl = updater.read_update_state(repo, home)
+    assert st_dl is not None and st_dl["status"] == "failed" and st_dl["stage"] == "downloading"
+
+    # 3) TOCTOU 二次预检拦截：记录 blocked 与 blocks，不卡 running
+    rdir = home / "state" / "refresh"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    def midflight_poll():
+        (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+
+    res_blk = updater.apply_update(
+        repo, home, fetcher=ff, downloader=fd, agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        before_swap_hook=midflight_poll,
+    )
+    assert res_blk["status"] == "blocked"
+    st_blk = updater.read_update_state(repo, home)
+    assert st_blk is not None and st_blk["status"] == "blocked"
+    assert any(b["code"] == "active_poll_tasks" for b in (st_blk.get("blocks") or []))
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    # 4) 验活失败自动回滚：跨进程状态保留 rolled_back=True 与失败原因，且无 last-update.json
+    sim = SimulatedLaunchd(home, menubar_runs_on_bootstrap=False)
+    orig_run = sim.run
+
+    def restore_on_old(args, timeout):
+        if args[0] == "bootstrap" and "menubar" in args[2] and updater.read_local_version(repo) == "0.2.1":
+            sim.menubar_runs_on_bootstrap = True
+        return orig_run(args, timeout)
+
+    sim.run = restore_on_old
+    svc = sim.controller(agents_dir)
+    res_rb = updater.apply_update(
+        repo, home, fetcher=ff, downloader=fd, service_controller=svc,
+        binary_builder=_fake_builder([]), agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+    )
+    assert res_rb["status"] == "failed" and res_rb["rolled_back"] is True
+    st_rb = updater.read_update_state(repo, home)
+    assert st_rb is not None and st_rb["status"] == "failed" and st_rb["rolled_back"] is True
+    assert st_rb["code"] == "health_check_failed"
+    assert updater.read_post_update_notice(repo, home) is None
+
+    # 5) 进程异常退出（残留 status=running 但 pid 已死且无锁）：read_update_state 自动转为 failed/process_exited，防永久忙碌
+    updater._write_update_state(
+        home, run_id="deadrun1", status="running", stage="downloading",
+        stage_label="正在下载 v0.2.2 安装包…", completed_stages=["checking"],
+        current_version="0.2.1", target_version="0.2.2", pid=999999,
+    )
+    st_dead = updater.read_update_state(repo, home, pid_alive=lambda _p: False)
+    assert st_dead is not None and st_dead["status"] == "failed" and st_dead["code"] == "process_exited"
+
+    # 6) 正常重试升级成功：完整 7 阶段均记录，随后模拟版本不符时过期成功状态自动清理（绝不冒充成功）
+    sim2 = SimulatedLaunchd(home)
+    svc2 = sim2.controller(agents_dir)
+    res_ok = updater.apply_update(
+        repo, home, fetcher=ff, downloader=fd, service_controller=svc2,
+        binary_builder=_fake_builder([]), agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+    )
+    assert res_ok["status"] == "updated" and res_ok["new_version"] == "0.2.2"
+    st_ok = updater.read_update_state(repo, home)
+    assert st_ok is not None and st_ok["status"] == "updated"
+    assert set(st_ok["completed_stages"]) == set(updater.UPDATE_STAGES)
+
+    # 若磁盘实际版本与 state.new_version 不符，read_update_state 必须拒绝并返回 None
+    (repo / "VERSION").write_text("0.2.1\n", encoding="utf-8")
+    m = json.loads((repo / "update-manifest.json").read_text(encoding="utf-8"))
+    m["version"] = "0.2.1"
+    (repo / "update-manifest.json").write_text(json.dumps(m), encoding="utf-8")
+    assert updater.read_update_state(repo, home) is None
+    assert updater.read_post_update_notice(repo, home) is None
+
+    # 7) 无更新（up_to_date）也会写出明确终态并可被 dismiss
+    _rel_same, ff_same, fd_same = _build_release_fixture(tmp_path / "same", version="0.2.1")
+    res_same = updater.apply_update(
+        repo, home, fetcher=ff_same, downloader=fd_same, agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+    )
+    assert res_same["status"] == "up_to_date"
+    st_same = updater.read_update_state(repo, home)
+    assert st_same is not None and st_same["status"] == "up_to_date"
+    updater.dismiss_update_state(home)
+    assert updater.read_update_state(repo, home) is None
 
 
 def test_release_workflow_security_and_version_validation(tmp_path):
