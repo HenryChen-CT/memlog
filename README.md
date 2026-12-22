@@ -76,12 +76,24 @@ Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙�
 
 ## 安装
 
-### 让 agent 帮你装（推荐）
+### 方式一：官方发行包安装（推荐，支持一键更新）
 
-1. clone 这个仓库，用编辑器 / 终端在仓库目录里打开 Claude Code、Cursor 或 Codex。
+从 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 下载最新的 `memlog-<version>.tar.gz`（内含可信清单 `update-manifest.json`）并校验 `SHA256SUMS.txt` 后，解压到一个**新的独立目录**（不要覆盖已有安装目录）：
+
+```bash
+tar -xzf memlog-<version>.tar.gz && cd memlog-<version>
+```
+
+> **边界说明**：若尚未发布对应 Release，或你需要本地二次开发，请使用下方源码 `git clone` 方式；`git` 检出目录不支持一键自动升级（会明确拦截，避免工作树变脏），请用 `git pull` 更新。
+
+解压完成后，既可以让 agent 帮你装，也可以手动执行：
+
+#### 让 agent 帮你装（推荐）
+
+1. 在解压后的发行包目录（或源码目录）里打开 Claude Code、Cursor 或 Codex。
 2. 对它说：
 
-   > 这个仓库是 memlog。读一下 `AGENTS.md`，帮我把它装到我这台 Mac 上。
+   > 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到我这台 Mac 上。
 
 3. 它会读 [AGENTS.md](AGENTS.md)，照 [AGENT_INSTALL.md](AGENT_INSTALL.md) 一步步执行并自检；接线由 `memlog install` 完成，不手改你的配置文件。需要你本人操作的步骤（钥匙串点「始终允许」、选频道与回填范围、Codex 确认 hook）会停下来等你。
 
@@ -89,10 +101,11 @@ Slack 插件**读取 Slack 桌面端本地保存的登录 cookie**（从钥匙�
 
 上面一行是 agent 自动执行的步骤，下面一行是需要你本人确认的地方。
 
-### 手动安装
+#### 手动安装
 
 ```bash
-git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
+# 官方发行包（支持后续一键更新）：先解压 memlog-<version>.tar.gz 并 cd 进入
+# 若暂无 Release 或需要源码开发：git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器和菜单栏
 .venv/bin/memlog source slack on                      # 启用 Slack 来源（全新安装默认只开 agent 会话：claude-session / cursor-session）
@@ -102,6 +115,14 @@ zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器
 ```
 
 装好后等一两分钟，在菜单栏面板点击对应来源（或编辑 `~/memlog-vault/memlog/白名单.md`）选择要记录的频道，最后运行 `.venv/bin/memlog doctor`，没有 ❌ 即安装完成。历史回填、排错以及 Jira / Ollama / Murmur / deja 等可选项见 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
+
+### 从旧版或 git 源码安全迁移到发行包（不覆盖旧目录）
+
+如果你之前是通过 `git clone` 或旧版无清单目录安装的，切勿把新发行包直接覆盖解压到旧目录：
+
+1. 将官方 `memlog-<version>.tar.gz` 解压到**新的独立目录**，备份你在旧目录里的自定义插件（`plugins/<custom>/`）并按需拷入新目录。
+2. 在新目录执行 `.venv` 安装、`sensors/build.sh keychain menubar`、`.venv/bin/memlog install-launchd` 与 `.venv/bin/memlog install`（你的聊天数据库与配置都在 `~/Library/Application Support/memlog` 和 `~/memlog-vault`，会自动保留）。
+3. 运行 `.venv/bin/memlog doctor` 确认全绿后，旧目录可保留作备份或自行清理；之后即可通过菜单栏齿轮「检查更新」或 `.venv/bin/memlog update` 一键升级。
 
 ## 常用命令
 
@@ -119,6 +140,7 @@ zsh sensors/build.sh keychain menubar                 # 编译钥匙串读取器
 | `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | 认 ticket 号、按条件取消息、列会话、已读位置、马上采一轮（JSON，给别的程序用，见 `memlog/feed.py`） |
 | `memlog usage` | 查看 MCP 调用次数、搜空比例、hook 注入统计 |
 | `memlog pause 1h` / `memlog resume` | 暂停 / 恢复全部采集 |
+| `memlog update check` / `apply` / `rollback` | 检查、执行或回滚官方公开版一键更新（先备份、默认保护本地定制） |
 | `memlog forget …` | 彻底删除某个来源 / 会话 / 时间段的数据 |
 
 ## 可选来源与配套工具

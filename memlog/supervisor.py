@@ -5,6 +5,7 @@ import signal
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 
 from memlog import pause, paths, refresh, settings
 from memlog.bigram import sync as bigram_sync
@@ -16,7 +17,7 @@ from memlog.store import Store, now
 from memlog.deja import binary as deja_bin, deja_env
 from memlog.deja_bridge import DejaMCP, serve as serve_deja, sock_path as deja_sock
 from memlog.vector import maintain_embeddings
-from memlog.wake import WakeWatch
+from memlog.wake import WAKE_GRACE, WakeWatch, state_path as wake_state_path
 from memlog.whitelist import Whitelist
 
 STABLE_AFTER = 600
@@ -25,6 +26,10 @@ HOUSEKEEPING_EVERY = 60
 HOUSEKEEPING_SLOW = 10   # 整理一轮超过这么多秒，就把各步用时写进 daemon.log
 BIGRAM_EVERY = 600       # 两字词索引多久核对一次
 OPTIMIZE_EVERY = 3600    # pragma optimize 多久跑一次
+WAKE_STAGGER = 15        # 唤醒后错峰补采间隔（秒），避免所有源同一秒并发风暴
+WAKE_MAX_CONCURRENT = 2  # 唤醒恢复窗口内最多同时跑几个自动 poll，防止网络与本地 I/O 并发风暴
+WAKE_INTERRUPTED_RETRY = 15  # 睡前在途任务被休眠打断后，唤醒快速重跑（不记失败、不退避）
+STREAM_SLEEP_EXIT_WINDOW = 60  # stream 退出前这么久内发生过真实休眠，才视为休眠打断而非崩溃
 
 
 def backoff_seconds(failures: int) -> int:
@@ -44,8 +49,11 @@ def poll_retry_seconds(failures: int, interval: int) -> int:
 
 
 class StreamProcess:
-    def __init__(self, m: Manifest, store: Store, whitelist: Whitelist, alert):
+    def __init__(self, m: Manifest, store: Store, whitelist: Whitelist, alert,
+                 was_interrupted_by_sleep=None, clock=time.time):
         self.m, self.store, self.whitelist, self.alert = m, store, whitelist, alert
+        self.was_interrupted_by_sleep = was_interrupted_by_sleep
+        self.clock = clock
         self.proc = None
         self.thread = None
         self.failures = 0
@@ -55,7 +63,7 @@ class StreamProcess:
     def start_once(self) -> None:
         handler = Handler(self.m, self.store, self.whitelist, self.alert)
         log = open(paths.log_dir() / f"{self.m.name}.log", "a")
-        self.started = time.time()
+        self.started = self.clock()
         self.proc = subprocess.Popen(self.m.command, cwd=self.m.dir, env=plugin_env(self.m, None),
                                      stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
 
@@ -71,11 +79,23 @@ class StreamProcess:
         self.thread.start()
 
     def _exited(self) -> None:
-        stable = time.time() - self.started > STABLE_AFTER
+        ended = self.clock()
+        slept = False
+        if self.was_interrupted_by_sleep is not None:
+            try:
+                window_start = max(self.started, ended - STREAM_SLEEP_EXIT_WINDOW)
+                slept = bool(self.was_interrupted_by_sleep(window_start, ended))
+            except Exception:
+                slept = False
+        if slept:
+            self.failures = 0
+            self.next_start = ended + 2.0
+            return
+        stable = ended - self.started > STABLE_AFTER
         self.failures = 0 if stable else self.failures + 1
-        self.next_start = time.time() + backoff_seconds(self.failures)
+        self.next_start = ended + backoff_seconds(self.failures)
         row = next((r for r in self.store.health() if r["plugin"] == self.m.name), {})
-        restarts = [t for t in json.loads(row.get("restarts") or "[]") if time.time() - t < 3600] + [time.time()]
+        restarts = [t for t in json.loads(row.get("restarts") or "[]") if ended - t < 3600] + [ended]
         self.store.health_update(self.m.name, restarts=json.dumps(restarts),
                                  last_error=f"exited with {self.proc.returncode}", last_error_at=now())
 
@@ -84,7 +104,7 @@ class StreamProcess:
 
     def ensure(self) -> None:
         idle = not self.running() and (self.thread is None or not self.thread.is_alive())
-        if idle and time.time() >= self.next_start:
+        if idle and self.clock() >= self.next_start:
             self.start_once()
 
     def wait(self, timeout=None) -> None:
@@ -101,7 +121,7 @@ class StreamProcess:
 
 
 class Supervisor:
-    def __init__(self, sensors=None):
+    def __init__(self, sensors=None, wake: WakeWatch | None = None, clock=None):
         self.store = Store()
         self.manifests = discover()
         settings.adopt(self.store, self.manifests)     # 没见过的来源先停用，用户打开才采（agent session 除外）
@@ -118,9 +138,16 @@ class Supervisor:
         self.sensors = sensors or Sensors()   # 暂停时卸载读取程序
         self.paused = False
         self.disabled: set[str] = set()       # 已按菜单栏设置停用的源（已停掉它的流 / 读取程序）
+        self.partial_sources: set[str] = set()   # 正在分块续采（exit 75）的源
+        self.waiting_network: set[str] = set()   # 刚睡醒等待网络恢复的源
+        self.recovery_pending: set[str] = set()  # 刚睡醒尚未完成首轮补采的源
+        self._wake_override: WakeWatch | None = wake
+        self.clock = clock or (wake.clock if wake is not None else time.time)
+        self._last_staggered_wake: float | None = wake.last_wake if wake is not None else None
         self.deja = DejaMCP([deja_bin(), "mcp"], env=deja_env())   # memlog 独立的 deja 索引
         self.wake = WakeWatch()               # 休眠感知：刚睡醒没网不采、不报「没有成功」
         self.last_run: dict[str, float] = {}  # 整理周期里不用每分钟都跑的步骤：上次什么时候跑的
+        self.housekeeping_busy = False
 
     def _due(self, name: str, every: float) -> bool:
         """这一步距上次超过 every 秒才跑（启动后第一轮照跑）。"""
@@ -129,11 +156,32 @@ class Supervisor:
         self.last_run[name] = time.time()
         return True
 
+    @property
+    def wake(self) -> WakeWatch:
+        return self._wake
+
+    @wake.setter
+    def wake(self, value: WakeWatch) -> None:
+        override = getattr(self, "_wake_override", None)
+        if override is not None:
+            self._wake_override = None
+            w = override
+        else:
+            w = value
+            if w.state_file is None:
+                w.attach(wake_state_path())
+        self._wake = w
+        self._last_staggered_wake = w.last_wake
+        for sp in getattr(self, "streams", ()):
+            sp.was_interrupted_by_sleep = w.slept_between
+            sp.clock = self.clock
+
     def _run_poll(self, m: Manifest, refresh_id: str | None = None) -> None:
         result = {}
         try:
             result = run_poll(m, self.store, self.whitelist, self.health.alert, urgent=bool(refresh_id),
-                              quick=refresh.is_quick(refresh_id))
+                              quick=refresh.is_quick(refresh_id), clock=self.clock, mono=self.wake.mono,
+                              was_interrupted_by_sleep=self.wake.slept_between)
             outcome = result.get("outcome", "ok")
         except Exception as e:  # 单个插件失败不能拖垮核心
             try:
@@ -151,18 +199,105 @@ class Supervisor:
             self._schedule_after(m, outcome)
 
     def _schedule_after(self, m: Manifest, outcome: str) -> None:
-        """成功：按原间隔；只做了一部分：很快接着做；失败 / 超时：退避重试（自动重连）。
+        """成功：按原间隔；只做了一部分：很快接着做；休眠打断：很快重跑不算失败；失败 / 超时：退避重试（自动重连）。
         killed（核心退出或手工结束）不算失败。只会把下一轮提前，不会推后。"""
-        if outcome in ("ok", "killed"):
-            if outcome == "ok":
-                self.poll_failures[m.name] = 0
+        changed = False
+        if outcome == "ok":
+            self.poll_failures[m.name] = 0
+            if m.name in self.partial_sources or m.name in self.recovery_pending or m.name in self.waiting_network:
+                self.partial_sources.discard(m.name)
+                self.recovery_pending.discard(m.name)
+                self.waiting_network.discard(m.name)
+                changed = True
+            if changed:
+                self._flush_status_json(self.clock())
             return
-        if outcome == "partial":
+        if outcome == "killed":
+            return
+        now_t = self.clock()
+        if outcome == "sleep_interrupted":
+            self.recovery_pending.add(m.name)
+            delay = WAKE_INTERRUPTED_RETRY
+            changed = True
+        elif outcome == "partial":
+            self.partial_sources.add(m.name)
+            self.waiting_network.discard(m.name)
             delay = POLL_PARTIAL_RETRY
+            changed = True
         else:
             self.poll_failures[m.name] = self.poll_failures.get(m.name, 0) + 1
+            self.partial_sources.discard(m.name)
+            self.recovery_pending.discard(m.name)
+            self.waiting_network.discard(m.name)
             delay = poll_retry_seconds(self.poll_failures[m.name], m.interval)
-        self.next_poll[m.name] = min(self.next_poll.get(m.name, 0.0), time.time() + delay)
+            changed = True
+        self.next_poll[m.name] = min(self.next_poll.get(m.name, 0.0), now_t + delay)
+        if changed:
+            self._flush_status_json(now_t)
+
+    def _recovery_snapshot(self, now_t: float) -> tuple[dict | None, dict[str, str]]:
+        """计算当前恢复态（写入 status.json 供菜单栏展示）。不把普通空闲当睡眠，也不掩盖停用 / 暂停 / 真实失败。"""
+        woke_recently = self.wake.recently_woke()
+        if not woke_recently:
+            self.waiting_network.clear()
+            self.recovery_pending.clear()
+        for off in self.disabled:
+            self.partial_sources.discard(off)
+            self.waiting_network.discard(off)
+            self.recovery_pending.discard(off)
+        if self.paused:
+            return None, {}
+        source_states: dict[str, str] = {}
+        for m in self.polls:
+            if m.name in self.disabled:
+                continue
+            if m.name in self.waiting_network and woke_recently:
+                source_states[m.name] = "waiting_network"
+            elif m.name in self.partial_sources or (m.name in self.recovery_pending and woke_recently):
+                source_states[m.name] = "syncing"
+        if not source_states:
+            return None, {}
+        waiting = sorted(k for k, v in source_states.items() if v == "waiting_network")
+        syncing = sorted(k for k, v in source_states.items() if v == "syncing")
+        running_sync = any(self.running_polls.get(k) and self.running_polls[k].is_alive() for k in syncing)
+        overall = "waiting_network" if (waiting and not running_sync and not self.partial_sources) else "syncing"
+        since_ts = self.wake.last_wake if (woke_recently and self.wake.last_wake is not None) else now_t
+        until_ts = (self.wake.last_wake + WAKE_GRACE) if (woke_recently and self.wake.last_wake is not None) else (now_t + 300)
+        recovery = {
+            "state": overall,
+            "since": datetime.fromtimestamp(since_ts, timezone.utc).isoformat(),
+            "until": datetime.fromtimestamp(until_ts, timezone.utc).isoformat(),
+            "sources": sorted(source_states),
+        }
+        return recovery, source_states
+
+    def _flush_status_json(self, now_t: float) -> None:
+        """在唤醒或恢复完成时立刻刷新 status.json，避免菜单栏在整理周期前看到过期时间戳。"""
+        try:
+            now_dt = datetime.fromtimestamp(now_t, timezone.utc)
+            woke_recently = self.wake.recently_woke()
+            sleeps = self.wake.sleep_intervals()
+            recovery, source_states = self._recovery_snapshot(now_t)
+            self.health.write_status_json(
+                pause.current(now=now_dt),
+                woke_recently=woke_recently,
+                sleeps=sleeps,
+                now_ts=now_t,
+                recovery=recovery,
+                source_states=source_states,
+            )
+        except Exception:
+            pass
+
+    def _stagger_after_wake(self, now_t: float) -> None:
+        """刚从真实休眠醒来：把已到期的启用 poll 按本地优先、网络在后错峰排程，避免同一秒并发风暴。
+        不改动停用源，不清空已有的未到期间隔，也不绕过手动暂停。"""
+        due = [m for m in self.polls
+               if m.name not in self.disabled and now_t >= self.next_poll.get(m.name, 0.0)]
+        due.sort(key=lambda m: (1 if m.network else 0, m.name))
+        for idx, m in enumerate(due):
+            self.next_poll[m.name] = now_t + idx * WAKE_STAGGER
+            self.recovery_pending.add(m.name)
 
     def _sensor_labels(self, names) -> list[str]:
         return sorted({label for m in self.manifests if m.name in names for label in m.sensors})
@@ -189,7 +324,9 @@ class Supervisor:
 
     def tick(self) -> None:
         self.wake.check()
-        if pause.current():                       # 暂停全部采集（菜单栏或 memlog pause）
+        now_t = self.clock()
+        now_dt = datetime.fromtimestamp(now_t, timezone.utc)
+        if pause.current(now=now_dt):             # 暂停全部采集（菜单栏或 memlog pause）
             if not self.paused:
                 self.paused = True
                 for sp in self.streams:
@@ -203,9 +340,17 @@ class Supervisor:
             self.sensors.start(self._sensor_labels(enabled))
             self.next_poll = {name: 0.0 for name in self.next_poll}
         self._apply_source_switches()
+        woke_now = self.wake.last_wake is not None and self.wake.last_wake != self._last_staggered_wake
+        if woke_now:
+            self._last_staggered_wake = self.wake.last_wake
+            self._stagger_after_wake(now_t)
+            self._flush_status_json(now_t)
         for sp in self.streams:
             if sp.m.name not in self.disabled:
                 sp.ensure()
+        recently_woke = self.wake.recently_woke()
+        active_polls = sum(1 for t in self.running_polls.values() if t.is_alive())
+        status_dirty = False
         for m in self.polls:
             if m.name in self.disabled:
                 continue
@@ -213,15 +358,26 @@ class Supervisor:
             if busy and busy.is_alive():
                 continue
             rid = refresh.claim(m.name)               # MCP「立刻采一轮」：不管周期，马上跑
-            if not rid and time.time() >= self.next_poll[m.name] and self._offline_after_wake(m):
-                self.next_poll[m.name] = time.time() + POLL_RETRY_FIRST   # 推迟，不算失败、不退避
+            if not rid and now_t >= self.next_poll[m.name] and self._offline_after_wake(m):
+                self.next_poll[m.name] = now_t + POLL_RETRY_FIRST   # 推迟，不算失败、不退避
+                if m.name not in self.waiting_network:
+                    self.waiting_network.add(m.name)
+                    status_dirty = True
                 continue
-            if rid or time.time() >= self.next_poll[m.name]:
+            if not rid and recently_woke and active_polls >= WAKE_MAX_CONCURRENT:
+                continue                              # 唤醒恢复期控制并发数，避免所有源一起冲
+            if rid or now_t >= self.next_poll[m.name]:
+                if m.name in self.waiting_network:
+                    self.waiting_network.discard(m.name)
+                    status_dirty = True
                 if not refresh.is_quick(rid):           # 快速轮不顶替、也不推迟定时的完整轮
-                    self.next_poll[m.name] = time.time() + m.interval
+                    self.next_poll[m.name] = now_t + m.interval
                 t = threading.Thread(target=self._run_poll, args=(m, rid), name=f"poll-{m.name}", daemon=True)
                 self.running_polls[m.name] = t
                 t.start()
+                active_polls += 1
+        if status_dirty:
+            self._flush_status_json(now_t)
 
     def _offline_after_wake(self, m: Manifest) -> bool:
         """刚睡醒（含夜里的 DarkWake）且没网：要联网的来源这一轮跑了也是失败，先不跑。平时不探测。"""
@@ -242,7 +398,12 @@ class Supervisor:
             step("retention", apply_retention, self.store, self.manifests)   # 每天一次；manifest 写了 retention_days 的来源
         except Exception as e:                            # 清理失败不能拖垮整理周期
             self.store.health_update("retention", last_error=repr(e)[:500], last_error_at=now())
-        step("health", self.health.evaluate, paused=self.paused, woke_recently=self.wake.recently_woke())
+        now_t = self.clock()
+        woke_recently = self.wake.recently_woke()
+        sleeps = self.wake.sleep_intervals()
+        recovery, source_states = self._recovery_snapshot(now_t)
+        step("health", self.health.evaluate, paused=self.paused, woke_recently=woke_recently,
+             sleeps=sleeps, now_ts=now_t, catching_up=set(self.partial_sources))
         try:
             from memlog import badge
             step("badge", badge.sample_all)          # QQ 的 Dock 角标：修正「手机上读过」的未读（memlog/badge.py）
@@ -255,7 +416,10 @@ class Supervisor:
             self.store.health_update("people", last_error=repr(e)[:500], last_error_at=now())
         counts = step("counts", self.health.today_counts)       # 状态页和状态文件共用，只数一遍
         step("status_page", self.health.write_status_page, counts)
-        step("status_json", self.health.write_status_json, pause.current(), counts)
+        step("status_json", self.health.write_status_json,
+             pause.current(now=datetime.fromtimestamp(now_t, timezone.utc)), counts,
+             woke_recently=woke_recently, sleeps=sleeps, now_ts=now_t,
+             recovery=recovery, source_states=source_states)
         if os.environ.get("MEMLOG_EMBED", "1") != "0":
             step("embed", maintain_embeddings, self.store, budget_seconds=15.0)   # Ollama 没开时直接返回
         # 这两步原来每分钟都跑。两字词索引的核对要扫两遍全表，而新事件入库时已经顺手建了索引，这里只是给删除
@@ -275,9 +439,12 @@ class Supervisor:
         放在主循环里会让 tick 停摆，MCP「立刻采一轮」的请求就没人认领。"""
         while not self.stopping.is_set():
             try:
+                self.housekeeping_busy = True
                 self.housekeeping()
             except Exception as e:                        # 整理失败不能拖垮核心，下一轮再试
                 self.store.health_update("housekeeping", last_error=repr(e)[:500], last_error_at=now())
+            finally:
+                self.housekeeping_busy = False
             self.stopping.wait(HOUSEKEEPING_EVERY)
 
     def run(self) -> None:
@@ -314,7 +481,8 @@ class Supervisor:
         try:
             while not self.stopping.is_set() and not stop_requested:
                 self.tick()
-                refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()], wake=True)
+                refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()],
+                             wake=True, housekeeping=self.housekeeping_busy)
                 if stop_requested or self.stopping.is_set():
                     break
                 try:

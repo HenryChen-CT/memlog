@@ -6,12 +6,13 @@
 import json
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from memlog import paths, pause, settings
-from memlog.health import _age, active_error
-from memlog.plugin import discover
+from memlog import paths, pause, settings, wake
+from memlog.health import _age, _slept_since, active_error
+from memlog.plugin import PARTIAL_ERROR_MSG, discover
 from memlog.store import Store
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -30,10 +31,17 @@ def _minutes(age: float) -> str:
     return "从未成功" if age == float("inf") else f"{int(age // 60)} 分钟前"
 
 
-def check_sources(store: Store, manifests=None) -> list[Check]:
+def check_sources(store: Store, manifests=None, *, wake_state: dict | None = None,
+                  now_ts: float | None = None) -> list[Check]:
     manifests = manifests if manifests is not None else discover()
     rows = {r["plugin"]: dict(r) for r in store.health()}
     disabled = set(settings.load()["disabled_sources"])
+    cur = time.time() if now_ts is None else now_ts
+    ws = wake.load_state() if wake_state is None else wake_state
+    sleeps = ws.get("sleeps") or []
+    last_wake = ws.get("last_wake")
+    woke_recently = (last_wake is not None and cur >= last_wake
+                     and wake.awake_elapsed(last_wake, cur, sleeps) < wake.WAKE_GRACE)
     out = []
     for m in manifests:
         r = rows.get(m.name, {})
@@ -41,15 +49,26 @@ def check_sources(store: Store, manifests=None) -> list[Check]:
             out.append(Check(OK, f"来源 {m.name}", "已停用"))
             continue
         last = r.get("last_heartbeat") if m.kind == "stream" else r.get("last_ok")
-        age = _age(last)
+        wall_age = _age(last, now_ts=cur)
+        awake_age = _age(last, now_ts=cur, sleeps=sleeps)
+        slept_s = _slept_since(last, now_ts=cur, sleeps=sleeps)
         err = active_error(r)
-        if age > m.stale_after:
-            out.append(Check(FAIL, f"来源 {m.name}", f"最近成功 {_minutes(age)}，超过 {m.stale_after // 60} 分钟"
-                             + (f"；错误：{err[:120]}" if err else "")))
+        if awake_age > m.stale_after:
+            if woke_recently and last is not None and (not err or err == PARTIAL_ERROR_MSG):
+                out.append(Check(OK, f"来源 {m.name}",
+                                 f"刚从休眠恢复，补采中（上次成功 {_minutes(wall_age)}，含休眠 {int(slept_s // 60)} 分钟）"))
+            else:
+                out.append(Check(FAIL, f"来源 {m.name}", f"最近成功 {_minutes(awake_age)}，超过 {m.stale_after // 60} 分钟"
+                                 + (f"；错误：{err[:120]}" if err else "")))
+        elif err == PARTIAL_ERROR_MSG and woke_recently:
+            out.append(Check(OK, f"来源 {m.name}", f"分块补采中，已保存阶段进度（上次成功 {_minutes(wall_age)}）"))
         elif err:
-            out.append(Check(WARN, f"来源 {m.name}", f"最近成功 {_minutes(age)}，之后又出错：{err[:120]}"))
+            out.append(Check(WARN, f"来源 {m.name}", f"最近成功 {_minutes(wall_age)}，之后又出错：{err[:120]}"))
+        elif wall_age > m.stale_after and slept_s > 0:
+            out.append(Check(OK, f"来源 {m.name}",
+                             f"最近成功 {_minutes(wall_age)}（含休眠 {int(slept_s // 60)} 分钟，清醒期 {int(awake_age // 60)} 分钟）"))
         else:
-            out.append(Check(OK, f"来源 {m.name}", f"最近成功 {_minutes(age)}"))
+            out.append(Check(OK, f"来源 {m.name}", f"最近成功 {_minutes(wall_age)}"))
     return out
 
 

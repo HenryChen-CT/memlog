@@ -1071,3 +1071,89 @@ def test_fetch_replies_paginates_long_threads():
     assert r["ok"] and [m["ts"] for m in r["messages"]] == ["1.0", "2.0", "3.0"]
     assert calls == ["", "p2"]
 
+
+def test_catchup_window_chunks_multi_day_sleep_without_skipping():
+    """多天休眠后按固定时间块逐步追赶，每块只推进游标到块末，不跳过也不重复漏采。"""
+    t0 = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    started = t0 + timedelta(days=3)
+    cursor = {"last_run": t0.isoformat()}
+
+    # 第 1 块：t0 - 1h .. t0 + 24h，more=True
+    s1, e1, m1 = sp.catchup_window(started, cursor, max_hours=24)
+    assert s1 == t0 - timedelta(hours=1)
+    assert e1 == t0 + timedelta(hours=24)
+    assert m1 is True
+
+    # 第 2 块：从 e1 接着追
+    s2, e2, m2 = sp.catchup_window(started, {"last_run": e1.isoformat()}, max_hours=24)
+    assert s2 == e1 - timedelta(hours=1)
+    assert e2 == t0 + timedelta(hours=48)
+    assert m2 is True
+
+    # 第 3 块：到达 started，more=False
+    s3, e3, m3 = sp.catchup_window(started, {"last_run": e2.isoformat()}, max_hours=24)
+    assert s3 == e2 - timedelta(hours=1)
+    assert e3 == started
+    assert m3 is False
+
+
+def test_collect_passes_latest_bound_during_chunked_catchup():
+    """分块追赶时 conversations.history 传入 latest 上界，避免单块拉满多天消息。"""
+    t0 = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    until = t0 + timedelta(hours=24)
+    seen_params = []
+
+    class BoundSlack(FakeSlack):
+        def paged(self, method, key, **kw):
+            seen_params.append((method, kw))
+            yield from []
+
+    convs = {"C1": {"id": "C1", "name": "general", "is_private": False}}
+    sp.collect(BoundSlack(), "U1", t0, first_run=False, watched={}, scanned=set(),
+               convs=convs, scopes={"C1": "all"}, until=until)
+    hist_calls = [kw for m, kw in seen_params if m == "conversations.history"]
+    assert len(hist_calls) == 1
+    assert hist_calls[0]["latest"] == f"{until.timestamp():.6f}"
+
+
+def test_quick_poll_over_24h_caps_window_and_never_advances_cursor(monkeypatch, capsys):
+    """休眠超过 24h 时手动快速轮只拉最近 24h 且不输出游标，后续完整轮仍从原游标分块补采。"""
+    t0 = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+    now_dt = t0 + timedelta(days=3)
+    captured = {}
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now_dt
+
+    def fake_collect_all(tokens, cookie, started, since, *args, **kwargs):
+        captured["since"] = since
+        captured["quick"] = kwargs.get("quick")
+        captured["partial"] = kwargs.get("partial")
+        captured["cursor_end"] = kwargs.get("cursor_end")
+
+    monkeypatch.setattr(sp, "datetime", FixedDateTime)
+    monkeypatch.setattr(sp, "d_cookie", lambda: "cookie")
+    monkeypatch.setattr(sp, "configured_workspaces", lambda: None)
+    monkeypatch.setattr(sp, "load_cached_tokens", lambda only: ["tok"])
+    monkeypatch.setattr(sp, "load_scopes", lambda: {"C1": "all"})
+    monkeypatch.setattr(sp, "_collect_all", fake_collect_all)
+    monkeypatch.setenv("MEMLOG_CURSOR", json.dumps({"last_run": t0.isoformat()}))
+    monkeypatch.setenv("MEMLOG_QUICK", "1")
+
+    sp.run()
+    out = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.strip()]
+    assert not any(m.get("type") == "cursor" for m in out)
+    assert captured["quick"] is True
+    assert captured["partial"] is False
+    assert captured["since"] == now_dt - timedelta(hours=sp.MAX_CATCHUP_HOURS)
+
+    # 原游标未被推进，后续正常完整轮仍从 t0 开始分块补采
+    s1, e1, m1 = sp.catchup_window(now_dt, {"last_run": t0.isoformat()})
+    assert s1 == t0 - timedelta(hours=1)
+    assert e1 == t0 + timedelta(hours=sp.MAX_CATCHUP_HOURS)
+    assert m1 is True
+
+
+

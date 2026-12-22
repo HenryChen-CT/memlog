@@ -71,6 +71,8 @@ CONTEXT_EACH = 20          # 不在 thread 里的命中：前后各拉多少条
 CONTEXT_SPAN = 2 * 3600    # 只在前后这么多秒内找
 CONTEXT_FETCHES = 30       # 每轮最多为上下文发多少次请求（告警频道刷屏时不拖慢整轮）
 BACKFILL_SECONDS = 240     # 每轮最多花这么久给新勾选的会话补历史（[slack] backfill_days），没补完下一轮接着补
+MAX_CATCHUP_HOURS = float(os.environ.get("MEMLOG_SLACK_CATCHUP_HOURS") or 24)
+PARTIAL_EXIT = 75
 SCOPES = ("all", "related")
 
 
@@ -433,6 +435,28 @@ def since_for(started, cursor, backfill_days=None):
     return started - timedelta(hours=24)
 
 
+def catchup_window(started, cursor, backfill_days=None, max_hours: float = MAX_CATCHUP_HOURS):
+    """计算本轮采样的 (since, window_end, more)。
+
+    长时间休眠（如跨周末 / 多天）后，last_run 距 started 很远：如果一轮拉全部几天，
+    conversations.history + thread 极易撞满超时、游标无法推进。按 max_hours 分块逐步追赶，
+    每块推进游标到 window_end，并由调用方以 PARTIAL_EXIT(75) 交回核心在 30 秒后接续下一块。
+    """
+    since = since_for(started, cursor, backfill_days)
+    days = BACKFILL_DAYS if backfill_days is None else backfill_days
+    last = (cursor or {}).get("last_run")
+    if days > 0 or not last or max_hours <= 0:
+        return since, started, False
+    last_dt = datetime.fromisoformat(last)
+    if last_dt.tzinfo is None:
+        last_dt = last_dt.replace(tzinfo=timezone.utc)
+    span = started - last_dt
+    step = timedelta(hours=max_hours)
+    if span > step:
+        return since, last_dt + step, True
+    return since, started, False
+
+
 def backfill_pending(state, scopes, convs, days) -> list[str]:
     """还没补完历史的会话：选中的私聊 / 群私聊和「全部」频道。「与我相关」的频道不翻历史（见模块说明），不补。"""
     out = []
@@ -718,7 +742,7 @@ def has_new_replies(m, since):
 
 
 def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest=None, skipped=None,
-            context_todo=None, quick=False, probed=None, now=None):
+            context_todo=None, quick=False, probed=None, now=None, until=None):
     """返回 {(会话ID, ts): (会话, 消息, 原因集合)}。
 
     只处理 `scopes` 里选中的会话；`watched` 是全 scope（all / related / DM / Group DM）的活跃 thread
@@ -765,6 +789,7 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
             touch_watched(watched, cid, m["ts"], at=_ts(m["ts"]), mine=is_anchor(m, me), replies=0)
 
     oldest = f"{since.timestamp():.6f}"
+    latest_param = f"{until.timestamp():.6f}" if until is not None else None
     # 首轮回看 7 天找「旧 thread 里的新回复」；之后只看 since 之后的消息（否则每轮拉 7 天，
     # 迁移后选中 159 个频道时一轮会跑满 900 秒 poll 超时）
     lookback = f"{history_start(since, first_run).timestamp():.6f}"
@@ -793,9 +818,14 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
             jobs.append((cid, c, lookback, "all"))
         # related：不翻历史，由下面的搜索 + watched thread 负责（见模块说明）
 
+    def _history_params(job):
+        p = {"channel": job[0], "oldest": job[2], "limit": 200}
+        if latest_param is not None:
+            p["latest"] = latest_param
+        return p
+
     if quick:
-        histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", channel=job[0],
-                                                            oldest=job[2], limit=200)), jobs)
+        histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", **_history_params(job))), jobs)
         for (cid, c, _, kind), messages in zip(jobs, histories):
             for m in messages:
                 if kind == "dm" or float(m["ts"]) >= since.timestamp():
@@ -805,9 +835,11 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
     # 到期该查的 watched thread（全 scope）和搜索、拉历史同时跑：
     # Throttle 按接口限速，三段串行时一轮 50 秒，并行后取最慢的一段（2026-10-28）
     early = due_watched(watched, now, selected, convs, scanned)
-    searches = [("mention", f"<@{me}> after:{after}", 10), ("mine", f"from:<@{me}> after:{after}", 10)]
+    before_clause = f" before:{(until + timedelta(days=1)).strftime('%Y-%m-%d')}" if until is not None else ""
+    searches = [("mention", f"<@{me}> after:{after}{before_clause}", 10),
+                ("mine", f"from:<@{me}> after:{after}{before_clause}", 10)]
     if has_all_channel:
-        searches.append(("thread_hint", f"is:thread after:{after}", 1))
+        searches.append(("thread_hint", f"is:thread after:{after}{before_clause}", 1))
 
     def run_searches():
         return [(why, list(slack.search(q) if pages == 10 else slack.search(q, max_pages=pages)))
@@ -817,8 +849,7 @@ def collect(slack, me, since, first_run, watched, scanned, convs, scopes, latest
         early_job = stage.submit(fetch_all, replies_of, early)
         search_job = stage.submit(run_searches)
         # 拉历史并发跑（总速率由共享 Throttle 控制）；结果按原顺序在主线程里处理
-        histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", channel=job[0],
-                                                            oldest=job[2], limit=200)), jobs)
+        histories = fetch_all(lambda job: list(slack.paged("conversations.history", "messages", **_history_params(job))), jobs)
         early_results, found = early_job.result(), search_job.result()
 
     for (cid, c, _, kind), messages in zip(jobs, histories):
@@ -1028,11 +1059,20 @@ def run():
     begun = time.monotonic()
     cursor = json.loads(os.environ.get("MEMLOG_CURSOR") or "null") or {}
     started = datetime.now(timezone.utc)
-    since = since_for(started, cursor)
-    scopes = load_scopes()
     # 快速轮（get_unread 现查）：缓存的 token 不先验证（省一次 auth.test）、不限速（总共只有几次请求）、
-    # 不交游标。还没跑过完整轮就没什么可快的，照常跑完整轮
+    # 不交游标。还没跑过完整轮就没什么可快的，照常跑完整轮；超过 MAX_CATCHUP_HOURS 时快速轮只看最近
+    # MAX_CATCHUP_HOURS 的最新未读，绝不推进游标，也不影响后续完整轮从原游标逐步补采。
     quick = os.environ.get("MEMLOG_QUICK") == "1" and bool(cursor.get("last_run")) and BACKFILL_DAYS <= 0
+    if quick:
+        since = since_for(started, cursor)
+        if MAX_CATCHUP_HOURS > 0:
+            floor = started - timedelta(hours=MAX_CATCHUP_HOURS)
+            if since < floor:
+                since = floor
+        window_end, more = started, False
+    else:
+        since, window_end, more = catchup_window(started, cursor)
+    scopes = load_scopes()
     try:
         cookie = d_cookie()
         only = configured_workspaces()
@@ -1058,7 +1098,7 @@ def run():
     reported: set[str] = set()
     # 补历史最晚到整轮超时的六成为止：最后一页可能还要拉上百个 thread，留出余量，别被核心杀掉丢了游标
     total_timeout = float(os.environ.get("MEMLOG_TIMEOUT") or 600)
-    history = {"days": 0.0 if quick else configured_backfill_days(), "state": dict(cursor.get("backfill") or {}),
+    history = {"days": 0.0 if (quick or more) else configured_backfill_days(), "state": dict(cursor.get("backfill") or {}),
                "until": begun + 0.6 * total_timeout}
     img_proc = SlackImageProcessor(
         state_dir=os.environ.get("MEMLOG_STATE_DIR") or None,
@@ -1068,15 +1108,19 @@ def run():
     try:
         _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                      seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=quick,
-                     history=history, probed=probed, image_processor=img_proc)
+                     history=history, probed=probed, image_processor=img_proc,
+                     cursor_end=window_end, partial=more)
     finally:
         img_proc.close()
         if any(img_proc.stats.values()):
             print(f"[slack] 图片处理 {img_proc.stats}", file=sys.stderr, flush=True)
         print(stats.summary(workspaces=len(tokens), selected=len(scopes), skipped=len(skipped), events=len(seen),
                             watched=len(watched), context_left=len(context_todo),
-                            **({"quick": 1} if quick else {})),
+                            **({"quick": 1} if quick else {}),
+                            **({"catchup_more": 1} if more else {})),
               file=sys.stderr, flush=True)
+    if more:
+        sys.exit(PARTIAL_EXIT)
 
 
 def _setup(slack):
@@ -1093,10 +1137,11 @@ def _setup(slack):
 
 def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                  seen, scanned, users, throttle, stats, latest, skipped, reported, context_todo, quick=False,
-                 history=None, probed=None, image_processor=None):
+                 history=None, probed=None, image_processor=None, cursor_end=None, partial=False):
     # 先把所有 workspace 的会话和最后消息时间都拿到：企业版私聊在几个 workspace 间共享，
     # 第一个 workspace 扫到的私聊，它的 latest 可能只出现在后面的 workspace 里
     probed = probed if probed is not None else {}
+    effective_end = cursor_end or started
     spaces, read = [], {}
     for token in tokens:
         slack = Slack(token, cookie, users=users, throttle=throttle, stats=stats)
@@ -1120,7 +1165,7 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
                 emit({"type": "conversation", "conversation": conversation_of(c, slack.name)})
         for (cid, ts), (c, m, reasons) in collect(slack, auth["user_id"], since, first_run, watched, scanned, convs,
                                                   scopes, latest, skipped, context_todo, quick=quick,
-                                                  probed=probed).items():
+                                                  probed=probed, until=effective_end if partial else None).items():
             if (cid, ts) in seen or m.get("subtype") in ("channel_join", "channel_leave"):
                 continue   # 企业版下私聊在多个 workspace 间共享
             seen.add((cid, ts))
@@ -1143,7 +1188,7 @@ def _collect_all(tokens, cookie, started, since, scopes, first_run, watched,
         now = time.time()
         watched_out = prune_watched(watched, now)
         probed_out = prune_probed(probed, now)
-        emit({"type": "cursor", "value": {"last_run": started.isoformat(), "watched": watched_out,
+        emit({"type": "cursor", "value": {"last_run": effective_end.isoformat(), "watched": watched_out,
                                           "context_todo": context_todo,
                                           **({"probed": probed_out} if probed_out else {}),
                                           **({"backfill": state} if state else {})}})

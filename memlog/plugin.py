@@ -17,6 +17,7 @@ META_KEY_RE = re.compile(r"^[\w-]+$")
 # poll 插件「只做了一部分」的退出码（EX_TEMPFAIL）：时间不够或中途断网时，插件先输出已采的事件和
 # 截至此处的游标再退出；核心照常保存游标（下一轮接着做），记一条错误，并很快重试
 PARTIAL_EXIT = 75
+PARTIAL_ERROR_MSG = "本轮只完成一部分，已保存进度"
 
 
 @dataclass
@@ -238,15 +239,19 @@ QUICK_TIMEOUT = 60          # 快速轮最多跑这么久
 
 
 def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent: bool = False,
-             quick: bool = False) -> dict:
-    """跑一轮 poll 插件。返回入库统计，另带 `outcome`：ok / partial / failed / timeout / killed，
+             quick: bool = False, clock=time.time, mono=time.monotonic,
+             was_interrupted_by_sleep=None) -> dict:
+    """跑一轮 poll 插件。返回入库统计，另带 `outcome`：ok / partial / failed / timeout / killed / sleep_interrupted，
     供核心决定下一轮什么时候跑（失败很快重试，见 Supervisor._run_poll）。
     urgent：MCP refresh_sources 请求的这一轮，插件跳出后台限速跑（见 foreground）。
     quick：get_unread 要的快速轮（MEMLOG_QUICK=1）：插件只采有新消息的会话和已读位置，不交游标，
-    所以下一个完整轮照常从原位置采；快速轮成功不记 last_ok，免得盖住完整轮一直失败的情况。"""
+    所以下一个完整轮照常从原位置采；快速轮成功不记 last_ok，免得盖住完整轮一直失败的情况。
+    was_interrupted_by_sleep：可选回调 (started_wall, ended_wall) -> bool；仅在真实系统休眠跨过本轮
+    且本轮异常中止（failed/timeout/killed）时返回 sleep_interrupted，不推进游标、不污染故障状态。"""
     handler = Handler(m, store, whitelist, alert)
     timed_out = False
-    started = time.monotonic()
+    started = mono()
+    started_wall = clock()
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
         command = foreground(m.command) if urgent or quick else m.command
         env = plugin_env(m, store.get_cursor(m.name))
@@ -261,10 +266,23 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
             timed_out = True
             proc.kill()
             out, _ = proc.communicate()
-            store.health_update(m.name, last_error=f"timeout after {timeout}s", last_error_at=now())
+    ended_wall = clock()
+    sleep_interrupted = False
+    if proc.returncode not in (0, PARTIAL_EXIT) and was_interrupted_by_sleep is not None:
+        try:
+            sleep_interrupted = bool(was_interrupted_by_sleep(started_wall, ended_wall))
+        except Exception:
+            sleep_interrupted = False
     lines = [line for line in out.splitlines() if line.strip()]
     handler.batch_threads = _batch_threads(lines)
     for line in lines:
+        if sleep_interrupted:
+            try:
+                msg = json.loads(line)
+                if isinstance(msg, dict) and msg.get("type") in ("error", "alert"):
+                    continue   # 睡前在途任务因真实系统休眠被打断：不把断网报错写成故障或弹告警
+            except json.JSONDecodeError:
+                pass
         handler.handle_line(line)
     handler.finish()
     if proc.returncode == 0:
@@ -277,8 +295,14 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
         if handler.cursor is not None:
             store.set_cursor(m.name, handler.cursor)
         if not handler.saw_error:
-            store.health_update(m.name, last_error="本轮只完成一部分，已保存进度", last_error_at=now())
+            store.health_update(m.name, last_error=PARTIAL_ERROR_MSG, last_error_at=now())
         outcome = "partial"
+    elif sleep_interrupted:
+        # 真实休眠打断了睡前在途轮次：不推进游标、不写 last_error，唤醒后从原游标恢复
+        outcome = "sleep_interrupted"
+    elif timed_out:
+        store.health_update(m.name, last_error=f"timeout after {timeout}s", last_error_at=now())
+        outcome = "timeout"
     elif proc.returncode > 0:
         # 插件已经报了原因（网络不可用 / 限流 / 登录失效）就保留它，不用「exit 1」盖掉（2026-11-02：
         # 周末 40 多次 Slack 失败只剩 exit 1，查不出是不是断网）
@@ -286,11 +310,11 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
         store.health_update(m.name, last_error=reason[:500], last_error_at=now())
         outcome = "failed"
     else:
-        outcome = "timeout" if timed_out else "killed"
+        outcome = "killed"
     # 每轮一行耗时：被核心超时杀掉的轮次插件自己来不及写，由核心补上（2026-10-23 Slack 跑满 900 秒查不到原因）
     stats = " ".join(f"{k}={v}" for k, v in handler.stats.items() if v)
-    if handler.error and outcome != "ok":
+    if handler.error and outcome not in ("ok", "sleep_interrupted"):
         stats = f"{stats} 原因：{handler.error}".strip()
     with open(paths.log_dir() / f"{m.name}.log", "a") as log:
-        log.write(f"[core] {now()} {m.name}{"（快速）" if quick else "（立即采集）" if urgent else ""} {outcome} 用时 {time.monotonic() - started:.1f}s {stats}\n")
+        log.write(f"[core] {now()} {m.name}{"（快速）" if quick else "（立即采集）" if urgent else ""} {outcome} 用时 {mono() - started:.1f}s {stats}\n")
     return {**handler.stats, "outcome": outcome}

@@ -78,11 +78,12 @@ def pending(name: str) -> bool:
     return (_dir() / f"{name}.request").exists()
 
 
-def beat(running: list[str], clock=time.time, wake: bool = False) -> None:
+def beat(running: list[str], clock=time.time, wake: bool = False, housekeeping: bool = False) -> None:
     """核心每次 tick 调用：记下自己还活着、哪些 poll 插件正在跑。wake：核心能被 SIGUSR1 叫醒（见 nudge）。"""
     path = _dir() / "core.heartbeat"
     tmp = path.with_suffix(".heartbeat.tmp")
-    tmp.write_text(json.dumps({"at": clock(), "running": sorted(running), "pid": os.getpid(), "wake": wake}))
+    tmp.write_text(json.dumps({"at": clock(), "running": sorted(running), "pid": os.getpid(),
+                               "wake": wake, "housekeeping": bool(housekeeping)}))
     os.replace(tmp, path)
 
 

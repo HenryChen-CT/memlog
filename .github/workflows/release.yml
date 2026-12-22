@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.2.0; defaults to VERSION file)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Resolve version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          FILE_VER="$(tr -d ' \t\r\n' < VERSION)"
+          if ! [[ "$FILE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid VERSION file content: $FILE_VER" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="$REF_NAME"
+            if [[ "$TAG" != v* ]]; then
+              echo "Push tag ($TAG) must start with 'v'" >&2
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+          else
+            RAW="$(printf '%s' "$INPUT_VERSION" | tr -d ' \t\r\n')"
+            if [ -z "$RAW" ]; then
+              RAW="$FILE_VER"
+            fi
+            VERSION="${RAW#v}"
+            TAG="v${VERSION}"
+          fi
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release version format: $VERSION" >&2
+            exit 1
+          fi
+          if [ "$TAG" != "v${VERSION}" ] || [ "$VERSION" != "$FILE_VER" ]; then
+            echo "Tag ($TAG) / version ($VERSION) does not match VERSION file ($FILE_VER)" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests and sensor build check
+        run: |
+          python -m pip install -e . pytest
+          MEMLOG_OLLAMA_URL=http://127.0.0.1:9 pytest -q
+          zsh sensors/build.sh keychain menubar
+
+      - name: Package reproducible release artifacts
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/package-release.py \
+            --root . \
+            --out-dir dist \
+            --version "$VERSION" \
+            --repo "$REPO" \
+            --release-notes-url "https://github.com/${REPO}/releases/tag/${TAG}"
+          # 复核可重现性：再打一次到 dist-check，SHA-256 必须完全一致
+          python3 scripts/package-release.py \
+            --root . \
+            --out-dir dist-check \
+            --version "$VERSION" \
+            --repo "$REPO" \
+            --release-notes-url "https://github.com/${REPO}/releases/tag/${TAG}"
+          diff -u dist/SHA256SUMS.txt dist-check/SHA256SUMS.txt
+          rm -rf dist-check
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ASSET="dist/memlog-${VERSION}.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "$ASSET" \
+              dist/SHA256SUMS.txt \
+              dist/update-meta.json \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "$ASSET" \
+              dist/SHA256SUMS.txt \
+              dist/update-meta.json \
+              --title "memlog ${VERSION}" \
+              --generate-notes
+          fi

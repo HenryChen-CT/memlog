@@ -76,12 +76,24 @@ To limit collection to specific workspaces, set `[slack] workspaces = ["name or 
 
 ## Install
 
-### Let your agent install it (recommended)
+### Option 1: Official Release archive (recommended, supports one-click updates)
 
-1. Clone this repo and open Claude Code, Cursor, or Codex inside the repo directory.
+Download the latest `memlog-<version>.tar.gz` (which includes the verified `update-manifest.json`) from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases), verify it against `SHA256SUMS.txt`, and extract it into a **new standalone directory** (do not overwrite an existing installation directory):
+
+```bash
+tar -xzf memlog-<version>.tar.gz && cd memlog-<version>
+```
+
+> **Scope note**: If no Release has been published yet, or if you plan to modify the source code locally, use `git clone` below. Git checkouts are intentionally blocked from one-click auto-updates (to avoid leaving a permanently dirty working tree); update git checkouts with `git pull`.
+
+Once extracted, either let your agent install it or run the manual steps below:
+
+#### Let your agent install it (recommended)
+
+1. Open Claude Code, Cursor, or Codex inside the extracted release directory (or cloned repo).
 2. Tell it:
 
-   > This repo is memlog. Read `AGENTS.md` and install it on this Mac for me.
+   > This directory is memlog. Read `AGENTS.md` and install it on this Mac for me.
 
 3. It reads [AGENTS.md](AGENTS.md) and follows [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step, verifying each step itself (the guide is in Chinese; agents can follow it in any language). Wiring is handled by `memlog install` rather than hand-editing config files. The agent pauses whenever you need to act in person (Keychain "Always Allow", picking channels and backfill window, confirming hooks in Codex).
 
@@ -89,10 +101,11 @@ To limit collection to specific workspaces, set `[slack] workspaces = ["name or 
 
 The top row is what the agent runs; the bottom row is where it waits for you.
 
-### Manual install
+#### Manual install
 
 ```bash
-git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
+# Official Release archive (enables one-click updates): extract memlog-<version>.tar.gz and cd into it
+# If no Release exists yet or for source development: git clone https://github.com/HenryChen-CT/memlog.git && cd memlog
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar                 # build the Keychain reader and menu bar app
 .venv/bin/memlog source slack on                      # enable Slack (fresh installs only enable agent sessions by default: claude-session / cursor-session)
@@ -102,6 +115,14 @@ zsh sensors/build.sh keychain menubar                 # build the Keychain reade
 ```
 
 Wait a minute or two, tick the channels you want in `~/memlog-vault/memlog/白名单.md` (or in the menu bar panel's Whitelist tab), and run `.venv/bin/memlog doctor` — no ❌ means you're set. See [AGENT_INSTALL.md](AGENT_INSTALL.md) for history backfill, troubleshooting, and optional components (Jira, Ollama, Murmur, deja).
+
+### Safely migrating from a legacy or git install (without overwriting)
+
+If you previously installed from `git clone` or an older build without `update-manifest.json`, do not extract the new archive over your existing directory:
+
+1. Extract `memlog-<version>.tar.gz` into a **new standalone directory**, and copy any custom plugins (`plugins/<custom>/`) from your old directory if needed.
+2. Inside the new directory, create `.venv`, run `zsh sensors/build.sh keychain menubar`, `.venv/bin/memlog install-launchd`, and `.venv/bin/memlog install` (your database and settings in `~/Library/Application Support/memlog` and `~/memlog-vault` are preserved automatically).
+3. Run `.venv/bin/memlog doctor` to verify everything is healthy. Keep or remove the old directory once confirmed; future updates can then run via the menu bar gear menu ("Check for Updates") or `.venv/bin/memlog update`.
 
 ## Common commands
 
@@ -119,6 +140,7 @@ Wait a minute or two, tick the channels you want in `~/memlog-vault/memlog/白�
 | `memlog refs` / `events` / `conversations` / `read-state` / `refresh` | Ticket keys in a text, messages by filter, conversations, read positions, collect a round now (JSON, for other programs; see `memlog/feed.py`) |
 | `memlog usage` | Report MCP call counts, empty-search rate, and hook injections |
 | `memlog pause 1h` / `memlog resume` | Pause / resume all collection |
+| `memlog update check` / `apply` / `rollback` | Check, apply, or roll back official OSS one-click updates (backs up first; blocks on local modifications) |
 | `memlog forget …` | Permanently delete data for a source / conversation / time range |
 
 ## Optional sources & companion tools

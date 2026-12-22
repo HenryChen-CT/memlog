@@ -172,6 +172,11 @@ def main(argv=None) -> int:
     inst = sub.add_parser("install-launchd", help="安装并启动核心与传感器的 LaunchAgent")
     inst.add_argument("--only", nargs="+", help="只安装这些（如 com.memlog.daemon）")
     sub.add_parser("uninstall-launchd", help="停止并移除所有 LaunchAgent")
+    up = sub.add_parser("update", help="OSS 公开版一键更新（check / apply / rollback / notice）")
+    up.add_argument("action", nargs="?", default="check", choices=["check", "apply", "rollback", "notice"])
+    up.add_argument("--backup", help="rollback：指定备份目录路径（默认最近一份）")
+    up.add_argument("--dismiss", action="store_true", help="notice：关闭已读的更新完成提示")
+    up.add_argument("--json", action="store_true", help="以 JSON 输出结构化结果")
     args = p.parse_args(argv)
 
     if args.cmd == "run":
@@ -393,6 +398,9 @@ def main(argv=None) -> int:
         install_launchd(args.only)
     elif args.cmd == "uninstall-launchd":
         uninstall_launchd()
+    elif args.cmd == "update":
+        from memlog.updater_cli import run_update_cli
+        return run_update_cli(args)
     return 0
 
 
