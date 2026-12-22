@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420" role="img" aria-label="memlog architecture: Sources to Local Core to MCP/CLI to Agents and Apps">
+  <defs>
+    <marker id="arr-d" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8b949e"/>
+    </marker>
+    <marker id="arr-blue-d" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="978" height="418" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f0f6fc">Open Work-Memory Architecture</text>
+  <text x="28" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b949e">All collection, whitelist filtering, storage, and indexing run locally on macOS — zero background cloud LLM calls.</text>
+
+  <!-- Column 1: Data Sources -->
+  <g transform="translate(24, 72)">
+    <rect x="0" y="0" width="206" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.4" fill="#58a6ff">1 · DATA SOURCES</text>
+
+    <rect x="12" y="38" width="182" height="62" rx="8" fill="#12233b" stroke="#264873" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#79c0ff">AI Sessions (Default On)</text>
+    <text x="22" y="73" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">claude-session</text>
+    <text x="22" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">cursor · copilot-session</text>
+
+    <rect x="12" y="110" width="182" height="96" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="128" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">Built-in Plugins (Opt-in)</text>
+    <text x="22" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">slack   · chats &amp; DMs</text>
+    <text x="22" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">jira    · tickets (30d)</text>
+    <text x="22" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">murmur  · meetings</text>
+    <text x="22" y="194" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#8b949e">qqdb    · local DB (opt)</text>
+
+    <rect x="12" y="216" width="182" height="90" rx="8" fill="#1e1530" stroke="#6e40c9" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="22" y="235" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#d2a8ff">Custom Plugins (Open)</text>
+    <text x="22" y="253" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#e2d4ff">manifest.toml + script</text>
+    <text x="22" y="270" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">Prints JSONL to stdout.</text>
+    <text x="22" y="286" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">Email, notes, Linear, etc.</text>
+  </g>
+
+  <line x1="230" y1="232" x2="256" y2="232" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-d)"/>
+  <text x="243" y="220" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#8b949e">JSONL</text>
+
+  <!-- Column 2: memlog Local Core -->
+  <g transform="translate(262, 72)">
+    <rect x="0" y="0" width="246" height="320" rx="12" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.4" fill="#58a6ff">2 · MEMLOG LOCAL CORE</text>
+
+    <rect x="12" y="38" width="222" height="72" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">Scheduler &amp; Whitelist Gate</text>
+    <text x="22" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">• Poll + adaptive watch/probe</text>
+    <text x="22" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">• Per-channel allow/block + quiet hours</text>
+
+    <rect x="12" y="122" width="222" height="86" rx="8" fill="#0f291e" stroke="#238636" stroke-width="1.2"/>
+    <text x="22" y="140" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#56d364">Local SQLite Store</text>
+    <text x="22" y="158" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#7ee787">~/Library/Application Support/memlog</text>
+    <text x="22" y="176" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Events, people, ticket refs, read-state</text>
+    <text x="22" y="192" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Source-attributed raw records</text>
+
+    <rect x="12" y="220" width="222" height="86" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="238" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">Hybrid Search &amp; Menu Bar</text>
+    <text x="22" y="256" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">• Keyword + optional Ollama bge-m3</text>
+    <text x="22" y="272" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">• Native macOS tray, health &amp; pause</text>
+    <text x="22" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#58a6ff">0 background cloud LLM calls</text>
+  </g>
+
+  <line x1="508" y1="232" x2="534" y2="232" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-blue-d)"/>
+
+  <!-- Column 3: Open Interfaces -->
+  <g transform="translate(540, 72)">
+    <rect x="0" y="0" width="194" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.4" fill="#38bdf8">3 · INTERFACES</text>
+
+    <rect x="12" y="38" width="170" height="94" rx="8" fill="#0d2334" stroke="#1f6feb" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#79c0ff">MCP Server (stdio)</text>
+    <text x="22" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">search_memory</text>
+    <text x="22" y="89" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_person · get_topic</text>
+    <text x="22" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_day · get_messages</text>
+    <text x="22" y="119" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_unread · get_todo</text>
+
+    <rect x="12" y="144" width="170" height="62" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="162" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">Prompt Hooks</text>
+    <text x="22" y="179" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">Auto-inject ticket context</text>
+    <text x="22" y="194" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#79c0ff">e.g. PRJ-104</text>
+
+    <rect x="12" y="218" width="170" height="88" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="236" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">JSON CLI Feed</text>
+    <text x="22" y="254" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog search / topic</text>
+    <text x="22" y="269" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog events / person</text>
+    <text x="22" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog read-state</text>
+    <text x="22" y="299" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog glossary</text>
+  </g>
+
+  <line x1="734" y1="156" x2="760" y2="156" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-blue-d)"/>
+  <line x1="734" y1="306" x2="760" y2="306" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-d)"/>
+
+  <!-- Column 4: Agents & Upper-Layer Apps -->
+  <g transform="translate(766, 72)">
+    <rect x="0" y="0" width="190" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.4" fill="#3fb950">4 · AGENTS &amp; APPS</text>
+
+    <rect x="12" y="38" width="166" height="136" rx="8" fill="#0f291e" stroke="#238636" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#56d364">Any Agent (Shipped)</text>
+    <text x="22" y="76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3">• Claude Code</text>
+    <text x="22" y="94" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3">• Cursor</text>
+    <text x="22" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" fill="#e6edf3">• Codex</text>
+    <text x="22" y="130" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#8b949e">• Any MCP-capable client</text>
+    <text x="22" y="154" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">Retrieved snippets go to</text>
+    <text x="22" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">the active agent's model.</text>
+
+    <rect x="12" y="186" width="166" height="120" rx="8" fill="#271d0c" stroke="#9e6a03" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="22" y="204" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#e3b341">Build on Top</text>
+    <text x="22" y="224" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Daily / weekly digests</text>
+    <text x="22" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Unread &amp; reply triage</text>
+    <text x="22" y="260" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Meeting ASR glossary</text>
+    <text x="22" y="278" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" fill="#c9d1d9">• Custom scripts &amp; UIs</text>
+    <text x="22" y="296" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="9.5" fill="#8b949e">via JSON CLI / MCP</text>
+  </g>
+</svg>

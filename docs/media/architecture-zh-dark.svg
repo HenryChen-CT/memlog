@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420" role="img" aria-label="memlog 架构图：数据源到本机核心到 MCP/CLI 到 Agent 与上层应用">
+  <defs>
+    <marker id="arr-zd" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8b949e"/>
+    </marker>
+    <marker id="arr-blue-zd" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="978" height="418" rx="16" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+
+  <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#f0f6fc">开放工作记忆架构</text>
+  <text x="28" y="52" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" fill="#8b949e">采集、白名单过滤、存储与索引全部在 macOS 本机完成，后台不调用任何云端大模型。</text>
+
+  <!-- Column 1: 数据源 -->
+  <g transform="translate(24, 72)">
+    <rect x="0" y="0" width="206" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#58a6ff">1 · 数据源（插件）</text>
+
+    <rect x="12" y="38" width="182" height="62" rx="8" fill="#12233b" stroke="#264873" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#79c0ff">AI 开发会话（默认开启）</text>
+    <text x="22" y="73" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">claude-session</text>
+    <text x="22" y="88" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">cursor · copilot-session</text>
+
+    <rect x="12" y="110" width="182" height="96" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="128" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">内置插件（按需开启）</text>
+    <text x="22" y="146" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">slack   · 频道与私聊</text>
+    <text x="22" y="162" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">jira    · 近 30 天工单</text>
+    <text x="22" y="178" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#c9d1d9">murmur  · 会议录音</text>
+    <text x="22" y="194" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#8b949e">qqdb    · 本地库（自担风险）</text>
+
+    <rect x="12" y="216" width="182" height="90" rx="8" fill="#1e1530" stroke="#6e40c9" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="22" y="235" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#d2a8ff">自定义插件（开放扩展）</text>
+    <text x="22" y="253" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#e2d4ff">manifest.toml + 脚本</text>
+    <text x="22" y="270" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">向 stdout 输出 JSON 行</text>
+    <text x="22" y="286" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">邮件、笔记、内部系统等</text>
+  </g>
+
+  <line x1="230" y1="232" x2="256" y2="232" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-zd)"/>
+  <text x="243" y="220" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#8b949e">JSONL</text>
+
+  <!-- Column 2: 本机核心 -->
+  <g transform="translate(262, 72)">
+    <rect x="0" y="0" width="246" height="320" rx="12" fill="#161b22" stroke="#388bfd" stroke-width="1.6"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#58a6ff">2 · memlog 本机核心</text>
+
+    <rect x="12" y="38" width="222" height="72" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">自适应调度与白名单闸门</text>
+    <text x="22" y="74" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">• 定时轮询 + 本地 watch / 轻探测</text>
+    <text x="22" y="90" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">• 逐会话白名单 + 休息时间降频</text>
+
+    <rect x="12" y="122" width="222" height="86" rx="8" fill="#0f291e" stroke="#238636" stroke-width="1.2"/>
+    <text x="22" y="140" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#56d364">本机 SQLite 记忆库</text>
+    <text x="22" y="158" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#7ee787">~/Library/Application Support/memlog</text>
+    <text x="22" y="176" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 原文、人员归并、票号索引、已读位点</text>
+    <text x="22" y="192" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 每条带出处（来源·会话·人·时间）</text>
+
+    <rect x="12" y="220" width="222" height="86" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="238" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">混合检索与菜单栏</text>
+    <text x="22" y="256" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">• 关键词 + 可选本地 Ollama bge-m3</text>
+    <text x="22" y="272" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">• 原生 macOS 菜单栏、暂停与健康检查</text>
+    <text x="22" y="290" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" font-weight="600" fill="#58a6ff">后台零云端大模型调用</text>
+  </g>
+
+  <line x1="508" y1="232" x2="534" y2="232" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-blue-zd)"/>
+
+  <!-- Column 3: 开放接口 -->
+  <g transform="translate(540, 72)">
+    <rect x="0" y="0" width="194" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#38bdf8">3 · 开放接口</text>
+
+    <rect x="12" y="38" width="170" height="94" rx="8" fill="#0d2334" stroke="#1f6feb" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#79c0ff">MCP 服务（stdio）</text>
+    <text x="22" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">search_memory</text>
+    <text x="22" y="89" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_person · get_topic</text>
+    <text x="22" y="104" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_day · get_messages</text>
+    <text x="22" y="119" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">get_unread · get_todo</text>
+
+    <rect x="12" y="144" width="170" height="62" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="162" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">主动注入 Hook</text>
+    <text x="22" y="179" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">提到票号自动带出原文</text>
+    <text x="22" y="194" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#79c0ff">如 PRJ-104</text>
+
+    <rect x="12" y="218" width="170" height="88" rx="8" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+    <text x="22" y="236" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#f0f6fc">结构化 JSON CLI</text>
+    <text x="22" y="254" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog search / topic</text>
+    <text x="22" y="269" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog events / person</text>
+    <text x="22" y="284" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog read-state</text>
+    <text x="22" y="299" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#c9d1d9">memlog glossary</text>
+  </g>
+
+  <line x1="734" y1="156" x2="760" y2="156" stroke="#58a6ff" stroke-width="1.8" marker-end="url(#arr-blue-zd)"/>
+  <line x1="734" y1="306" x2="760" y2="306" stroke="#8b949e" stroke-width="1.8" marker-end="url(#arr-zd)"/>
+
+  <!-- Column 4: Agent 与应用 -->
+  <g transform="translate(766, 72)">
+    <rect x="0" y="0" width="190" height="320" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" font-weight="700" fill="#3fb950">4 · Agent 与上层应用</text>
+
+    <rect x="12" y="38" width="166" height="136" rx="8" fill="#0f291e" stroke="#238636" stroke-width="1"/>
+    <text x="22" y="56" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#56d364">任意 Agent（已交付）</text>
+    <text x="22" y="76" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" fill="#e6edf3">• Claude Code</text>
+    <text x="22" y="94" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" fill="#e6edf3">• Cursor</text>
+    <text x="22" y="112" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11" fill="#e6edf3">• Codex</text>
+    <text x="22" y="130" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#8b949e">• 其他支持 MCP 的客户端</text>
+    <text x="22" y="154" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="9.5" fill="#8b949e">仅查询命中的原文会随对话</text>
+    <text x="22" y="166" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="9.5" fill="#8b949e">发给当前使用的 Agent 模型。</text>
+
+    <rect x="12" y="186" width="166" height="120" rx="8" fill="#271d0c" stroke="#9e6a03" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="22" y="204" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" fill="#e3b341">可构建的上层应用</text>
+    <text x="22" y="224" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 日报 / 周报生成</text>
+    <text x="22" y="242" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 未读与待回复分诊</text>
+    <text x="22" y="260" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 会议转写术语表纠错</text>
+    <text x="22" y="278" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="10.5" fill="#c9d1d9">• 自定义脚本与个人助手</text>
+    <text x="22" y="296" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="9.5" fill="#8b949e">基于 JSON CLI / MCP</text>
+  </g>
+</svg>

@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 228" width="960" height="228" role="img" aria-label="memlog — Your work. Your memory. Any agent.">
+  <defs>
+    <linearGradient id="bg-l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#eef4ff"/>
+    </linearGradient>
+    <linearGradient id="accent-l" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="226" rx="16" fill="url(#bg-l)" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <path d="M 17 1 H 943 Q 959 1 959 17 V 34 H 1 V 17 Q 1 1 17 1 Z" fill="#ffffff" fill-opacity="0.82"/>
+  <line x1="1" y1="34" x2="959" y2="34" stroke="#e2e8f0" stroke-width="1"/>
+
+  <circle cx="24" cy="17.5" r="4.5" fill="#e2e8f0"/>
+  <circle cx="40" cy="17.5" r="4.5" fill="#e2e8f0"/>
+  <circle cx="56" cy="17.5" r="4.5" fill="#e2e8f0"/>
+  <text x="74" y="21.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#64748b">macOS Menu Bar · Local Memory Layer</text>
+
+  <g transform="translate(812, 9)">
+    <rect x="0" y="0" width="128" height="17" rx="8.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+    <circle cx="12" cy="8.5" r="3.5" fill="#10b981"/>
+    <text x="22" y="12" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5" font-weight="600" fill="#1e40af">memlog · local</text>
+  </g>
+
+  <g transform="translate(42, 64)">
+    <rect x="0" y="0" width="58" height="58" rx="14" fill="url(#accent-l)"/>
+    <rect x="13" y="14" width="32" height="7" rx="3.5" fill="#ffffff"/>
+    <rect x="13" y="25.5" width="24" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.88"/>
+    <rect x="13" y="37" width="17" height="7" rx="3.5" fill="#ffffff" fill-opacity="0.72"/>
+    <circle cx="40.5" cy="40.5" r="4.5" fill="#34d399"/>
+  </g>
+
+  <text x="118" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.5" fill="#0f172a">memlog</text>
+  <text x="232" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#2563eb">v0.3</text>
+
+  <text x="118" y="120" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" letter-spacing="-0.2" fill="#1e293b">Your work. Your memory. Any agent.</text>
+
+  <g transform="translate(42, 152)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">
+    <rect x="0" y="0" width="128" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="14" cy="14" r="3.5" fill="#10b981"/>
+    <text x="25" y="18" fill="#334155">Local-First SQLite</text>
+
+    <rect x="138" y="0" width="152" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="152" cy="14" r="3.5" fill="#2563eb"/>
+    <text x="163" y="18" fill="#334155">0 Background LLM</text>
+
+    <rect x="300" y="0" width="122" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="314" cy="14" r="3.5" fill="#0ea5e9"/>
+    <text x="325" y="18" fill="#334155">MCP &amp; JSON CLI</text>
+
+    <rect x="432" y="0" width="122" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="446" cy="14" r="3.5" fill="#8b5cf6"/>
+    <text x="457" y="18" fill="#334155">Open Plugins</text>
+  </g>
+
+  <g transform="translate(626, 52)">
+    <rect x="0" y="0" width="296" height="150" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+    <text x="16" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a">PRJ-104 · Staged Rollout</text>
+    <text x="242" y="24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#10b981">local</text>
+    <line x1="14" y1="34" x2="282" y2="34" stroke="#e2e8f0" stroke-width="1"/>
+
+    <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">
+      <circle cx="22" cy="54" r="3.5" fill="#8b5cf6"/>
+      <text x="34" y="58" fill="#1e293b">murmur · 15:37</text>
+      <text x="148" y="58" fill="#64748b">10% -&gt; 50%, full next</text>
+
+      <circle cx="22" cy="78" r="3.5" fill="#2563eb"/>
+      <text x="34" y="82" fill="#1e293b">cursor · 16:17</text>
+      <text x="148" y="82" fill="#64748b">sliding burst + tests</text>
+
+      <circle cx="22" cy="102" r="3.5" fill="#10b981"/>
+      <text x="34" y="106" fill="#1e293b">jira   · 16:37</text>
+      <text x="148" y="106" fill="#64748b">800 RPS passed, OK</text>
+
+      <circle cx="22" cy="126" r="3.5" fill="#0ea5e9"/>
+      <text x="34" y="130" fill="#1e293b">slack  · 16:46</text>
+      <text x="148" y="130" fill="#64748b">10% ok, ready for 50%</text>
+    </g>
+  </g>
+</svg>
