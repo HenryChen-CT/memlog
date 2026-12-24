@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from memlog import adaptive, paths, settings
+from memlog.fsutil import replace_file
 from memlog.notify import notify as system_notify
 from memlog.plugin import PARTIAL_ERROR_MSG, Manifest
 from memlog.store import Store
@@ -175,7 +176,7 @@ class Health:
             f.parent.mkdir(parents=True, exist_ok=True)
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(f)
+            replace_file(tmp, f)
 
     def pending_people(self) -> int:
         """待确认的账号数。要把 QQ 的事件过一遍（库的大半），而建议一小时才更新一次：十分钟算一次就够，

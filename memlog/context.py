@@ -7,6 +7,8 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from memlog.fsutil import replace_file
+
 SOURCE_LABELS = {
     "slack": "Slack", "qq": "QQ", "qqdb": "QQ", "wechat": "微信",
     "claude-session": "session", "cursor-session": "Cursor", "copilot-session": "Copilot",
@@ -131,7 +133,7 @@ def _save_disk_index(path: Path | None, data: dict) -> None:
         try:
             os.write(fd, raw)
             os.close(fd)
-            os.replace(tmp, path)
+            replace_file(tmp, path)
         except Exception:
             try:
                 os.close(fd)

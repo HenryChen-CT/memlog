@@ -15,7 +15,9 @@ import ipaddress
 import json
 import secrets
 import signal
+import socket
 import sqlite3
+import sys
 import threading
 import urllib.parse
 import webbrowser
@@ -373,12 +375,18 @@ def build_settings_payload() -> dict:
 
 
 class WebUIServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # Windows 的 SO_REUSEADDR 允许两个进程同时绑定同一端口（请求随机落到其中一个），端口顺延就失效了
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
     def __init__(self, server_address, handler_cls, *, token: str | None = None):
         self.csrf_token = token or secrets.token_urlsafe(32)
         super().__init__(server_address, handler_cls)
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def make_handler():
@@ -453,7 +461,9 @@ def make_handler():
             if length == 0:
                 return {}
             try:
-                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                raw = self.rfile.read(length)
+                self._body_read = True
+                data = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_json"})
                 return None
@@ -555,7 +565,25 @@ def make_handler():
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
+        def _discard_unread_body(self) -> None:
+            """没读请求体就拒绝时，先半关闭再把剩下的读掉：带着未读数据直接关连接，Windows 会发 RST，
+            客户端收到的是 WinError 10053 而不是 403。读多少、等多久都有上限。"""
+            try:
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(0.5)
+                left = 4 * MAX_BODY_BYTES
+                while left > 0:
+                    chunk = self.connection.recv(65536)
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
+
         def do_POST(self) -> None:  # noqa: N802
+            self._body_read = (self.headers.get("Content-Length") or "0").strip() == "0" \
+                and not self.headers.get("Transfer-Encoding")
             try:
                 self._handle_post()
             except Exception as e:
@@ -563,6 +591,8 @@ def make_handler():
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"})
                 except OSError:
                     pass
+            if not self._body_read:
+                self._discard_unread_body()
 
         def _handle_post(self) -> None:
             if not self._check_write_auth():

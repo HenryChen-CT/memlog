@@ -160,7 +160,8 @@ cd "$REPO"
 .venv\Scripts\memlog ui                # 可选：打开本地 Web 控制台（默认 127.0.0.1:18421）
 ```
 
-- `memlog install-service` 在 macOS 上等价于配置 LaunchAgent，在 Windows 上配置计划任务。
+- `memlog install-service` 在 macOS 上等价于配置 LaunchAgent，在 Windows 上配置计划任务（当前用户登录时自动启动，不需要管理员；装完立即在后台运行，不弹窗口）。
+- 失败时（Windows）：看 `$DATA\logs\core.log` 最后 50 行；重新运行一次 `install-service` 会先停掉旧的再启动。
 - 不想注册计划任务时，也可以在前台直接运行 `.venv\Scripts\memlog run`。
 - 卸载后台服务：macOS 用 `memlog uninstall-launchd` 或 `memlog uninstall-service`；Windows 用 `memlog uninstall-service`。
 - 验证：`.venv\Scripts\memlog doctor` 不报 ❌，访问 `http://127.0.0.1:18421` 可打开本地 Web 控制台（`--port` 指定端口，`--no-open` 不自动拉起浏览器）。
@@ -352,6 +353,19 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 - 验证：`.venv/bin/memlog doctor` 里「QQ 数据库 key」是 ✅；`once qqdb` 不报 key / 解密错误。第一次读 key 如果钥匙串弹窗，让用户点「始终允许」。
 - 回填范围用 `$DATA/config.toml` 的 `[qqdb] backfill_days`。
 - 失败时：`file is not a database` 多半是解密参数和用户的 QQ 版本对不上，或 key 不对——让用户对照 `plugins/qqdb/db.py` 自己调；需要重抓就重新运行 `get_key.py`。
+
+## Windows：Slack 凭据
+
+Windows 上不会自动读取 Slack 桌面端的登录信息，要用户自己提供。token 不要让用户贴在对话里：**【用户操作】** 请用户自己在 `$DATA\config.toml` 里填，或者设置环境变量 `MEMLOG_SLACK_COOKIE` / `MEMLOG_SLACK_TOKENS`：
+
+```toml
+[slack]
+cookie = "xoxd-..."
+tokens = ["xoxc-..."]     # 每个 workspace 一个
+```
+
+- 验证：`.venv\Scripts\memlog source slack on`，再 `.venv\Scripts\memlog once slack`，输出里有 `'outcome': 'ok'`。
+- 失败时：`doctor` 里显示「Slack 登录失效」就是凭据过期了，请用户更新。
 
 ## 可选：只采部分 Slack workspace
 

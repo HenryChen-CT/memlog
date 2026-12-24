@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from memlog import paths, settings
+from memlog.fsutil import replace_file
 
 PROTOCOL_VERSION = "2"
 
@@ -541,7 +542,7 @@ def record_metric(
                 lines = lines[-METRICS_MAX_LINES:]
             tmp = f.with_suffix(".jsonl.tmp")
             tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            os.replace(tmp, f)
+            replace_file(tmp, f)
         except OSError:
             pass
     return entry

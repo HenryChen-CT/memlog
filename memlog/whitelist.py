@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from memlog import paths, settings
+from memlog.fsutil import replace_file
 from memlog.related import is_dm
 from memlog.store import Store, now
 
@@ -216,7 +217,7 @@ class Whitelist:
         if not state_file.exists() or state_file.read_text(encoding="utf-8") != menu_text:
             tmp = state_file.with_suffix(".tmp")
             tmp.write_text(menu_text, encoding="utf-8")
-            tmp.replace(state_file)
+            replace_file(tmp, state_file)
 
         content = "\n".join(lines)
         f = self._file()
@@ -224,5 +225,5 @@ class Whitelist:
         if not f.exists() or f.read_text(encoding="utf-8") != content:   # 内容没变就不写，避免无谓落盘和文件监听抖动
             tmp = f.with_suffix(".tmp")
             tmp.write_text(content, encoding="utf-8")
-            tmp.replace(f)
+            replace_file(tmp, f)
 

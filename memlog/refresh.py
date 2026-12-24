@@ -15,26 +15,16 @@
 import json
 import os
 import signal
+import sys
 import time
 import uuid
 
 from memlog import paths
 from memlog.adaptive import MAX_HINT_TARGETS, sanitize_reason
+from memlog.fsutil import replace_file, unlink_file
 
 POLL_EVERY = 0.5
 HEARTBEAT_STALE = 30   # 心跳超过这么多秒没更新，就当核心没在运行或卡住了
-
-
-def _atomic_replace(tmp, path, retries: int = 5, delay: float = 0.02) -> None:
-    """原子替换文件；Windows 下目标文件短时被其他进程占用时短暂重试。"""
-    for attempt in range(retries):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt + 1 >= retries:
-                raise
-            time.sleep(delay * (attempt + 1))
 
 
 def _dir():
@@ -69,9 +59,9 @@ def request(name: str, quick: bool = False) -> str:
     """
     rid = (QUICK_PREFIX if quick else "") + uuid.uuid4().hex
     path = _request_path(name, quick=quick)
-    tmp = path.with_suffix(".request.tmp")
+    tmp = path.with_name(f"{path.name}.{rid}.tmp")      # 几个进程同时请求时不共用临时文件
     tmp.write_text(rid, encoding="utf-8")
-    _atomic_replace(tmp, path)
+    replace_file(tmp, path)
     nudge()
     return rid
 
@@ -103,7 +93,7 @@ def hint(name: str, targets: list[str] | None = None, reason: str = "hint",
     path = _hints_dir() / f"{name}.{hid}.hint.json"
     tmp = path.with_suffix(".hint.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    _atomic_replace(tmp, path)
+    replace_file(tmp, path)
     nudge()
     return hid
 
@@ -168,8 +158,8 @@ def claim(name: str) -> str | None:
         path = _request_path(name, quick=quick)
         try:
             rid = path.read_text(encoding="utf-8").strip()
-            path.unlink()
-        except FileNotFoundError:
+            unlink_file(path)
+        except (FileNotFoundError, PermissionError):     # Windows 上正被别的进程占着：留给下一次 tick
             continue
         if rid:
             return rid
@@ -187,7 +177,12 @@ def beat(running: list[str], clock=time.time, wake: bool = False, housekeeping: 
     tmp.write_text(json.dumps({"at": clock(), "running": sorted(running), "pid": os.getpid(),
                                "wake": wake, "housekeeping": bool(housekeeping)}),
                    encoding="utf-8")
-    _atomic_replace(tmp, path)
+    try:
+        replace_file(tmp, path)
+    except PermissionError:
+        if sys.platform != "win32":
+            raise
+        # 心跳文件一直被占着（杀毒软件扫描等）：少写一次没关系，下一秒再写，不能让核心退出
 
 
 def core_state(name: str, clock=time.time) -> tuple[str, float | None]:
@@ -208,7 +203,7 @@ def finish(name: str, rid: str, result: dict) -> None:
     tmp = path.with_suffix(".done.tmp")
     tmp.write_text(json.dumps({"request": rid, "finished_at": time.time(), **result}, ensure_ascii=False),
                    encoding="utf-8")
-    _atomic_replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.sleep,

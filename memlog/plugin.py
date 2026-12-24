@@ -11,6 +11,7 @@ from pathlib import Path
 
 from memlog import adaptive, paths, related, settings
 from memlog.events import EventError, parse_event
+from memlog.fsutil import no_window
 from memlog.store import Store, now
 from memlog.whitelist import Whitelist
 
@@ -42,10 +43,18 @@ class Manifest:
     adaptive: dict = field(default_factory=dict)       # 可选 [adaptive] 策略参数（防抖、局部轮最小间隔、小时配额、超时）
 
 
+def _python() -> str:
+    """跑插件用的解释器。Windows 后台核心由 pythonw.exe 启动，插件仍用 python.exe（要有标准输出）。"""
+    exe = Path(sys.executable)
+    if sys.platform == "win32" and exe.name.lower() == "pythonw.exe":
+        return str(exe.with_name("python.exe"))
+    return sys.executable
+
+
 def load_manifest(plugin_dir: Path) -> Manifest:
     plugin_dir = Path(plugin_dir)
     raw = tomllib.loads((plugin_dir / "manifest.toml").read_text(encoding="utf-8"))
-    command = [sys.executable if c == "{python}" else c.replace("{repo}", str(paths.REPO)) for c in raw["command"]]
+    command = [_python() if c == "{python}" else c.replace("{repo}", str(paths.REPO)) for c in raw["command"]]
     if raw["kind"] not in ("poll", "stream"):
         raise ValueError(f"{plugin_dir}: kind must be poll or stream")
     raw_caps = raw.get("capabilities", [])
@@ -345,7 +354,7 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
             env.pop("MEMLOG_QUICK", None)
         proc = subprocess.Popen(
             command, cwd=m.dir, env=env, stdout=subprocess.PIPE, stderr=log,
-            text=True, encoding="utf-8", errors="replace",
+            text=True, encoding="utf-8", errors="replace", **no_window(),
         )
         try:
             out, _ = proc.communicate(timeout=timeout)

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from memlog import paths
+from memlog.fsutil import replace_file
 
 SLEEP_GAP = 60          # 墙钟比 monotonic 多走这么多秒，算睡过一次
 WAKE_GRACE = 20 * 60    # 醒来后这么久之内不报「没有成功」：11-02 完全醒来后 Slack 16 分钟追上
@@ -138,7 +139,7 @@ class WakeWatch:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, target)
+            replace_file(tmp, target)
         except OSError:
             pass
 

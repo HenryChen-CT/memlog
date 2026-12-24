@@ -8,6 +8,7 @@ import re
 
 from memlog import paths
 from memlog.filters import SESSION_SOURCES
+from memlog.fsutil import replace_file
 
 # 只有 agent session 和 memlog 绑定：装上就采。其余来源（Slack、Jira、QQ…）都要用户自己打开，
 # 不装、不开都不影响别的功能（2026-12-09 用户定）。见 adopt_sources。
@@ -96,7 +97,7 @@ def _write(data: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(f)
+    replace_file(tmp, f)
 
 
 def source_enabled(name: str) -> bool:

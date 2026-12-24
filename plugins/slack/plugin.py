@@ -47,8 +47,9 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I 模式不会自动加入脚本目录
-from images import SlackImageProcessor  # noqa: E402
+from images import SlackImageProcessor  # noqa: E402  会把仓库根目录加进 sys.path
 from slack_api import AuthError, NoWorkspace, RateLimited, call, d_cookie, download_file, workspace_tokens  # noqa: E402
+from memlog.fsutil import replace_file  # noqa: E402
 
 THREAD_LOOKBACK_DAYS = 7
 CANDIDATE_HOURS = 48        # 0 回复的候选父消息（我发的 / @我 / DM）保留多久等待首条回复
@@ -287,7 +288,7 @@ def configured_workspaces() -> list[str] | None:
         from memlog import paths
         home = paths.home()
     try:
-        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("slack", {}).get("workspaces")
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig")).get("slack", {}).get("workspaces")
     except (OSError, ValueError):
         return None
     return [str(x) for x in value] if value else None
@@ -353,7 +354,7 @@ def save_users_cache(users: dict[str, str]) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({k: v for k, v in users.items() if v and v != k}, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 # 取 token 要抓 Slack 网页，实测 9.5 秒（2026-11-04），占一轮 45 秒的约四分之一。token 缓存在
@@ -390,7 +391,7 @@ def store_tokens(only, tokens: list[str]) -> None:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump({"only": sorted(only or []), "tokens": tokens}, f)
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def tokens_valid(tokens: list[str], cookie: str) -> bool:
@@ -444,7 +445,7 @@ def configured_backfill_days() -> float:
         from memlog import paths
         home = paths.home()
     try:
-        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("slack", {}).get("backfill_days")
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8-sig")).get("slack", {}).get("backfill_days")
     except (OSError, ValueError):
         return 0.0
     try:
@@ -1087,6 +1088,15 @@ def main():
     except StaleToken as e:           # 快速轮没验证缓存的 token：报错退出，完整轮会重新取
         emit({"type": "error", "message": str(e)})
         sys.exit(1)
+    except RuntimeError as e:         # 手工填的 token / cookie（Windows）过期时说清原因，不要只剩 exit 1
+        code = str(e).rsplit(": ", 1)[-1]
+        if code not in AUTH_ERRORS:
+            raise
+        emit({"type": "error", "message": f"Slack 登录失效（{code}）：请更新 cookie / token"})
+        sys.exit(1)
+
+
+AUTH_ERRORS = {"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"}
 
 
 class StaleToken(Exception):
@@ -1131,7 +1141,7 @@ def save_adaptive_state(state: dict) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def _ws_entry(state: dict, ws_key: str) -> dict:

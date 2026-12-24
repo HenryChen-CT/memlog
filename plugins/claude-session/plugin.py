@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from memlog.fsutil import long_path   # noqa: E402
 from memlog.filters import session_project_excluded as excluded   # noqa: E402  开发 memlog 的会话不进索引
 
 ROOT = os.environ.get("MEMLOG_CLAUDE_ROOT") or os.path.expanduser("~/.claude/projects")
@@ -237,6 +238,28 @@ def to_event(o, project):
     }
 
 
+def session_files(root: str) -> list[str]:
+    """<root>/<项目>/<会话>.jsonl，只取一层，自动跳过 subagent 子目录。
+
+    Windows 上路径常超过 260 个字符（项目目录名就是整个工作目录），逐层列目录都要用长路径写法；
+    返回的仍是普通路径，游标里的键不受影响。"""
+    if sys.platform != "win32":
+        return glob.glob(f"{root}/*/*.jsonl")
+    out = []
+    try:
+        projects = sorted(e.name for e in os.scandir(long_path(root)) if e.is_dir())
+    except OSError:
+        return out
+    for project in projects:
+        folder = os.path.join(root, project)
+        try:
+            out += sorted(os.path.join(folder, e.name) for e in os.scandir(long_path(folder))
+                          if e.name.endswith(".jsonl") and e.is_file())
+        except OSError:
+            continue
+    return out
+
+
 def main():
     for _stream in (sys.stdout, sys.stderr):
         if hasattr(_stream, "reconfigure"):
@@ -249,14 +272,18 @@ def main():
     pending = cursor.get("pending") or {}         # 文件 → 还没挂到回复上的动作
     cutoff = time.time() - BACKFILL_DAYS * 86400
     reported_units = set()
-    for path in glob.glob(f"{ROOT}/*/*.jsonl"):          # 只取一层，自动跳过 subagent 子目录
+    for path in session_files(os.path.normpath(ROOT)):
         if excluded(os.path.basename(os.path.dirname(path))):
             continue
-        size = os.path.getsize(path)
+        real = long_path(path)
+        try:
+            size, mtime = os.path.getsize(real), os.path.getmtime(real)
+        except OSError:                                  # 刚被删掉：跳过这一个，不能让整个来源失败
+            continue
         start = offsets.get(path)
         first_read = start is None
         if first_read:
-            if os.path.getmtime(path) < cutoff:          # 首次运行不回填太早的文件
+            if mtime < cutoff:          # 首次运行不回填太早的文件
                 offsets[path] = size
                 continue
             start = 0
@@ -264,9 +291,12 @@ def main():
             start = 0
         if size == start:
             continue
-        with open(path, "rb") as f:
-            f.seek(start)
-            data = f.read()
+        try:
+            with open(real, "rb") as f:
+                f.seek(start)
+                data = f.read()
+        except OSError:
+            continue
         end = data.rfind(b"\n") + 1                      # 只处理到最后一个完整行
         project = os.path.basename(os.path.dirname(path))
         for raw in data[:end].splitlines():

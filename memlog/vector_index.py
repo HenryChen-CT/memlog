@@ -17,9 +17,10 @@
 """
 import json
 import os
+import re
 import sqlite3
 import sys
-import time
+import uuid
 from contextlib import contextmanager
 
 try:
@@ -35,18 +36,7 @@ except ImportError:
 import numpy as np
 
 from memlog import paths
-
-
-def _replace_file(tmp, path, retries: int = 5, delay: float = 0.02) -> None:
-    """原子替换文件；Windows 下目标文件短时被其他句柄占用时短暂重试。"""
-    for attempt in range(retries):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt + 1 >= retries:
-                raise
-            time.sleep(delay * (attempt + 1))
+from memlog.fsutil import replace_file
 
 
 @contextmanager
@@ -117,6 +107,24 @@ class VectorIndex:
         self.meta_path = self.dir / f"{model}.json"
         self.lock_path = self.dir / f"{model}.lock"
 
+    def _use_files(self, meta: dict | None) -> None:
+        """数据文件平时用固定名字；Windows 上重建时旧文件被别的进程映射着，会换成带后缀的新名字（记在 .json 的 gen）。"""
+        gen = (meta or {}).get("gen")
+        stem = f"{self.model}.{gen}" if gen else self.model
+        self.vec_path, self.ids_path = self.dir / f"{stem}.vec", self.dir / f"{stem}.ids"
+
+    def _drop_old_files(self) -> None:
+        """清掉不再用的数据文件；还被别的进程映射着的删不掉，留给下次重建。"""
+        for suffix in (".vec", ".ids"):
+            for old in self.dir.glob(f"{self.model}*{suffix}"):
+                gen = old.name[len(self.model):-len(suffix)]
+                if old in (self.vec_path, self.ids_path) or (gen and not re.fullmatch(r"\.g[0-9a-f]{8}", gen)):
+                    continue
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+
     # ---------- 写 ----------
 
     def _meta(self) -> dict | None:
@@ -124,6 +132,7 @@ class VectorIndex:
             meta = json.loads(self.meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        self._use_files(meta)
         rows = meta.get("count", 0)
         dim = meta.get("dim") or 0
         try:
@@ -137,7 +146,7 @@ class VectorIndex:
     def _write_meta(self, meta: dict) -> None:
         tmp = self.meta_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(meta), encoding="utf-8")
-        _replace_file(tmp, self.meta_path)
+        replace_file(tmp, self.meta_path)
 
     def _select(self, after_seq: int | None):
         """读变更：after_seq=None 时读全部（重建），否则读水位之后的。返回 (新水位, [(seq, erow, blob)])。"""
@@ -180,11 +189,29 @@ class VectorIndex:
         vec, ids, n = self._pack(rows, dim) if rows else (b"", b"", 0)
         # Windows 下已打开的 memmap 会阻止 os.replace 覆盖目标文件：先释放并 close 本进程缓存
         _close_cached((str(self.dir), self.model))
+        meta = {"model": self.model, "dim": dim, "count": n, "watermark": top}
+        self._use_files(None)
+        tmps = []
         for path, data in ((self.vec_path, vec), (self.ids_path, ids)):
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_bytes(data)
-            _replace_file(tmp, path)
-        self._write_meta({"model": self.model, "dim": dim, "count": n, "watermark": top})
+            tmps.append(tmp)
+        try:
+            for tmp, path in zip(tmps, (self.vec_path, self.ids_path)):
+                replace_file(tmp, path)
+        except PermissionError:
+            if sys.platform != "win32":
+                raise
+            # 别的进程（MCP 服务）映射着旧文件时一直替换不了，重试也没用：换个名字，读的一方按 .json 找新文件
+            meta["gen"] = f"g{uuid.uuid4().hex[:8]}"
+            self._use_files(meta)
+            self.vec_path.write_bytes(vec)
+            self.ids_path.write_bytes(ids)
+            for tmp in tmps:
+                tmp.unlink(missing_ok=True)
+        self._write_meta(meta)
+        if sys.platform == "win32":
+            self._drop_old_files()
         # 只读连接或库正被写锁占用时跳过清理日志，留给下次可写连接顺手清
         if not self.db.execute("pragma query_only").fetchone()[0]:
             try:

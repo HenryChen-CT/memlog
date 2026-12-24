@@ -16,6 +16,7 @@ import subprocess
 from datetime import datetime, timezone
 
 from memlog import paths
+from memlog.fsutil import replace_file
 
 BUNDLES = {"qqdb": "com.tencent.qq"}       # 来源 → 应用
 LSAPPINFO = "/usr/bin/lsappinfo"
@@ -68,7 +69,7 @@ def sample(source: str, now: datetime | None = None, read=None) -> dict | None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(f)
+    replace_file(tmp, f)
     return state
 
 

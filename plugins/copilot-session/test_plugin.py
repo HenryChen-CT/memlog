@@ -621,3 +621,35 @@ def test_large_cursor_spills_to_state_file_keeping_env_small(tmp_path):
     assert len(state_files) <= mod.MAX_STATE_FILES
     assert Path(cur["state_file"]).is_file()
 
+
+def test_vscode_jsonl_change_log_is_replayed(tmp_path):
+    """新版 VS Code 把会话存成增量日志（.jsonl）：首行是初始状态，之后每行一个改动。"""
+    vsc_root = tmp_path / "vscode"
+    env = {"MEMLOG_COPILOT_CLI_DIR": str(tmp_path / "no-cli"), "MEMLOG_COPILOT_VSCODE_USER_DIR": str(vsc_root),
+           "MEMLOG_BACKFILL_DAYS": "1"}
+
+    def request(rid, text, response):
+        return {"requestId": rid, "timestamp": _ms(-1), "message": {"text": text}, "response": response}
+
+    old = {"sessionId": "s-log", "responderUsername": "GitHub Copilot", "requests": [request("r0", "旧文件里的提问", [])]}
+    _write_vscode_session(vsc_root, ws_id="ws1", folder_uri="file:///c%3A/work/demo-app", filename="s-log.json", payload=old)
+    log = vsc_root / "workspaceStorage" / "ws1" / "chatSessions" / "s-log.jsonl"
+    lines = [
+        {"kind": 0, "v": {"sessionId": "s-log", "responderUsername": "", "requests": []}},
+        {"kind": 1, "k": ["responderUsername"], "v": "GitHub Copilot"},
+        {"kind": 2, "k": ["requests"], "v": [request("r1", "虚构提问一", [])]},
+        {"kind": 2, "k": ["requests", 0, "response"], "v": [{"value": "草稿"}]},
+        {"kind": 2, "k": ["requests", 0, "response"], "i": 0, "v": [{"value": "虚构回答一"}]},
+        {"kind": 1, "k": ["no", "such", "path"], "v": 1},
+        {"kind": 3, "k": ["pendingRequests"]},
+    ]
+    text = "\n".join(json.dumps(x, ensure_ascii=False) for x in lines) + "\n"
+    log.write_text(text + '{"kind": 2, "k": ["requ', encoding="utf-8")          # 最后一行正写到一半
+    events, convs, cursor, errs = _run_plugin(env)
+    assert errs == [] and [e["text"] for e in events] == ["虚构提问一", "虚构回答一"]    # 有 .jsonl 时不再读旧的 .json
+    assert convs[0]["id"] == "C:\\work\\demo-app"          # 盘符大小写、斜杠统一
+
+    more = {"kind": 2, "k": ["requests"], "v": [request("r2", "虚构提问二", [{"value": "虚构回答二"}])]}
+    log.write_text(text + json.dumps(more, ensure_ascii=False) + "\n", encoding="utf-8")
+    events, _, _, _ = _run_plugin(env, cursor)
+    assert [e["text"] for e in events] == ["虚构提问二", "虚构回答二"]

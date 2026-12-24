@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from memlog import paths
 from memlog.events import Event
+from memlog.fsutil import replace_file
 from memlog.bigram import ensure_bigram, index_row as bigram_index_row
 from memlog.index import ensure_index
 from memlog.vector import ensure_vector
@@ -105,7 +106,7 @@ def _safe_unlink_slack_images(local_paths: list[str], state_dir) -> int:
                 try:
                     os.write(fd, raw_out)
                     os.close(fd)
-                    os.replace(tmp, idx)
+                    replace_file(tmp, idx)
                 except Exception:
                     try:
                         os.close(fd)

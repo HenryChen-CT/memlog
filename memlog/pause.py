@@ -3,6 +3,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from memlog import paths
+from memlog.fsutil import replace_file
 
 
 def path():
@@ -15,7 +16,7 @@ def start(minutes: int | None, now: datetime | None = None) -> dict:
     path().parent.mkdir(parents=True, exist_ok=True)
     tmp = path().with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
-    tmp.replace(path())
+    replace_file(tmp, path())
     return data
 
 

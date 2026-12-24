@@ -19,7 +19,8 @@ DEFAULTS = {
 
 def load() -> dict:
     f = paths.home() / "config.toml"
-    raw = tomllib.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    # utf-8-sig：Windows 记事本和 PowerShell 5.1 存的 UTF-8 可能带 BOM，tomllib 不认
+    raw = tomllib.loads(f.read_text(encoding="utf-8-sig")) if f.exists() else {}
     cfg = {k: dict(v) for k, v in DEFAULTS.items()}
     for k, v in raw.items():
         if isinstance(v, dict):

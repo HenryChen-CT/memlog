@@ -21,12 +21,15 @@
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from memlog.fsutil import replace_file
 
 NAME = "memlog"
 HOOK_MARK = "memlog.hook"
@@ -79,11 +82,35 @@ def targets(env=None, home: Path | None = None) -> dict[str, Target]:
     }
 
 
+def _short_path(value: str) -> str:
+    """Windows 8.3 短路径（没有空格）；文件不存在或该盘关掉了短文件名时原样返回。"""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(value, buf, len(buf))
+    except (AttributeError, OSError, ValueError):
+        return value
+    return buf.value if 0 < n < len(buf) else value
+
+
 def _quote_cmd_arg(value: str) -> str:
+    """hook 命令里的程序路径。
+
+    Windows 上同一条命令可能由 Git Bash（Claude Code 默认）、PowerShell 或 cmd 执行：
+    不加引号的反斜杠会被 bash 吃掉，加了引号的程序路径 PowerShell 又当成字符串。不带空格的正斜杠路径
+    三种都认，所以带空格时先换成 8.3 短路径；换不了才加引号（bash / cmd 可用）。
+    """
     if sys.platform == "win32":
-        import subprocess
-        return subprocess.list2cmdline([value])
+        if " " in value:
+            value = _short_path(value)
+        value = value.replace("\\", "/")
+        return f'"{value}"' if re.search(r"[^\w:/.~-]", value) else value
     return shlex.quote(value)
+
+
+def _is_absolute(command: str) -> bool:
+    """Python 3.13 起 Windows 的 isabs 不认没有盘符的 ``/opt/…``，这里仍当绝对路径检查在不在。"""
+    return os.path.isabs(command) or command.startswith(("/", "\\"))
 
 
 def memlog_bin() -> str:
@@ -101,7 +128,7 @@ def hook_command(sub: str, python: str | None = None) -> str:
 
 def _read_json(path: Path) -> dict:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
     except OSError as e:
@@ -127,7 +154,7 @@ def _write(path: Path, text: str, backup: bool = True) -> None:
     tmp.write_text(text, encoding="utf-8")
     if path.exists():
         shutil.copymode(path, tmp)          # 有的配置文件是 0600
-    os.replace(tmp, path)
+    replace_file(tmp, path)
 
 
 def _write_json(path: Path, data: dict, backup: bool = True) -> None:
@@ -186,7 +213,7 @@ TOML_HEADER = f"[mcp_servers.{NAME}]"
 
 def _read_text(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return ""
     except OSError as e:
@@ -372,7 +399,7 @@ def status(agent: str, env=None, home: Path | None = None) -> Status:
         st.notes.append(str(e))
     if entry is not None:
         command = str(entry.get("command") or "")
-        st.mcp = "ok" if not os.path.isabs(command) or os.path.exists(command) else "stale"
+        st.mcp = "ok" if not _is_absolute(command) or os.path.exists(command) else "stale"
         if st.mcp == "stale":
             st.notes.append(f"登记的程序不在了：{command}")
     try:
