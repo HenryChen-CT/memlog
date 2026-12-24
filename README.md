@@ -67,9 +67,9 @@ tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 
 > 需要源码开发或尚未发布对应 Release 时，可用 `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`。**`git` 检出目录会被一键更新器主动拦截**，请直接用 `git pull` 更新。
 
-**让你的 Agent 自动安装（推荐）**：在解压后的目录里打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
+**让你的 Agent 自动安装（推荐）**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
 
-> 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
+> https://github.com/HenryChen-CT/memlog 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
 
 Agent 会按 [AGENTS.md](AGENTS.md) 与 [AGENT_INSTALL.md](AGENT_INSTALL.md) 逐步安装并自检，通过 `memlog install` 自动接线（不手改配置文件），遇到钥匙串授权、选择白名单等需要你本人操作的步骤会停下来等你（流程图见 [docs/diagrams/install.svg](docs/diagrams/install.svg)）。
 
@@ -88,9 +88,9 @@ zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生
 
 Windows 通过源码安装并配合 `git pull` 升级，支持核心后台计划任务、MCP、CLI、本地 Web 控制台（`memlog ui`）以及 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源。
 
-**让你的 Agent 自动安装**：在克隆后的目录里打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
+**让你的 Agent 自动安装**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
 
-> 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
+> https://github.com/HenryChen-CT/memlog 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
 
 **或手动安装（PowerShell）**：
 
