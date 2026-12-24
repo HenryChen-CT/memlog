@@ -356,7 +356,13 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 
 ## Windows：Slack 凭据
 
-Windows 上不会自动读取 Slack 桌面端的登录信息，要用户自己提供。token 不要让用户贴在对话里：**【用户操作】** 请用户自己在 `$DATA\config.toml` 里填，或者设置环境变量 `MEMLOG_SLACK_COOKIE` / `MEMLOG_SLACK_TOKENS`：
+和 macOS 一样读 Slack 桌面端保存在本机的登录 cookie（用 Windows DPAPI 解密，不弹窗）。区别是 Slack 运行时会独占 cookie 文件，所以第一次要先退出 Slack：
+
+1. **【用户操作】** 从托盘图标完全退出 Slack（只关窗口不算）。
+2. 运行 `.venv\Scripts\memlog source slack on`，再运行 `.venv\Scripts\memlog once slack`，第一次给它至少 5 分钟。
+3. 重新打开 Slack。cookie 已用 DPAPI 加密缓存在 `$DATA\state\slack\cookie.bin`，以后开着 Slack 也能采；重新登录过 Slack 的话，再做一次这三步。
+
+读不到时可以手工提供。token 不要让用户贴在对话里：**【用户操作】** 请用户自己在 `$DATA\config.toml` 里填，或者设置环境变量 `MEMLOG_SLACK_COOKIE` / `MEMLOG_SLACK_TOKENS`：
 
 ```toml
 [slack]
@@ -364,8 +370,8 @@ cookie = "xoxd-..."
 tokens = ["xoxc-..."]     # 每个 workspace 一个
 ```
 
-- 验证：`.venv\Scripts\memlog source slack on`，再 `.venv\Scripts\memlog once slack`，输出里有 `'outcome': 'ok'`。
-- 失败时：`doctor` 里显示「Slack 登录失效」就是凭据过期了，请用户更新。
+- 验证：`once slack` 输出里有 `'outcome': 'ok'`，然后按第 7 步选会话。
+- 失败时看 `doctor`：「Slack 正在运行」就是没完全退出；「Slack 登录失效」就是登录过期，重做上面三步或更新手工凭据。
 
 ## 可选：只采部分 Slack workspace
 

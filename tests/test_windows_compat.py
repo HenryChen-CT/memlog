@@ -161,6 +161,8 @@ def test_slack_api_windows_env_credentials(monkeypatch, tmp_path):
     slack_api = _load_plugin("plugins/slack/slack_api.py", "slack_api_win_test")
     monkeypatch.setenv("MEMLOG_HOME", str(tmp_path))
     monkeypatch.setattr(slack_api, "sys", _win_sys())
+    monkeypatch.setattr(slack_api, "SLACK_DIR", str(tmp_path / "no-slack"))   # 没有 Slack 桌面端文件
+    monkeypatch.delenv("MEMLOG_STATE_DIR", raising=False)
     monkeypatch.delenv("MEMLOG_SLACK_COOKIE", raising=False)
     monkeypatch.delenv("MEMLOG_SLACK_TOKENS", raising=False)
     monkeypatch.delenv("MEMLOG_SLACK_TOKEN", raising=False)
@@ -168,7 +170,7 @@ def test_slack_api_windows_env_credentials(monkeypatch, tmp_path):
     try:
         slack_api.d_cookie()
     except slack_api.AuthError as e:
-        assert "MEMLOG_SLACK_COOKIE" in str(e)
+        assert "MEMLOG_SLACK_COOKIE" in str(e)       # 读不到就提示手动设置
     else:
         raise AssertionError("expected AuthError on win32 without cookie")
 
@@ -399,3 +401,75 @@ def test_slack_expired_token_is_reported(monkeypatch, capsys):
     monkeypatch.setattr(slack, "run", fail("users.conversations: fatal_error"))
     with pytest.raises(RuntimeError):
         slack.main()
+
+
+def _load_win_cookie():
+    return _load_plugin("plugins/slack/win_cookie.py", "win_cookie_test")
+
+
+def test_win_cookie_decode_formats():
+    import base64
+
+    wc = _load_win_cookie()
+    assert wc.strip_key_prefix(base64.b64encode(b"DPAPI" + b"raw-key").decode()) == b"raw-key"
+    with pytest.raises(wc.CookieError):
+        wc.strip_key_prefix(base64.b64encode(b"nope-raw-key").decode())
+
+    v10, host_hash = b"v10" + b"n" * 12 + b"body", b"\xff" * 32
+    # 值是 URL 编码存的：不还原的话发请求时会编码两次
+    assert wc.decode_cookie(v10, b"k", 23, lambda *a: b"xoxd-a%2Fb", None) == "xoxd-a/b"
+    assert wc.decode_cookie(v10, b"k", 24, lambda *a: host_hash + b"xoxd-a%2Fb", None) == "xoxd-a/b"
+    assert wc.decode_cookie(b"\x01\x02old", b"k", 23, None, lambda b: b"xoxd-old") == "xoxd-old"
+    with pytest.raises(wc.CookieError, match="v20"):
+        wc.decode_cookie(b"v20" + b"n" * 12 + b"body", b"k", 24, None, None)
+    with pytest.raises(wc.CookieError):                       # 格式变了要报清楚，不能崩
+        wc.decode_cookie(v10, b"k", 23, lambda *a: host_hash, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="DPAPI / CNG 仅 Windows")
+def test_win_cookie_reads_a_synthetic_slack_profile(monkeypatch, tmp_path):
+    """用虚构主密钥 + 虚构 cookie 造一个 Slack 目录，走完 Local State → DPAPI → AES-GCM → 缓存。"""
+    AESGCM = pytest.importorskip("cryptography.hazmat.primitives.ciphers.aead").AESGCM
+    import base64
+
+    wc = _load_win_cookie()
+    slack = tmp_path / "Slack"
+    (slack / "Network").mkdir(parents=True)
+    key, nonce = b"k" * 32, b"n" * 12
+    local_state = {"os_crypt": {"encrypted_key": base64.b64encode(b"DPAPI" + wc.dpapi_protect(key)).decode()}}
+    (slack / "Local State").write_text(json.dumps(local_state), encoding="utf-8")
+    db = sqlite3.connect(slack / "Network" / "Cookies")
+    db.execute("create table cookies(host_key text, name text, encrypted_value blob)")
+    blob = b"v10" + nonce + AESGCM(key).encrypt(nonce, b"\xff" * 32 + b"xoxd-fic%2Ftional", None)
+    db.execute("insert into cookies values ('.slack.com', 'd', ?)", (blob,))
+    db.execute("insert into cookies values ('.slack.com', 'x', ?)", (b"v10" + nonce + b"other",))
+    db.execute("create table meta(key text, value text)")
+    db.execute("insert into meta values ('version', '24')")
+    db.commit()
+    db.close()
+
+    assert wc.read_cookie(slack) == "xoxd-fic/tional"
+    broken = bytearray(blob)
+    broken[-1] ^= 1
+    with pytest.raises(wc.CookieError):
+        wc.aesgcm_decrypt(key, nonce, bytes(broken[15:]))
+
+    slack_api = _load_plugin("plugins/slack/slack_api.py", "slack_api_cookie_test")
+    # _win_d_cookie 按名字 import win_cookie：固定成同一个模块对象，下面才能替换 read_cookie
+    monkeypatch.setitem(sys.modules, "win_cookie", wc)
+    monkeypatch.setattr(slack_api, "SLACK_DIR", str(slack))
+    monkeypatch.setenv("MEMLOG_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MEMLOG_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("MEMLOG_SLACK_COOKIE", raising=False)
+    assert slack_api.d_cookie() == "xoxd-fic/tional"
+    cache = tmp_path / "state" / "slack" / "cookie.bin"
+    assert cache.is_file() and b"xoxd" not in cache.read_bytes()       # 落盘的是 DPAPI 密文
+
+    def locked(*a, **kw):
+        raise wc.CookieLocked("in use")
+
+    monkeypatch.setattr(wc, "read_cookie", locked)
+    assert slack_api.d_cookie() == "xoxd-fic/tional"                    # Slack 开着：用缓存
+    cache.unlink()
+    with pytest.raises(slack_api.AuthError, match="退出 Slack"):
+        slack_api.d_cookie()
