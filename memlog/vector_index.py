@@ -86,6 +86,23 @@ SUBSET_RATIO = 0.3          # 候选少于三成时只算候选行，否则整�
 _cache: dict = {}           # (目录, 模型) -> 已加载的索引（按 inode + 行数判断是否过期）
 
 
+def _close_cached(key: tuple[str, str] | None = None) -> None:
+    """释放并显式关闭缓存中的 np.memmap，避免 Windows 下截断或 os.replace 被占用。"""
+    keys = [key] if key is not None else list(_cache.keys())
+    for k in keys:
+        entry = _cache.pop(k, None)
+        if not entry:
+            continue
+        vecs = entry.get("vecs")
+        mm = getattr(vecs, "_mmap", None)
+        if mm is not None:
+            try:
+                mm.close()
+            except (OSError, ValueError):
+                pass
+        entry.clear()
+
+
 def ensure_log(db) -> None:
     db.executescript(LOG_SCHEMA)
     db.commit()
@@ -153,12 +170,16 @@ class VectorIndex:
         ids = np.array([(r[0], r[1]) for r in keep], dtype=np.int64).reshape(-1, 2)
         return b"".join(r[2] for r in keep), ids.tobytes(), len(keep)
 
+    def clear_cache(self) -> None:
+        """关闭并释放当前索引在进程内缓存的 memmap。"""
+        _close_cached((str(self.dir), self.model))
+
     def rebuild(self) -> None:
         top, rows = self._select(None)
         dim = len(rows[0][2]) // 4 if rows else 0
         vec, ids, n = self._pack(rows, dim) if rows else (b"", b"", 0)
-        # Windows 下已打开的 memmap 会阻止 os.replace 覆盖目标文件：先释放本进程缓存
-        _cache.pop((str(self.dir), self.model), None)
+        # Windows 下已打开的 memmap 会阻止 os.replace 覆盖目标文件：先释放并 close 本进程缓存
+        _close_cached((str(self.dir), self.model))
         for path, data in ((self.vec_path, vec), (self.ids_path, ids)):
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_bytes(data)
@@ -238,7 +259,7 @@ class VectorIndex:
             ids = np.fromfile(self.ids_path, dtype=np.int64, count=n * 2).reshape(n, 2)
         except (OSError, ValueError):
             # Windows 下空文件或损坏长度会让 np.memmap 抛 OSError(EINVAL)；交给上层重建
-            _cache.pop(key, None)
+            _close_cached(key)
             return None
         erow = ids[:, 1]
         # 同一条消息写过多次时只认最后一行

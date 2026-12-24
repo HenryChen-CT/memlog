@@ -120,6 +120,12 @@ def to_event(rec: dict) -> dict:
 
 
 def main() -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     started = time.monotonic()
     timeout = float(os.environ.get("MEMLOG_TIMEOUT") or 120)
     deadline = started + max(1.0, timeout - TIME_MARGIN_SECONDS)

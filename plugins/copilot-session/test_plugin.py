@@ -29,7 +29,7 @@ def _run_plugin(env: dict, cursor=None) -> tuple[list[dict], list[dict], dict | 
     full_env["MEMLOG_CURSOR"] = json.dumps(cursor)
     proc = subprocess.run(
         [sys.executable, "-I", str(PLUGIN_PATH)],
-        env=full_env, capture_output=True, text=True, check=True,
+        env=full_env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
     )
     events, convs, errs, out_cursor = [], [], [], None
     for line in proc.stdout.splitlines():

@@ -69,6 +69,8 @@ def _run_plugin(db_path: Path, cursor=None, backfill_days="30", ws_dir: Path | N
         [sys.executable, "-I", str(PLUGIN)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         check=True,
     )

@@ -251,7 +251,7 @@ def test_sandbox_quickstart_preserves_existing_same_name_plugin(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("MEMLOG_HOME", "MEMLOG_VAULT")}
     for _ in range(2):
         res = subprocess.run(["bash", "-c", quickstart_cmd], cwd=fake_install, env=env,
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         assert res.returncode == 0, res.stderr
         assert "'stored': 2" in res.stdout
         assert '"note-1001"' in res.stdout
@@ -260,7 +260,7 @@ def test_sandbox_quickstart_preserves_existing_same_name_plugin(tmp_path):
     # 即使中途失败退出，也绝不删除或改动已有同名插件
     failing_cmd = quickstart_cmd.replace("once minimal-notes\n", "once nonexistent-plugin\n", 1)
     fail_res = subprocess.run(["bash", "-c", failing_cmd], cwd=fake_install, env=env,
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert fail_res.returncode != 0
     assert sentinel.read_text(encoding="utf-8") == "user-owned-plugin-v1\n"
 
@@ -359,7 +359,8 @@ def test_example_backward_compatible_without_v030_env_vars(memlog_env, tmp_path)
         "MEMLOG_TIMEOUT": "120",
     }
     res = subprocess.run([sys.executable, "-I", str(EXAMPLE_DIR / "plugin.py")],
-                         cwd=EXAMPLE_DIR, env=env, capture_output=True, text=True, check=False)
+                         cwd=EXAMPLE_DIR, env=env, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", check=False)
     assert res.returncode == 0, res.stderr
     msgs = [json.loads(ln) for ln in res.stdout.splitlines() if ln.strip()]
     event_ids = [m["event"]["id"] for m in msgs if m.get("type") == "event"]
@@ -370,7 +371,8 @@ def test_example_backward_compatible_without_v030_env_vars(memlog_env, tmp_path)
 
 def test_cli_whitelist_help_is_source_agnostic():
     res = subprocess.run([sys.executable, "-m", "memlog.cli", "--help"],
-                         cwd=REPO, capture_output=True, text=True, check=False)
+                         cwd=REPO, capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", check=False)
     assert res.returncode == 0, res.stderr
     assert "QQ、微信会话" not in res.stdout
     assert "采集单元的白名单状态" in res.stdout

@@ -61,11 +61,14 @@ def test_deleted_events_and_filters(memlog_env):
 
 
 def test_corrupt_index_is_rebuilt(memlog_env):
+    import gc
     s = Store()
     put(s, "a", "我没有权限")
     maintain_embeddings(s, embed_fn=fake_embed, batch=10)
     search_vector(s.db, "权限", embed_fn=fake_embed)
     index = VectorIndex(s.db, "bge-m3")
+    index.clear_cache()
+    gc.collect()
     index.vec_path.write_bytes(b"")                   # 文件被截断
     assert ids(search_vector(s.db, "权限", embed_fn=fake_embed)) == ["a"]
 

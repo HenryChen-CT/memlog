@@ -241,7 +241,9 @@ def test_quiet_hours_health_avoids_false_stale_but_keeps_real_failures(memlog_en
 def test_partial_poll_does_not_advance_cursor_or_delay_full_and_enforces_whitelist(memlog_env, tmp_path):
     """局部轮不推进全局游标、不写 last_ok、仅在原白名单授权范围内入库；随后完整轮从原游标重放补全。"""
     code = r'''
-import json, os
+import json, os, sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 mode = os.environ.get("MEMLOG_RUN_MODE", "full")
 cursor = json.loads(os.environ.get("MEMLOG_CURSOR", "null")) or {"seq": 0}
 targets = json.loads(os.environ.get("MEMLOG_TARGETS", "[]")) if "MEMLOG_TARGETS" in os.environ else []

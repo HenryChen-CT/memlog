@@ -15,7 +15,7 @@ def line(**kw):
 def run(root, cursor=None, backfill_days="36500"):
     env = {"MEMLOG_CURSOR": json.dumps(cursor), "MEMLOG_CLAUDE_ROOT": str(root), "MEMLOG_BACKFILL_DAYS": backfill_days}
     out = subprocess.run([sys.executable, "-I", "plugin.py"], cwd=HERE, env=env, capture_output=True, text=True,
-                         check=True).stdout
+                         encoding="utf-8", errors="replace", check=True).stdout
     return [json.loads(x) for x in out.splitlines()]
 
 

@@ -158,6 +158,7 @@ def _make_inprocess_qqdb_runner(monkeypatch, account: Path, helper: Path):
 
 # ── 1. 端到端真实调度链：文件变化 → 无需手动 hint → 正文入库 → 延后 OCR 幂等更新 ──
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="qqdb and Vision OCR helper are macOS-only")
 def test_supervisor_local_watch_e2e_qqdb_text_then_deferred_ocr_and_restart(memlog_env, tmp_path, monkeypatch):
     now_i = int(time.time())
     clk = FakeClock(float(now_i))
