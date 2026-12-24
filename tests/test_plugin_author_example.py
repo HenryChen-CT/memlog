@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from memlog import feed, paths
 from memlog.plugin import discover, load_manifest, run_poll
 from memlog.store import Store
@@ -207,6 +209,7 @@ def test_skill_lives_under_managed_docs_not_dot_claude():
     assert not (REPO / ".claude" / "skills" / "memlog-plugin-author").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell quickstart test")
 def test_sandbox_quickstart_preserves_existing_same_name_plugin(tmp_path):
     """按指南子 shell 临时副本方式运行（含重复运行与失败退出），绝不改动安装目录已有同名插件或外部环境。"""
     fake_install = tmp_path / "install"

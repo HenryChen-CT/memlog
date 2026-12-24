@@ -27,6 +27,11 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="macOS release updater tests require POSIX shell/launchd semantics",
+)
+
 from memlog import updater
 from memlog.cli import main as cli_main
 from memlog.events import parse_event

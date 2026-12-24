@@ -8,7 +8,15 @@
 """
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 import hashlib
 import json
 import os
@@ -381,6 +389,32 @@ def default_download_file(url: str, dest: Path, timeout: float = DOWNLOAD_TIMEOU
 
 # ---------- 互斥锁 ----------
 
+def _try_flock_nb(fd: int) -> bool:
+    """尝试对文件描述符加非阻塞排他锁；已锁返回 False。"""
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+    if msvcrt is not None:
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    return True
+
+
+def _unlock_fd(fd: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
 class UpdateLock:
     """跨进程非阻塞文件锁（<MEMLOG_HOME>/state/update.lock），防止 CLI 与菜单栏并发更新。"""
 
@@ -391,16 +425,14 @@ class UpdateLock:
     def acquire(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as e:
+        if not _try_flock_nb(fd):
             os.close(fd)
             holder = ""
             try:
                 holder = self.path.read_text(encoding="utf-8").strip()
             except OSError:
                 pass
-            raise UpdateError("update_in_progress", f"已有另一项 memlog 更新/回滚任务正在执行（{holder or 'lock held'}），请等待完成。") from e
+            raise UpdateError("update_in_progress", f"已有另一项 memlog 更新/回滚任务正在执行（{holder or 'lock held'}），请等待完成。")
         os.ftruncate(fd, 0)
         payload = json.dumps({"pid": os.getpid(), "started_at": datetime.now(timezone.utc).isoformat()})
         os.write(fd, payload.encode("utf-8"))
@@ -410,7 +442,7 @@ class UpdateLock:
     def release(self) -> None:
         if self._fd is not None:
             try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
+                _unlock_fd(self._fd)
             finally:
                 os.close(self._fd)
                 self._fd = None
@@ -652,6 +684,13 @@ def run_preflight(
         blocks.append(BlockReason(
             "private_repo",
             "当前为私有版/源码开发仓库，不启用 OSS 一键更新。",
+        ))
+        return blocks
+
+    if sys.platform != "darwin":
+        blocks.append(BlockReason(
+            "unsupported_platform",
+            f"OSS 一键更新目前仅支持 macOS 官方发行包安装（当前系统：{sys.platform}），请按发布说明手动更新。",
         ))
         return blocks
 
@@ -960,7 +999,7 @@ class ServiceController:
         self._sleep = sleep_fn
         self._clock = clock_fn
         self._mono = mono_fn
-        self._uid = os.getuid() if uid is None else uid
+        self._uid = (os.getuid() if hasattr(os, "getuid") else 0) if uid is None else uid
 
     def _domain(self) -> str:
         return f"gui/{self._uid}"
@@ -1413,10 +1452,10 @@ def read_update_state(
                 try:
                     fd = os.open(str(lock_path), os.O_RDWR)
                     try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                    except BlockingIOError:
-                        lock_held = True
+                        if _try_flock_nb(fd):
+                            _unlock_fd(fd)
+                        else:
+                            lock_held = True
                     finally:
                         os.close(fd)
                 except OSError:

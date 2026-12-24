@@ -195,6 +195,7 @@ def test_quick_request_runs_now_without_touching_the_schedule(memlog_env, monkey
     assert sup.next_poll["slack"] == due and sup.poll_failures["slack"] == 0
 
 
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGUSR1"), reason="SIGUSR1 is POSIX-only")
 def test_nudge_only_signals_a_core_that_just_said_it_can_be_woken(memlog_env):
     import signal
     from memlog import refresh
@@ -427,6 +428,7 @@ def test_fresh_install_only_polls_agent_sessions(memlog_env, monkeypatch):
     assert sorted(ran) == ["claude-session", "slack"]
 
 
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGUSR1"), reason="SIGUSR1 is POSIX-only")
 def test_run_wakes_on_sigusr1_storm_without_deadlock(memlog_env, monkeypatch):
     """高频 SIGUSR1 打在主循环等待窗口里不能自死锁，SIGTERM 能干净退出。"""
     import os
