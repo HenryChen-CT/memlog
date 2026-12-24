@@ -42,7 +42,7 @@
 ### 核心原则
 
 - **本地优先，后台零云端大模型**：采集、白名单过滤、SQLite 存储与本地混合检索全在你的 Mac 上运行。memlog 本身不调任何云端 LLM，没有后台总结和持续 token 账单。
-- **跨工具、不绑定单一 Agent**：同一份本地记忆同时服务 Claude Code、Cursor、Codex 以及任何支持 MCP 或 CLI 的客户端；换 Agent 不丢上下文。
+- **跨工具、不绑定单一 Agent**：同一份本地记忆同时服务 Claude Code、Cursor、Codex、Antigravity 以及任何支持 MCP 或 CLI 的客户端；换 Agent 不丢上下文。
 - **按人、事、票、天查原文，条条带出处**：返回带时间与来源的原始记录，而不是难以核对的二手摘要。
 - **开放可扩展**：输入侧遵循极简插件协议，输出侧提供 MCP 服务与结构化 JSON CLI。
 
@@ -77,7 +77,7 @@ Agent 会按 [AGENTS.md](AGENTS.md) 与 [AGENT_INSTALL.md](AGENT_INSTALL.md) 逐
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生菜单栏
 .venv/bin/memlog install-launchd             # 启动后台核心与菜单栏
-.venv/bin/memlog install                     # 接进本机 Claude Code / Cursor / Codex（MCP + Hook）
+.venv/bin/memlog install                     # 接进本机 Claude Code / Cursor / Codex / Antigravity（MCP + Hook）
 .venv/bin/memlog doctor                      # 检查采集、检索与 Agent 接线
 ```
 
@@ -98,7 +98,7 @@ zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生
 
 | 层次 | 已交付（开箱可用） | 可基于 memlog 构建的上层应用 |
 |---|---|---|
-| **数据源（输入）** | 默认开启 `claude-session`、`cursor-session`、`copilot-session`；按需开启 `slack`、`jira`（近 30 天）、`murmur`（会议录音）、`qqdb`（可选、风险自负）。 | 用插件协议接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
+| **数据源（输入）** | 默认开启 `claude-session`、`cursor-session`、`copilot-session`；按需开启 [Codex、Antigravity 会话](docs/agent-sessions.md)、`slack`、`jira`（近 30 天）、`murmur`（会议录音）、`qqdb`（可选、风险自负）。 | 用插件协议接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
 | **记忆核心** | 本机 SQLite 存储、逐会话白名单、关键词 + 可选本地语义混合检索、定时轮询与自适应局部刷新、休息时间降频、原生菜单栏与一键更新。 | — |
 | **消费接口（输出）** | stdio **MCP 服务**、提到票号自动注入上下文的 **Prompt Hook**、只读结构化 **JSON CLI**。 | 每日/每周工作复盘、跨渠道未读与待回复分诊台、会议转写术语纠错（如 Murmur 调用 `memlog glossary`）、自定义个人助手或桌面 UI。 |
 
@@ -141,7 +141,7 @@ plugins/<source-name>/
    - 开启聊天来源后受白名单控制：未勾选的 Slack 频道默认**仅采集 `@我` 的消息及其上下文**（设为「完全不记录」的会话除外）；其余频道与私聊仅在你勾选后入库。随时可暂停采集或彻底删除历史。
 2. **第三方 Agent 隐私边界**：
    - 所有记录默认留在你的 Mac 本机，memlog 后台**不调用任何云端大模型**；
-   - 但当你向 Claude Code、Cursor、Codex 等外部 Agent 提问时，**本次查询命中的原文片段会随对话发给该 Agent 使用的模型**。
+   - 但当你向 Claude Code、Cursor、Codex、Antigravity 等外部 Agent 提问时，**本次查询命中的原文片段会随对话发给该 Agent 使用的模型**。
 3. **非官方接入与授权风险**：
    - **Slack**：通过钥匙串读取 Slack 桌面端本机登录 cookie 换取会话 token，**并非 Slack 官方支持的接入方式**，Slack 变更机制可能随时导致失效（可在配置中限定仅采集部分 workspace）。
    - **QQ（可选、风险自负）**：读取本机加密聊天库，**非官方接入**，取密钥须由你本人扫码操作，且依赖特定版本参数。微信插件不包含在本仓库。

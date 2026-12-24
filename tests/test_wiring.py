@@ -46,7 +46,7 @@ def test_install_wires_all_three_agents(home):
     assert codex == {"command": BIN, "args": ["mcp"]}
     assert load(home / ".codex/hooks.json")["hooks"]["UserPromptSubmit"][0]["hooks"][0]["type"] == "command"
 
-    for agent in wiring.AGENTS:
+    for agent in ("claude-code", "cursor", "codex"):
         st = wiring.status(agent, env={}, home=home)
         assert st.detected and st.hooks == "ok"
         assert st.mcp == "stale"                    # /opt/memlog 不存在：登记的程序不在了
@@ -129,7 +129,7 @@ def test_only_detected_agents_and_named_ones(tmp_path):
 def test_config_dirs_follow_each_agents_env(tmp_path):
     env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "c"), "CURSOR_CONFIG_DIR": str(tmp_path / "u"),
            "CODEX_HOME": str(tmp_path / "x")}
-    wiring.install(list(wiring.AGENTS), env=env, home=tmp_path / "nohome", command=BIN, python=PY)
+    wiring.install(["claude-code", "cursor", "codex"], env=env, home=tmp_path / "nohome", command=BIN, python=PY)
     assert (tmp_path / "c/.claude.json").exists() and (tmp_path / "c/settings.json").exists()
     assert (tmp_path / "u/mcp.json").exists() and (tmp_path / "x/config.toml").exists()
     assert not (tmp_path / "nohome").exists()

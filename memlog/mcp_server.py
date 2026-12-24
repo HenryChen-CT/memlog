@@ -33,7 +33,7 @@ SESSION_TURNS = 12      # session 概览列最近几轮提问 → 结果
 PREFIXES = set(SOURCE_LABELS) | set(SESSION_SOURCES) | {"jira", "session"}
 
 INSTRUCTIONS = """memlog 存的是用户工作里的聊天、ticket 和 agent session 索引。
-问人和事、聊天记录、决定、ticket 背景、某天发生了什么，用 memlog；问代码、报错、实现细节，用 deja。
+问人和事、聊天记录、决定、ticket 背景、某天发生了什么，用 memlog；历史开发对话也可以用 search_memory 查询。
 
 【先选对入口】
 - 「某人上次 / 最近说了什么、问了什么」「某个渠道里那件事」：先 get_person(person) 读和这个人的最近聊天，
@@ -127,12 +127,11 @@ def search_memory(query: str, since: str | None = None, until: str | None = None
 
     关键词用空格分开，不要整句提问；中文关键词一次 2～4 个字。关键词必须出现在原文里，概括词（「美国」「那个问题」）
     搜不到不代表没有，结果末尾的「可能相关的会话」就是该去读原文的地方。
-    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / cursor-session / copilot-session / session / murmur（当面对话录音），
-    指定 source 后不会再混入 agent session（session / claude-session / cursor-session / copilot-session 除外）；
+    since / until 是 ISO 时间或日期，不带时区按本地时间；source 可选 slack / qq / wechat / jira / claude-session / cursor-session / copilot-session / codex-session / antigravity-session / session / murmur（当面对话录音），
+    指定 source 后不会再混入 agent session（session / claude-session / cursor-session / copilot-session / codex-session / antigravity-session 除外）；
     person 是发送人姓名或 ID 的一部分；conversation 是会话名或 id，只在这个会话里搜（私聊可以直接写人名）；
     exclude_sources 是要排除的来源，逗号分隔，如 "claude-session" 或 "session"（只看聊天）。
-    Claude Code、Cursor 和 GitHub Copilot 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
-    其他工具的历史不在 memlog，请用 deja。问人和事、决定、ticket 背景用 memlog；
+    Codex、Antigravity 会话需单独启用并放行。其他未采集工具的历史可另用 deja 查询。
     ticket 当前状态不在这里检索，请用 Jira MCP。
     结果带 [来源 · 会话 · 发送人 · 本地时间]，总长不超过 4KB。
     """
@@ -428,7 +427,8 @@ def list_people(unlinked: bool = True, limit: int = 30) -> str:
 
 
 REFRESH_ALIASES = {"qq": "qqdb", "session": SESSION_SOURCES, "agent session": SESSION_SOURCES,
-                   "cursor": "cursor-session", "copilot": "copilot-session"}
+                   "cursor": "cursor-session", "copilot": "copilot-session",
+                   "codex": "codex-session", "antigravity": "antigravity-session"}
 
 
 @mcp.tool()
@@ -436,8 +436,8 @@ REFRESH_ALIASES = {"qq": "qqdb", "session": SESSION_SOURCES, "agent session": SE
 def refresh_sources(source: str | None = None, timeout: int = 120) -> str:
     """立刻采一轮最新数据，等它跑完再返回（不用等下一个采集周期）。
 
-    source 可选 qq / slack / jira / claude-session / cursor-session / copilot-session / session，不填 = 全部来源一起跑。
-    平时周期：QQ、Slack 15 分钟，Jira 30 分钟，agent session 5 分钟。需要刚刚发生的消息时先调它，再检索。
+    source 可选 qq / slack / jira / claude-session / cursor-session / copilot-session / codex-session / antigravity-session / session，不填 = 全部来源一起跑。
+    平时周期：QQ、Slack 15 分钟，Jira 30 分钟，agent session 3～5 分钟。需要刚刚发生的消息时先调它，再检索。
     timeout 是最多等多少秒（默认 120），超时的来源会继续在后台跑完。
     """
     from memlog import pause, refresh, settings

@@ -3,16 +3,17 @@
 原来这两步写在安装文档里，由 agent 照着手改配置文件：三种 agent 就是三套手改步骤，文档没法测试，
 哪家的配置格式一变就悄悄失效（2026-12-08 用户定：照 deja 的做法，接线写进程序）。
 
-支持 Claude Code、Cursor、Codex。各家的配置位置和格式：
+支持 Claude Code、Cursor、Codex、Antigravity。各家的配置位置和格式：
 
 | agent | MCP | hook |
 |---|---|---|
 | Claude Code | ``~/.claude.json`` 的 ``mcpServers`` | ``~/.claude/settings.json`` 的 ``hooks`` |
 | Cursor | ``~/.cursor/mcp.json`` 的 ``mcpServers`` | ``~/.cursor/hooks.json``（条目是平的 ``{"command": …}``） |
 | Codex | ``~/.codex/config.toml`` 的 ``[mcp_servers.memlog]`` | ``~/.codex/hooks.json``（格式同 Claude Code） |
+| Antigravity | ~/.gemini/config/mcp_config.json | ~/.gemini/config/hooks.json 的 memlog 分组 |
 
 - 配置目录跟各家自己的环境变量走：``CLAUDE_CONFIG_DIR``、``CURSOR_CONFIG_DIR``、``CODEX_HOME``。
-- 三家 hook 的输入输出都兼容 Claude Code 的格式，所以 hook 命令是同一条。Cursor 还会读
+- 原三家 hook 的输入输出都兼容 Claude Code 的格式，所以 hook 命令是同一条。Cursor 还会读
   ``~/.claude/settings.json`` 里的 hook，按命令字符串完全相同去重，所以两边写的命令必须一字不差。
 - Codex 按「事件:第几组:第几个」记 hook 的信任状态，没确认过的 hook 不运行。所以新条目只追加在末尾
   （不挪动别人的位置），装完要用户在 Codex 里确认一次。
@@ -34,8 +35,9 @@ HOOK_TIMEOUT = 5
 # (事件在 Claude Code / Codex 里的名字, 在 Cursor 里的名字, memlog.hook 的子命令)
 HOOK_EVENTS = (("SessionStart", "sessionStart", "session-start"),
                ("UserPromptSubmit", "beforeSubmitPrompt", "prompt"))
-AGENTS = ("claude-code", "cursor", "codex")
-LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "codex": "Codex"}
+AGENTS = ("claude-code", "cursor", "codex", "antigravity")
+LABELS = {"claude-code": "Claude Code", "cursor": "Cursor", "codex": "Codex",
+          "antigravity": "Antigravity"}
 
 
 class WiringError(Exception):
@@ -54,7 +56,7 @@ class Target:
 class Status:
     agent: str
     detected: bool
-    mcp: str = "missing"            # ok / missing / stale（登记的程序已经不在了）
+    mcp: str = "missing"            # ok / missing / disabled / stale（登记的程序已经不在了）
     hooks: str = "missing"          # ok / partial / missing
     notes: list[str] = field(default_factory=list)
 
@@ -69,12 +71,15 @@ def targets(env=None, home: Path | None = None) -> dict[str, Target]:
     claude_dir = env.get("CLAUDE_CONFIG_DIR")
     claude = Path(claude_dir) if claude_dir else home / ".claude"
     cursor = Path(env.get("CURSOR_CONFIG_DIR") or home / ".cursor")
+    gemini = home / ".gemini"
+    agy = gemini / "config"
     codex = Path(env.get("CODEX_HOME") or home / ".codex")
     return {
         # 没设 CLAUDE_CONFIG_DIR 时 .claude.json 在家目录下，不在 ~/.claude 里
         "claude-code": Target("claude-code", claude, (claude if claude_dir else home) / ".claude.json",
                               claude / "settings.json"),
         "cursor": Target("cursor", cursor, cursor / "mcp.json", cursor / "hooks.json"),
+        "antigravity": Target("antigravity", agy, agy / "mcp_config.json", agy / "hooks.json"),
         "codex": Target("codex", codex, codex / "config.toml", codex / "hooks.json"),
     }
 
@@ -264,13 +269,28 @@ def _is_ours(entry, sub: str) -> bool:
                for h in _commands(entry))
 
 
+def _events(agent):
+    for standard, cursor, sub in HOOK_EVENTS:
+        if agent == "cursor":
+            yield cursor, sub
+        elif agent == "antigravity":
+            prompt = "PreInvocation"
+            yield ("SessionStart" if sub == "session-start" else prompt), sub
+        else:
+            yield standard, sub
+
+
+def _hook_key(t):
+    # Antigravity 以顶层命名组保存钩子，其余客户端使用 hooks。
+    return NAME if t.agent == "antigravity" else "hooks"
+
+
 def _hook_state(t: Target) -> tuple[dict[str, int | None], dict]:
     """每个事件里 memlog 条目排第几（没有是 None），以及整个文件的内容。"""
     data = _read_json(t.hooks_file)
-    hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+    hooks = data.get(_hook_key(t)) if isinstance(data.get(_hook_key(t)), dict) else {}
     found = {}
-    for claude_name, cursor_name, sub in HOOK_EVENTS:
-        event = cursor_name if t.agent == "cursor" else claude_name
+    for event, sub in _events(t.agent):
         entries = hooks.get(event) if isinstance(hooks.get(event), list) else []
         found[event] = next((i for i, e in enumerate(entries) if _is_ours(e, sub)), None)
     return found, data
@@ -278,11 +298,11 @@ def _hook_state(t: Target) -> tuple[dict[str, int | None], dict]:
 
 def _hooks_install(t: Target, python: str | None = None) -> str | None:
     data = _read_json(t.hooks_file)
-    hooks = _dict(data, "hooks", t.hooks_file)
+    hooks = _dict(data, _hook_key(t), t.hooks_file)
     changed = False
-    for claude_name, cursor_name, sub in HOOK_EVENTS:
-        event = cursor_name if t.agent == "cursor" else claude_name
-        command = hook_command(sub, python)
+    for event, sub in _events(t.agent):
+        adapter = t.agent + " " if t.agent == "antigravity" else ""
+        command = hook_command(adapter + sub, python)
         entries = hooks.setdefault(event, [])
         if not isinstance(entries, list):
             raise WiringError(f"{t.hooks_file} 里的 hooks.{event} 不是数组，没有改动")
@@ -292,10 +312,13 @@ def _hooks_install(t: Target, python: str | None = None) -> str | None:
                 if HOOK_MARK in str(h.get("command", "")) and h["command"] != command:
                     h["command"], changed = command, True
             continue
-        if t.agent == "cursor":
+        if t.agent == "antigravity":
+            entries.append({"type": "command", "command": command, "timeout": HOOK_TIMEOUT})
+        elif t.agent == "cursor":
             entries.append({"command": command, "timeout": HOOK_TIMEOUT})
         else:
-            entries.append({"hooks": [{"type": "command", "command": command, "timeout": HOOK_TIMEOUT}]})
+            timeout = HOOK_TIMEOUT
+            entries.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
         changed = True
     if not changed:
         return None
@@ -307,17 +330,23 @@ def _hooks_install(t: Target, python: str | None = None) -> str | None:
 
 def _hooks_uninstall(t: Target) -> str | None:
     data = _read_json(t.hooks_file)
-    hooks = data.get("hooks")
+    hooks = data.get(_hook_key(t))
     if not isinstance(hooks, dict):
         return None
     changed = False
-    for claude_name, cursor_name, sub in HOOK_EVENTS:
-        event = cursor_name if t.agent == "cursor" else claude_name
+    for event, sub in _events(t.agent):
         entries = hooks.get(event)
         if not isinstance(entries, list):
             continue
-        kept = [e for e in entries if not _is_ours(e, sub)]
-        if len(kept) != len(entries):
+        kept = []
+        for entry in entries:
+            if not _is_ours(entry, sub):
+                kept.append(entry)
+            elif isinstance(entry.get("hooks"), list):
+                others = [h for h in entry["hooks"] if not _is_ours(h, sub)]
+                if others:
+                    kept.append({**entry, "hooks": others})
+        if kept != entries:
             changed = True
             if kept:
                 hooks[event] = kept
@@ -325,6 +354,8 @@ def _hooks_uninstall(t: Target) -> str | None:
                 del hooks[event]
     if not changed:
         return None
+    if not hooks and t.agent == "antigravity":
+        data.pop(NAME, None)
     _write_json(t.hooks_file, data, backup=False)
     return f"移除 hook：{t.hooks_file}"
 
@@ -350,9 +381,16 @@ def _codex_untrusted(t: Target, found: dict[str, int | None]) -> list[str]:
 
 # ---------- 对外 ----------
 
+def _detected(t: Target) -> bool:
+    if t.agent == "antigravity":
+        return t.mcp_file.is_file() or t.hooks_file.is_file() or any(
+            (t.home.parent / name).is_dir() for name in ("antigravity", "antigravity-ide", "antigravity-cli"))
+    return t.home.is_dir()
+
+
 def status(agent: str, env=None, home: Path | None = None) -> Status:
     t = targets(env, home)[agent]
-    st = Status(agent, detected=t.home.is_dir())
+    st = Status(agent, detected=_detected(t))
     if not st.detected:
         return st
     try:
@@ -363,7 +401,9 @@ def status(agent: str, env=None, home: Path | None = None) -> Status:
     if entry is not None:
         command = str(entry.get("command") or "")
         st.mcp = "ok" if not os.path.isabs(command) or os.path.exists(command) else "stale"
-        if st.mcp == "stale":
+        if entry.get("disabled") is True:
+            st.mcp = "disabled"
+        elif st.mcp == "stale":
             st.notes.append(f"登记的程序不在了：{command}")
     try:
         found, _ = _hook_state(t)
@@ -381,7 +421,7 @@ def status(agent: str, env=None, home: Path | None = None) -> Status:
 
 
 def detected(env=None, home: Path | None = None) -> list[str]:
-    return [a for a in AGENTS if targets(env, home)[a].home.is_dir()]
+    return [a for a in AGENTS if _detected(targets(env, home)[a])]
 
 
 def install(agents=None, hooks: bool = True, env=None, home: Path | None = None,

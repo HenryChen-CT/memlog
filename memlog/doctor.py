@@ -92,13 +92,13 @@ def check_core() -> Check:
 
 
 def check_agents(statuses=None) -> list[Check]:
-    """MCP 和 hook 有没有接进 agent（Claude Code / Cursor / Codex）。只报本机装了的；一个都没接算坏了。"""
+    """MCP 和 hook 有没有接进已检测到的客户端。只报本机装了的；一个都没接算坏了。"""
     from memlog import wiring
     statuses = statuses if statuses is not None else [wiring.status(a) for a in wiring.AGENTS]
     found = [s for s in statuses if s.detected]
     out = []
     for s in found:
-        parts = ["MCP 已注册" if s.mcp == "ok" else "MCP 登记的程序不在了" if s.mcp == "stale" else "MCP 没注册",
+        parts = ["MCP 已注册" if s.mcp == "ok" else "MCP 已禁用" if s.mcp == "disabled" else "MCP 登记的程序不在了" if s.mcp == "stale" else "MCP 没注册",
                  "hook 已接" if s.hooks == "ok" else "hook 只接了一半" if s.hooks == "partial" else "hook 没接"]
         good = s.mcp == "ok" and s.hooks == "ok" and not s.notes
         out.append(Check(OK if good else WARN, f"接入 {s.label}",
@@ -106,7 +106,7 @@ def check_agents(statuses=None) -> list[Check]:
                          + "".join(f"；{n}" for n in s.notes)))
     if not any(s.mcp == "ok" for s in found):
         out.append(Check(FAIL, "MCP 注册", "没有任何 agent 注册了 memlog：运行 memlog install"
-                         + ("" if found else "（没找到 Claude Code、Cursor 或 Codex 的配置目录）")))
+                         + ("" if found else "（没找到 Claude Code、Cursor、Codex 或 Antigravity 的配置目录）")))
     return out
 
 

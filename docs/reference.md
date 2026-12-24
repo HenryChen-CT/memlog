@@ -13,7 +13,7 @@
 | 命令 | 作用 |
 |---|---|
 | `memlog doctor` | 一次检查采集、检索、各 Agent 接线（MCP / hook）与环境健康 |
-| `memlog install` / `memlog uninstall` | 为本机已安装的 Claude Code、Cursor、Codex 自动注册或移除 MCP 与 hook |
+| `memlog install` / `memlog uninstall` | 为本机已安装的 Claude Code、Cursor、Codex、Antigravity 自动注册或移除 MCP 与 hook |
 | `memlog status` | 查看各数据源最近一次成功 / 失败与健康状态 |
 | `memlog source <name> on\|off` | 启用或停用某个数据源插件 |
 | `memlog once <name>` | 立刻采集一轮指定来源（如 `memlog once slack`） |
@@ -150,3 +150,7 @@ PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install 
 - 插件作者权威指南：[plugin-author-guide.md](plugin-author-guide.md)
 - 最小可运行插件示例：[examples/minimal-plugin/](examples/minimal-plugin/)
 - 编程 Agent 插件开发 Skill：[skills/memlog-plugin-author/SKILL.md](skills/memlog-plugin-author/SKILL.md)
+
+## 客户端和可选会话来源
+
+[Codex、Antigravity 安装、采集与清理](agent-sessions.md)。

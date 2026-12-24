@@ -9,6 +9,7 @@ from pathlib import Path
 
 SOURCE_LABELS = {
     "slack": "Slack", "qq": "QQ", "qqdb": "QQ", "wechat": "微信",
+    "codex-session": "Codex", "antigravity-session": "Antigravity",
     "claude-session": "session", "cursor-session": "Cursor", "copilot-session": "Copilot",
     "jira": "Jira", "murmur": "Murmur",
 }

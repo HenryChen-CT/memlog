@@ -130,7 +130,7 @@ def main(argv=None) -> int:
     se.add_argument("query", nargs="?", default="-", help="不给或写 - 就从标准输入读")
     se.add_argument("--since", help="ISO 时间或日期")
     se.add_argument("--until", help="ISO 时间或日期")
-    se.add_argument("--source", help="只要这些来源，逗号分隔：claude-session / cursor-session / copilot-session / session / slack / qq …")
+    se.add_argument("--source", help="只要这些来源，逗号分隔：claude-session / cursor-session / copilot-session / codex-session / antigravity-session / session / slack / qq …")
     se.add_argument("--exclude", default="", help="排除这些来源，逗号分隔")
     se.add_argument("--limit", type=int, default=20)
     rs = sub.add_parser("read-state", help="每个会话读到哪了 + Dock 角标给的下限（JSON，给别的程序用）")
@@ -385,7 +385,7 @@ def main(argv=None) -> int:
         print(run_audit(args.source, args.minutes))
     elif args.cmd in ("install", "uninstall"):
         if not (args.agents or wiring.detected()):
-            print("本机没找到 Claude Code、Cursor 或 Codex 的配置目录；装好其中一个再运行，"
+            print("本机没找到 Claude Code、Cursor、Codex 或 Antigravity 的配置目录；装好其中一个再运行，"
                   f"或者指定名字：memlog {args.cmd} {' | '.join(wiring.AGENTS)}")
             return 1
         lines = (wiring.install(args.agents, hooks=not args.no_hooks) if args.cmd == "install"

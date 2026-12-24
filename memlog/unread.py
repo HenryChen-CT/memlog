@@ -135,9 +135,11 @@ def refresh_stale(db, sources, now: datetime | None = None, max_age: float = REF
 
 # 没有已读位置的来源：结果开头要告诉调用方这些来源不在结果里、为什么
 UNCHECKED_LABELS = {"claude-session": "agent session", "cursor-session": "Cursor session",
-                    "copilot-session": "Copilot session", "murmur": "录音（Murmur）"}
+                    "copilot-session": "Copilot session", "codex-session": "Codex session",
+                    "antigravity-session": "Antigravity session", "murmur": "录音（Murmur）"}
 UNCHECKED_REASONS = {"claude-session": "会话记录里没有已读状态", "cursor-session": "会话记录里没有已读状态",
-                     "copilot-session": "会话记录里没有已读状态",
+                     **dict.fromkeys(("copilot-session", "codex-session", "antigravity-session"),
+                                     "会话记录里没有已读状态"),
                      "jira": "memlog 没有采它的已读状态",
                      "murmur": "录音没有已读状态", "wechat": "读屏采集，拿不到已读状态"}
 

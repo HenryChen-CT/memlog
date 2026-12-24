@@ -1,6 +1,6 @@
 # memlog 安装指南（给 agent 执行）
 
-这份文档写给 Claude Code、Cursor、Codex 这类 agent：用户让你安装 memlog，你按顺序执行。
+这份文档写给 Claude Code、Cursor、Codex、Antigravity 这类 agent：用户让你安装 memlog，你按顺序执行。
 
 ## 执行规则
 
@@ -125,9 +125,9 @@ cd "$REPO" && .venv/bin/memlog install-launchd
 cd "$REPO" && .venv/bin/memlog install
 ```
 
-这条命令给本机装了的 Claude Code、Cursor、Codex 各注册一个 memlog 的 MCP 服务，并加上两个 hook（会话开始、提交提问）。「装了」是看 `~/.claude`、`~/.cursor`、`~/.codex` 这三个目录在不在，不在的不会出现在输出里。
+这条命令给本机装了的 Claude Code、Cursor、Codex、Antigravity 各注册一个 memlog 的 MCP 服务，并加上两个 hook（会话开始、提交提问）。注册不代表允许采集，先确认要导入哪些来源，按[启用指南](docs/agent-sessions.md)分别处理。
 
-默认三个都接。用户只想接其中几个，就写名字：`.venv/bin/memlog install claude-code cursor`。只要 MCP 不要 hook：加 `--no-hooks`。
+用户只想接其中几个，就写名字：`.venv/bin/memlog install claude-code cursor`。只要 MCP 不要 hook：加 `--no-hooks`。
 
 它改的文件（原来就有的文件，第一次改之前备份成 `<文件名>.memlog-bak`；重复运行不会重复写）：
 
@@ -136,6 +136,7 @@ cd "$REPO" && .venv/bin/memlog install
 | Claude Code | `~/.claude.json` | `~/.claude/settings.json` |
 | Cursor | `~/.cursor/mcp.json` | `~/.cursor/hooks.json` |
 | Codex | `~/.codex/config.toml` | `~/.codex/hooks.json` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/hooks.json` |
 
 - 验证：每个 agent 一行 `✅`；`.venv/bin/memlog doctor` 里 Claude Code 和 Cursor 的「接入 …」是 ✅，Codex 在用户确认 hook 之前是 ⚠️（见下面）。
 - 失败时：某一行是 `❌`，后面写着原因（多半是那个配置文件本身不是合法的 JSON / TOML）。把原因告诉用户，修好那个文件后重新运行；不要自己重写用户的配置文件。
@@ -222,7 +223,7 @@ prefixes = ["PRJ", "OPS"]
 
 ## 可选：deja（agent 会话历史）
 
-memlog 默认采的是 Claude Code 的 agent 会话（第 4 步）。[deja-vu](https://github.com/vshulcz/deja-vu) 补上**其他工具**（Codex、Cursor…）的会话，并且 `get_context("session:<id>")` 能按 id 打开任意会话的摘要。
+内置来源和可选会话插件见[会话采集](docs/agent-sessions.md)。[deja-vu](https://github.com/vshulcz/deja-vu) 补上**其他工具**的会话，并且 `get_context("session:<id>")` 能按 id 打开任意会话的摘要。
 
 ```bash
 brew install vshulcz/tap/deja-vu
