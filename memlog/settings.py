@@ -7,11 +7,11 @@ import json
 import re
 
 from memlog import paths
-from memlog.filters import SESSION_SOURCES
+from memlog.filters import BUILTIN_SESSIONS
 
 # 只有 agent session 和 memlog 绑定：装上就采。其余来源（Slack、Jira、QQ…）都要用户自己打开，
 # 不装、不开都不影响别的功能（2026-12-09 用户定）。见 adopt_sources。
-BASE_SOURCES = SESSION_SOURCES
+BASE_SOURCES = BUILTIN_SESSIONS
 
 QUIET_DEFAULT_START = "22:00"
 QUIET_DEFAULT_END = "08:00"

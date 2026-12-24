@@ -51,6 +51,8 @@ def test_search_layers_single_cross_and_exclude_sources(isolated_env):
     _put(s, "cu1", "缓存击穿在 Cursor 里分析过", source="cursor-session", conv="cur-1", name="atlas · main")
     _put(s, "co1", "缓存击穿在 Copilot 里修好了", source="copilot-session", conv="cop-1", name="atlas · PRJ-20")
 
+    for source in ("codex-session", "antigravity-session"):
+        _put(s, source, "缓存击穿复核", source=source, conv=source, name="atlas · review")
     # 默认检索：chat + 全部 session 层命中
     res_all = search_mod.search_memory(s.db, "缓存击穿")
     assert {"slack", "claude-session", "cursor-session", "copilot-session"} <= {h["source"] for h in res_all["hits"]}
@@ -77,7 +79,7 @@ def test_search_layers_single_cross_and_exclude_sources(isolated_env):
 
     # 显式 source="session" + exclude=("cursor-session",) 保留 claude + copilot
     res_sess_excl = search_mod.search_memory(s.db, "缓存击穿", source="session", exclude=("cursor-session",))
-    assert {h["source"] for h in res_sess_excl["hits"]} == {"claude-session", "copilot-session"}
+    assert {h["source"] for h in res_sess_excl["hits"]} == set(SESSION_SOURCES) - {"cursor-session"}
 
 
 def test_context_day_topic_todo_feed_hook_and_refresh_alias(isolated_env):

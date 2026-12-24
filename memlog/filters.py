@@ -1,7 +1,8 @@
 """原文层 / 向量层共用的过滤条件。"""
 from datetime import datetime, timedelta, timezone
 
-SESSION_SOURCES = ("claude-session", "cursor-session", "copilot-session")
+BUILTIN_SESSIONS = ("claude-session", "cursor-session", "copilot-session")
+SESSION_SOURCES = (*BUILTIN_SESSIONS, "codex-session", "antigravity-session")
 EXCLUDED_SOURCES = SESSION_SOURCES       # 聊天层不混入 session；session 由单独的 session 层检索
 
 

@@ -1,0 +1,7 @@
+name = "antigravity-session"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 180
+timeout = 300
+whitelist = "required"
+stale_after = 1800

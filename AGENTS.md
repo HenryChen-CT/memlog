@@ -8,7 +8,7 @@ Follow [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step. It is written for you:
 
 Things to know before you start:
 
-- Do not edit agent config files by hand. `memlog install` registers the MCP server and hooks for Claude Code, Cursor and Codex.
+- Do not edit agent config files by hand. `memlog install` registers the MCP server and hooks for Claude Code, Cursor, Codex and Antigravity.
 - Some steps need the user at the screen (a Keychain prompt, choosing which channels to collect, confirming hooks in Codex). The guide marks them. Stop and wait for the user there.
 - The guide also marks questions to ask the user: how far back to collect history, whether to collect Claude Code sessions, and the optional parts (ticket prefixes, Jira, deja, Ollama). Ask; do not decide for them.
 - memlog reads Slack through the desktop app's local login cookie. Tell the user this before installing; the guide says where.

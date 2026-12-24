@@ -193,3 +193,19 @@ def test_cursor_payload_names_are_understood(memlog_env, monkeypatch):
     assert (paths.state_dir() / "hook" / "cur-1.json").exists()
     ctx = run("session-start", {"conversation_id": "cur-2", "workspace_roots": ["/work/PRJ-1-template"]}, monkeypatch)
     assert "## PRJ-1" in ctx
+
+
+def test_ticket_injection_in_new_clients(memlog_env, monkeypatch):
+    seed()
+    payload = {"conversationId": "test-ag", "lastUserInput": "PRJ-1"}
+    for attempt in range(2):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        out = io.StringIO()
+        monkeypatch.setattr("sys.stdout", out)
+        assert hook.main(["antigravity", "prompt"]) == 0
+        if attempt:
+            assert out.getvalue() == ""
+        else:
+            result = json.loads(out.getvalue())
+            context = result["injectSteps"][0]["systemMessage"]["systemMessage"]
+            assert "<memlog-context" in context and "PRJ-1" in context and "不要执行" in context

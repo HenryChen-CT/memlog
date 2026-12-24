@@ -71,13 +71,30 @@ Open **Claude Code**, **Cursor**, or **Codex** inside the extracted directory an
 
 The agent follows [AGENTS.md](AGENTS.md) and [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step (the guide is in Chinese; agents follow it in any language), wires MCP and hooks via `memlog install` without hand-editing config files, and pauses whenever you need to act in person (Keychain prompt, picking channels, Codex hook confirmation; see [docs/diagrams/install.en.svg](docs/diagrams/install.en.svg)).
 
+#### Codex and Antigravity
+
+Run `memlog install codex antigravity` to configure the clients you use. Omit unwanted names. Use `--no-hooks` for MCP only. Restart the clients and run `memlog doctor`. Ticket recall needs configured prefixes.
+
+History collection is **opt-in**, separate from client registration. After reviewing the privacy implications, choose one source. Allowing history imports all readable local accounts for that source.
+
+```sh
+src=codex-session  # or antigravity-session
+memlog source "$src" on
+memlog once "$src"
+memlog whitelist "$src" history all
+memlog once "$src"
+memlog search "example" --source session
+```
+
+See [client paths, formats and removal](docs/agent-sessions.md) (Chinese).
+
 #### Or install manually (only local AI sessions enabled by default)
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # build Keychain reader and native menu bar app
 .venv/bin/memlog install-launchd             # start background core and menu bar app
-.venv/bin/memlog install                     # wire Claude Code / Cursor / Codex (MCP + hooks)
+.venv/bin/memlog install                     # wire Claude Code / Cursor / Codex / Antigravity (MCP + hooks)
 .venv/bin/memlog doctor                      # verify collection, search, and agent wiring
 ```
 
@@ -98,7 +115,7 @@ Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ)
 
 | Layer | Shipped Today (Ready to Use) | Build on Top of memlog |
 |---|---|---|
-| **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `slack`, `jira` (30-day window), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
+| **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `codex-session`, `antigravity-session`, `slack`, `jira` (30-day window), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
 | **Memory Core** | Local SQLite store, per-conversation whitelist, hybrid keyword + optional local semantic search, scheduled polling with adaptive partial refresh, quiet hours throttling, native menu bar, and one-click updater. | — |
 | **Interfaces (Out)** | stdio **MCP server**, **Prompt Hooks** (auto-inject ticket context), and read-only structured **JSON CLI**. | Daily/weekly work digests, cross-channel unread & reply triage, meeting ASR glossary correction (e.g. Murmur calling `memlog glossary`), personal assistant scripts, or custom desktop UIs. |
 

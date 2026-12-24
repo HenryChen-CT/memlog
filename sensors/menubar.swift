@@ -24,10 +24,11 @@ let sourceLabels: [String: String] = [
     "claude-session": "Claude Code",
     "cursor-session": "Cursor",
     "copilot-session": "Copilot",
+    "codex-session": "Codex", "antigravity-session": "Antigravity",
     "murmur": "录音（Murmur）",
     "jira": "Jira",
 ]
-let sourceOrder = ["slack", "qqdb", "claude-session", "cursor-session", "copilot-session", "murmur", "jira", "qq", "wechat"]
+let sourceOrder = ["slack", "qqdb", "claude-session", "cursor-session", "copilot-session", "codex-session", "antigravity-session", "murmur", "jira", "qq", "wechat"]
 let chatSourceIDs: Set<String> = ["slack", "qqdb", "qq", "wechat"]
 let ruleOnlySourceIDs: Set<String> = ["jira"]
 let stateLabels = ["all": "全部", "related": "与我相关", "off": "不记录", "deny": "完全不记录"]
