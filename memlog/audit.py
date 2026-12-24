@@ -33,6 +33,8 @@ def compare(truth, stored):
 
 def latest_snapshot(source: str, kind: str, timeout=15) -> dict:
     """从传感器 socket 取一条最新快照；屏幕服务/传感器会在连上时补发最新一条。"""
+    if not hasattr(socket, "AF_UNIX"):
+        raise RuntimeError("sensor socket audit is not supported on this platform")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:

@@ -281,9 +281,13 @@ def configured_workspaces() -> list[str] | None:
     if raw:
         return [x.strip() for x in raw.split(",") if x.strip()]
     state = os.environ.get("MEMLOG_STATE_DIR")
-    home = Path(state).parent if state else Path.home() / "Library/Application Support/memlog"
+    if state:
+        home = Path(state).parent
+    else:
+        from memlog import paths
+        home = paths.home()
     try:
-        value = tomllib.loads((home / "config.toml").read_text()).get("slack", {}).get("workspaces")
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("slack", {}).get("workspaces")
     except (OSError, ValueError):
         return None
     return [str(x) for x in value] if value else None
@@ -379,9 +383,13 @@ def store_tokens(only, tokens: list[str]) -> None:
         return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"only": sorted(only or []), "tokens": tokens}, f)
+    if sys.platform == "win32":
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"only": sorted(only or []), "tokens": tokens}, f)
+    else:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"only": sorted(only or []), "tokens": tokens}, f)
     os.replace(tmp, path)
 
 
@@ -430,9 +438,13 @@ def configured_backfill_days() -> float:
     """新勾选的会话往前补多少天历史：config.toml 的 [slack] backfill_days，没配或 0 就不补。
     安装时让用户选「近 3 个月 / 1 个月 / 从现在起」就写这个值（见 backfill）。"""
     state = os.environ.get("MEMLOG_STATE_DIR")
-    home = Path(state).parent if state else Path.home() / "Library/Application Support/memlog"
+    if state:
+        home = Path(state).parent
+    else:
+        from memlog import paths
+        home = paths.home()
     try:
-        value = tomllib.loads((home / "config.toml").read_text()).get("slack", {}).get("backfill_days")
+        value = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("slack", {}).get("backfill_days")
     except (OSError, ValueError):
         return 0.0
     try:

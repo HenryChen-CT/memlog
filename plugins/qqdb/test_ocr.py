@@ -144,3 +144,57 @@ def test_missing_helper_means_no_ocr(tmp_path):
     reader = ocr.ImageOcr(tmp_path, helper=tmp_path / "nope")
     assert reader({"md5": MD5, "width": 800, "height": 600}) is None
     assert json.dumps(reader.stats)
+
+
+def test_image_ocr_scans_recent_months_first_and_falls_back_once(tmp_path, monkeypatch):
+    helper = tmp_path / "helper"
+    helper.write_text(FAKE_HELPER.format(python=sys.executable))
+    helper.chmod(0o755)
+    account = tmp_path / "acct"
+    pic = account / "nt_data" / "Pic"
+    recent_md5 = "a" * 32
+    old_md5 = "b" * 32
+    missing_md5 = "c" * 32
+    for month, fname in (("2024-01", f"{old_md5}.png"), ("2025-06", "d" * 32 + ".png"),
+                         ("2026-11", "e" * 32 + ".png"), ("2026-12", f"{recent_md5}.png")):
+        d = pic / month / "Ori"
+        d.mkdir(parents=True)
+        (d / fname).write_bytes(b"img-" + month.encode())
+
+    scanned_months: list[list[str] | None] = []
+    real_image_index = ocr.image_index
+
+    def spy_image_index(acct, months=None):
+        scanned_months.append(list(months) if months is not None else None)
+        return real_image_index(acct, months=months)
+
+    monkeypatch.setattr(ocr, "image_index", spy_image_index)
+    reader = ocr.ImageOcr(account, helper=helper)
+    try:
+        # 命中最近 2 个月：绝不扫描更早历史月份目录
+        assert reader({"md5": recent_md5, "width": 800, "height": 600}) == "img-2026-12 / call1"
+        assert scanned_months == [["2026-11", "2026-12"]]
+        # 旧月份图片：兜底扫描剩余历史月份一次即可命中
+        assert reader({"md5": old_md5, "width": 800, "height": 600}) == "img-2024-01 / call2"
+        assert scanned_months == [["2026-11", "2026-12"], ["2024-01", "2025-06"]]
+        # 缺失图片：不再重复全量扫描历史月份
+        assert reader({"md5": missing_md5, "width": 800, "height": 600}) is None
+        assert len(scanned_months) == 2
+    finally:
+        reader.close()
+
+
+def test_image_ocr_uses_local_path_without_building_index(tmp_path, monkeypatch):
+    helper = tmp_path / "helper"
+    helper.write_text(FAKE_HELPER.format(python=sys.executable))
+    helper.chmod(0o755)
+    img = tmp_path / "direct.png"
+    img.write_bytes(b"direct-hit")
+    called = []
+    monkeypatch.setattr(ocr, "image_index", lambda *a, **k: called.append((a, k)) or {})
+    reader = ocr.ImageOcr(tmp_path / "acct", helper=helper)
+    try:
+        assert reader({"md5": MD5, "local_path": str(img), "width": 800, "height": 600}) == "direct-hit / call1"
+        assert called == []
+    finally:
+        reader.close()

@@ -238,6 +238,36 @@ def test_core_state_tells_down_busy_idle_apart(memlog_env):
     assert refresh.core_state("qqdb", clock=lambda: 1000.0 + refresh.HEARTBEAT_STALE + 1)[0] == "down"
 
 
+def test_quick_request_does_not_overwrite_pending_full_request(memlog_env, monkeypatch):
+    # 当 full 请求还在排队时，quick 请求写入独立文件，不覆盖 full 的 rid；认领时 full 优先于 quick，双方都能收到 done
+    import time
+    from memlog import refresh, supervisor
+    from memlog.plugin import Manifest
+    qqdb = Manifest(name="qqdb", kind="poll", command=["true"], dir=Path("."), interval=900)
+    monkeypatch.setattr(supervisor, "discover", lambda: [qqdb])
+    sup = supervisor.Supervisor(sensors=type("S", (), {"stop": lambda *a, **k: None,
+                                                       "start": lambda *a, **k: None})())
+    seen = []
+    monkeypatch.setattr(supervisor, "run_poll",
+                        lambda *a, **k: seen.append(bool(k.get("quick"))) or {"outcome": "ok", "stored": 1})
+    sup.next_poll["qqdb"] = time.time() + 900
+    full_rid = refresh.request("qqdb", quick=False)
+    quick_rid = refresh.request("qqdb", quick=True)
+    assert not refresh.is_quick(full_rid) and refresh.is_quick(quick_rid)
+    assert refresh.pending("qqdb")
+
+    sup.tick()
+    sup.running_polls["qqdb"].join(timeout=5)
+    assert refresh.wait({"qqdb": full_rid}, timeout=1)["qqdb"]["outcome"] == "ok"
+    assert refresh.pending("qqdb")          # quick 请求仍在排队，未被丢失
+
+    sup.tick()
+    sup.running_polls["qqdb"].join(timeout=5)
+    assert refresh.wait({"qqdb": quick_rid}, timeout=1)["qqdb"]["outcome"] == "ok"
+    assert not refresh.pending("qqdb")
+    assert seen == [False, True]
+
+
 def _bare_supervisor(monkeypatch):
     from memlog import supervisor
     monkeypatch.setattr(supervisor, "discover", lambda: [])
@@ -277,6 +307,39 @@ def test_slow_housekeeping_logs_each_step(memlog_env, monkeypatch, capsys):
     monkeypatch.setattr(supervisor, "HOUSEKEEPING_SLOW", 3600)
     sup.housekeeping()
     assert capsys.readouterr().out == ""
+
+
+def test_tick_refreshes_status_json_during_slow_housekeeping(memlog_env, monkeypatch):
+    from memlog import supervisor
+    sup = _bare_supervisor(monkeypatch)
+    now_t = 1_700_000_000.0
+    monkeypatch.setattr(sup, "clock", lambda: now_t)
+    flushed = []
+    monkeypatch.setattr(sup.health, "write_status_json", lambda *a, **k: flushed.append(k.get("now_ts")))
+    sup._last_status_flush = now_t - supervisor.STATUS_HEARTBEAT_EVERY - 1
+    sup.tick()
+    assert flushed == [now_t]
+    # 未满周期不重复刷新
+    now_t += 5.0
+    sup.tick()
+    assert flushed == [1_700_000_000.0]
+    # 满周期后再次刷新，不依赖 housekeeping 线程完成
+    now_t += supervisor.STATUS_HEARTBEAT_EVERY
+    sup.tick()
+    assert flushed == [1_700_000_000.0, now_t]
+
+
+def test_housekeeping_writes_status_json_before_people(memlog_env, monkeypatch):
+    from memlog import people, supervisor
+    sup = _bare_supervisor(monkeypatch)
+    order = []
+    monkeypatch.setattr(sup.health, "write_status_json", lambda *a, **k: order.append("status_json"))
+    monkeypatch.setattr(people, "maybe_suggest", lambda db: order.append("people"))
+    monkeypatch.setattr(supervisor, "apply_retention", lambda *a, **k: None)
+    monkeypatch.setattr(supervisor, "bigram_sync", lambda *a, **k: None)
+    monkeypatch.setenv("MEMLOG_EMBED", "0")
+    sup.housekeeping()
+    assert order.index("status_json") < order.index("people")
 
 
 def test_network_poll_deferred_while_offline_after_wake(memlog_env, monkeypatch):

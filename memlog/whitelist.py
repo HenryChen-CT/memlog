@@ -159,6 +159,11 @@ class Whitelist:
             convs_by_source.setdefault(c["source"], []).append(c)
         menu: dict[str, list] = {}
         new_cutoff = datetime.now(timezone.utc) - timedelta(days=NEW_DAYS)
+        counts_by_source: dict[str, dict[str, int]] = {}
+        for src, unit_id, cnt in self.store.db.execute(   # 一次覆盖索引扫描拿全量各单元条数
+            "select source, unit_id, count(*) from events group by source, unit_id"
+        ):
+            counts_by_source.setdefault(src, {})[unit_id] = int(cnt)
         for source in sorted(convs_by_source):
             all_convs = convs_by_source[source]
             convs = [c for c in all_convs if c["status"] != "denied"]
@@ -166,8 +171,7 @@ class Whitelist:
             lines.append(f"## {source}\n")
             items = []
             allowed, scope = [], {}
-            counts = dict(self.store.db.execute(          # 一次查出各单元的条数（原来每个单元查一次）
-                "select unit_id, count(*) from events where source=? group by unit_id", (source,)).fetchall())
+            counts = counts_by_source.get(source, {})
             for c in convs:
                 state = row_state(c)
                 lines.append(f"- [{MARKS[state]}] {c['name']} <!-- {source}:{c['conv_id']} -->")
@@ -196,17 +200,23 @@ class Whitelist:
             menu[source] = items
 
             af = paths.allow_file(source)
-            af.parent.mkdir(parents=True, exist_ok=True)
-            af.write_text(json.dumps(sorted(allowed), ensure_ascii=False))
+            af_text = json.dumps(sorted(allowed), ensure_ascii=False)
+            if not af.exists() or af.read_text() != af_text:
+                af.parent.mkdir(parents=True, exist_ok=True)
+                af.write_text(af_text)
 
             sf = paths.scope_file(source)
-            sf.parent.mkdir(parents=True, exist_ok=True)
-            sf.write_text(json.dumps(scope, ensure_ascii=False))
+            sf_text = json.dumps(scope, ensure_ascii=False)
+            if not sf.exists() or sf.read_text() != sf_text:
+                sf.parent.mkdir(parents=True, exist_ok=True)
+                sf.write_text(sf_text)
 
         state_file = paths.whitelist_state()
-        tmp = state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(menu, ensure_ascii=False))
-        tmp.replace(state_file)
+        menu_text = json.dumps(menu, ensure_ascii=False)
+        if not state_file.exists() or state_file.read_text() != menu_text:
+            tmp = state_file.with_suffix(".tmp")
+            tmp.write_text(menu_text)
+            tmp.replace(state_file)
 
         content = "\n".join(lines)
         f = self._file()

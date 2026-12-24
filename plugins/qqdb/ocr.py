@@ -29,21 +29,38 @@ from memlog.ocr import (  # noqa: E402
 HELPER = Path(_REPO) / "bin" / "memlog-image-ocr"
 
 
-def image_index(account: Path | None) -> dict[str, Path]:
-    """md5 → 图片路径，一次扫完所有月份目录。逐张 glob 要把 89 个月份目录（约 4.7 万个文件）各扫一遍，
-    目录缓存冷的时候一张 5 秒，一轮 30 多条消息要 25 秒以上（2026-10-28 实测）。原图优先，其次 _0、_720 缩略图。"""
-    index: dict[str, Path] = {}
-    if account is None:
-        return index
-    pic = account / "nt_data" / "Pic"
+def _months_sorted(pic: Path) -> list[str]:
     try:
-        months = sorted(e.path for e in os.scandir(pic) if e.is_dir())
+        return sorted(e.name for e in os.scandir(pic) if e.is_dir())
     except OSError:
-        return index
-    for rank, (sub, suffix) in enumerate((("Ori", ""), ("Thumb", "_0"), ("Thumb", "_720"))):
+        return []
+
+
+def _scan_month_into(pic: Path, month: str, index: dict[str, Path]) -> None:
+    """扫描单个月份目录并合并进 index。优先级：原图 > _0 > _720；同优先级不覆盖已有项。"""
+    month_dir = pic / month
+    for sub, suffix in (("Ori", ""), ("Thumb", "_0"), ("Thumb", "_720")):
+        try:
+            entries = list(os.scandir(month_dir / sub))
+        except OSError:
+            continue
+        for e in sorted(entries, key=lambda e: e.name):
+            stem, _, _ext = e.name.partition(".")
+            if suffix:
+                if not stem.endswith(suffix):
+                    continue
+                stem = stem[:-len(suffix)]
+            stem = stem.lower()
+            if len(stem) == 32 and stem not in index and e.is_file():
+                index[stem] = Path(e.path)
+
+
+def _merge_months(pic: Path, months: list[str], index: dict[str, Path]) -> None:
+    """按「原图 > _0 > _720，同优先级早月优先」合并一组月份目录。"""
+    for sub, suffix in (("Ori", ""), ("Thumb", "_0"), ("Thumb", "_720")):
         for month in months:
             try:
-                entries = list(os.scandir(os.path.join(month, sub)))
+                entries = list(os.scandir(pic / month / sub))
             except OSError:
                 continue
             for e in sorted(entries, key=lambda e: e.name):
@@ -55,7 +72,49 @@ def image_index(account: Path | None) -> dict[str, Path]:
                 stem = stem.lower()
                 if len(stem) == 32 and stem not in index and e.is_file():
                     index[stem] = Path(e.path)
+
+
+def _recent_months(pic: Path, count: int = 2) -> list[str]:
+    months = _months_sorted(pic)
+    return months[-count:] if count > 0 else []
+
+
+def image_index(account: Path | None, months: list[str] | None = None) -> dict[str, Path]:
+    """md5 → 图片路径。传 ``months`` 时只扫指定月份目录；不传时扫全部月份。
+    原图优先，其次 _0、_720 缩略图；同优先级早的月份优先（与 find_image 一致）。"""
+    index: dict[str, Path] = {}
+    if account is None:
+        return index
+    pic = account / "nt_data" / "Pic"
+    if months is None:
+        target = _months_sorted(pic)
+    else:
+        seen: set[str] = set()
+        target = []
+        for m in months:
+            if m and m not in seen and (pic / m).is_dir():
+                seen.add(m)
+                target.append(m)
+        target.sort()
+    _merge_months(pic, target, index)
     return index
+
+
+def _prefer_path(existing: Path | None, candidate: Path) -> Path:
+    """按原图 > _0 > _720 的优先级在两个候选路径里选更优者。"""
+    if existing is None:
+        return candidate
+
+    def rank(p: Path) -> int:
+        parent = p.parent.name
+        if parent == "Ori":
+            return 0
+        stem = p.name.partition(".")[0]
+        if stem.endswith("_0"):
+            return 1
+        return 2
+
+    return candidate if rank(candidate) < rank(existing) else existing
 
 
 def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = None) -> Path | None:
@@ -71,7 +130,7 @@ def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = 
         return index[md5]
     pic = account / "nt_data" / "Pic"
     # 有索引却没找到：可能是索引建好之后才下载的图（新消息的图 QQ 稍后才落盘），只补查最近两个月
-    months = sorted(p.name for p in pic.iterdir() if p.is_dir())[-2:] if index is not None and pic.is_dir() else ["*"]
+    months = _recent_months(pic, 2) if index is not None and pic.is_dir() else ["*"]
     for pattern in ("Ori/{}.*", "Thumb/{}_0.*", "Thumb/{}_720.*"):
         for month in months:
             for hit in sorted(pic.glob(f"{month}/" + pattern.format(md5))):
@@ -105,7 +164,13 @@ def has_image_on_disk(account: Path | None, md5: str, local_path: str | None = N
 
 
 class ImageOcr:
-    """``ocr(att)`` → 图片里的文字（已清理），识别不了返回 None。"""
+    """``ocr(att)`` → 图片里的文字（已清理），识别不了返回 None。
+
+    查图策略（避免每轮全量扫描 90+ 历史月份目录，冷缓存可达 300s+）：
+    1. 若附件带 ``local_path`` 且文件存在，直接命中（不建索引）；
+    2. 优先只扫最近 2 个月目录建轻索引（以及按需补扫消息时间戳对应月份）；
+    3. 若在最近月份没找到，才懒加载扫一次剩余历史月份兜底（每轮最多一次），不漏旧图片。
+    """
 
     def __init__(self, account: Path | None, helper: Path | None = None, timeout: float = PER_IMAGE_TIMEOUT):
         resolved_helper = HELPER if helper is None else helper
@@ -115,6 +180,8 @@ class ImageOcr:
         self.outcomes: dict[str, str] = {}   # key -> "ocr" | "empty" | "missing" | "skipped" | "failed"
         self.stats = {"ocr": 0, "missing": 0, "skipped": 0, "failed": 0}
         self._index: dict[str, Path] | None = None
+        self._indexed_months: set[str] = set()
+        self._full_scanned: bool = False
         self.seconds = {"index": 0.0, "find": 0.0, "ocr": 0.0}     # 各步用时，写进 qqdb.log
 
     @property
@@ -139,19 +206,65 @@ class ImageOcr:
             self.outcomes[key] = status
         return text
 
+    def _ensure_recent_index(self) -> None:
+        if self._index is not None:
+            return
+        t = time.monotonic()
+        index: dict[str, Path] = {}
+        if self.account is not None:
+            pic = self.account / "nt_data" / "Pic"
+            recent = _recent_months(pic, 2)
+            if recent:
+                index = image_index(self.account, months=recent)
+                self._indexed_months.update(recent)
+        self._index = index
+        self.seconds["index"] += time.monotonic() - t
+
+    def _ensure_full_index(self) -> None:
+        if self._full_scanned:
+            return
+        self._full_scanned = True
+        if self.account is None:
+            return
+        t = time.monotonic()
+        pic = self.account / "nt_data" / "Pic"
+        remaining = [m for m in _months_sorted(pic) if m not in self._indexed_months]
+        if remaining:
+            older_index = image_index(self.account, months=remaining)
+            assert self._index is not None
+            for md5, path in older_index.items():
+                self._index[md5] = _prefer_path(self._index.get(md5), path)
+            self._indexed_months.update(remaining)
+        self.seconds["index"] += time.monotonic() - t
+
+    def _resolve_path(self, att: dict) -> Path | None:
+        local = att.get("local_path")
+        if local and "/Emoji/" not in local and Path(local).is_file():
+            return Path(local)
+        md5 = (att.get("md5") or "").lower()
+        if self.account is None or not re.fullmatch(r"[0-9a-f]{32}", md5):
+            return None
+        self._ensure_recent_index()
+        assert self._index is not None
+        t = time.monotonic()
+        path = find_image(self.account, att, self._index)
+        self.seconds["find"] += time.monotonic() - t
+        if path is not None:
+            return path
+        if not self._full_scanned:
+            self._ensure_full_index()
+            t = time.monotonic()
+            path = self._index.get(md5)
+            self.seconds["find"] += time.monotonic() - t
+        return path
+
     def _recognize(self, att: dict) -> tuple[str | None, str]:
         if self.disabled:
             return None, "failed"
         if min(att.get("width") or MIN_SIDE, att.get("height") or MIN_SIDE) < MIN_SIDE:
             self.stats["skipped"] += 1
             return None, "skipped"
-        t = time.monotonic()
-        if self._index is None:
-            self._index = image_index(self.account)
-            self.seconds["index"] += time.monotonic() - t
-            t = time.monotonic()
-        path = find_image(self.account, att, self._index)
-        self.seconds["find"] += time.monotonic() - t
+        path = self._resolve_path(att)
         if path is None:
             self.stats["missing"] += 1
             return None, "missing"

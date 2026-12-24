@@ -15,14 +15,59 @@
 
 这份文件只是缓存，坏了或删了会自动重建；embeddings 表才是事实来源。
 """
-import fcntl
 import json
 import os
 import sqlite3
+import sys
+import time
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 import numpy as np
 
 from memlog import paths
+
+
+def _replace_file(tmp, path, retries: int = 5, delay: float = 0.02) -> None:
+    """原子替换文件；Windows 下目标文件短时被其他句柄占用时短暂重试。"""
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
+@contextmanager
+def _file_lock(lock_file):
+    """跨平台排他文件锁：POSIX 用 fcntl.flock，Windows 用 msvcrt.locking。"""
+    if fcntl is not None:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+    elif msvcrt is not None:
+        lock_file.seek(0)
+        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        yield
 
 LOG_SCHEMA = """
 create table if not exists embedding_log(
@@ -59,7 +104,7 @@ class VectorIndex:
 
     def _meta(self) -> dict | None:
         try:
-            meta = json.loads(self.meta_path.read_text())
+            meta = json.loads(self.meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         rows = meta.get("count", 0)
@@ -74,8 +119,8 @@ class VectorIndex:
 
     def _write_meta(self, meta: dict) -> None:
         tmp = self.meta_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(meta))
-        os.replace(tmp, self.meta_path)
+        tmp.write_text(json.dumps(meta), encoding="utf-8")
+        _replace_file(tmp, self.meta_path)
 
     def _select(self, after_seq: int | None):
         """读变更：after_seq=None 时读全部（重建），否则读水位之后的。返回 (新水位, [(seq, erow, blob)])。"""
@@ -112,10 +157,12 @@ class VectorIndex:
         top, rows = self._select(None)
         dim = len(rows[0][2]) // 4 if rows else 0
         vec, ids, n = self._pack(rows, dim) if rows else (b"", b"", 0)
+        # Windows 下已打开的 memmap 会阻止 os.replace 覆盖目标文件：先释放本进程缓存
+        _cache.pop((str(self.dir), self.model), None)
         for path, data in ((self.vec_path, vec), (self.ids_path, ids)):
             tmp = path.with_suffix(path.suffix + ".tmp")
             tmp.write_bytes(data)
-            os.replace(tmp, path)
+            _replace_file(tmp, path)
         self._write_meta({"model": self.model, "dim": dim, "count": n, "watermark": top})
         # 只读连接或库正被写锁占用时跳过清理日志，留给下次可写连接顺手清
         if not self.db.execute("pragma query_only").fetchone()[0]:
@@ -128,34 +175,44 @@ class VectorIndex:
     def refresh(self) -> None:
         """把 embeddings 表的新变更追加进索引；没有索引或失效行太多时整份重建。"""
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.lock_path, "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            meta = self._meta()
-            if meta is None or meta.get("model") != self.model:
-                self.rebuild()
-                return
-            top, rows = self._select(meta["watermark"])
-            if not rows:
-                if top != meta["watermark"]:
-                    self._write_meta({**meta, "watermark": top})
-                return
-            dim = meta["dim"] or len(rows[0][2]) // 4
-            if any(len(r[2]) != dim * 4 for r in rows):
-                self.rebuild()          # 换了维度（换模型）：整份重建
-                return
-            vec, ids, n = self._pack(rows, dim)
-            with open(self.vec_path, "r+b") as f:
-                f.seek(meta["count"] * dim * 4)
-                f.write(vec)
-                f.truncate()
-            with open(self.ids_path, "r+b") as f:
-                f.seek(meta["count"] * 16)
-                f.write(ids)
-                f.truncate()
-            self._write_meta({**meta, "dim": dim, "count": meta["count"] + n, "watermark": top})
-            loaded = self.load()
-            if loaded and loaded["count"] and 1 - loaded["live"] / loaded["count"] > REBUILD_GARBAGE_RATIO:
-                self.rebuild()
+        with open(self.lock_path, "a+b") as lock:
+            if sys.platform == "win32":
+                lock.seek(0, os.SEEK_END)
+                if lock.tell() == 0:
+                    lock.write(b"\x00")
+                    lock.flush()
+            with _file_lock(lock):
+                meta = self._meta()
+                if meta is None or meta.get("model") != self.model:
+                    self.rebuild()
+                    return
+                top, rows = self._select(meta["watermark"])
+                if not rows:
+                    if top != meta["watermark"]:
+                        self._write_meta({**meta, "watermark": top})
+                    return
+                dim = meta["dim"] or len(rows[0][2]) // 4
+                if any(len(r[2]) != dim * 4 for r in rows):
+                    self.rebuild()          # 换了维度（换模型）：整份重建
+                    return
+                vec, ids, n = self._pack(rows, dim)
+                with open(self.vec_path, "r+b") as f:
+                    f.seek(meta["count"] * dim * 4)
+                    f.write(vec)
+                    f.truncate()
+                with open(self.ids_path, "r+b") as f:
+                    f.seek(meta["count"] * 16)
+                    f.write(ids)
+                    f.truncate()
+                self._write_meta({**meta, "dim": dim, "count": meta["count"] + n, "watermark": top})
+                loaded = self.load()
+                need_rebuild = bool(
+                    loaded and loaded["count"] and 1 - loaded["live"] / loaded["count"] > REBUILD_GARBAGE_RATIO
+                )
+                # Windows 下释放本作用域对 memmap 的引用，避免 rebuild() os.replace 报 PermissionError
+                del loaded
+                if need_rebuild:
+                    self.rebuild()
 
     # ---------- 读 ----------
 

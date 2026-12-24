@@ -270,22 +270,42 @@ def _names(row) -> list[str]:
 def suggest(db) -> list[dict]:
     """给没对应的账号找 Slack / Jira 上的同一个人：名字相近 + 共同提到的 ticket，同分不建议。
 
-    先把要读的全读完，写放在最后一口气做完：SQLite 的写锁从第一条写语句拿到 commit，原来开头先 DELETE，
-    后面几十次扫描都拿着写锁（2026-12-01 库的缓存是冷的，这一步跑了 170～245 秒，别的线程等 30 秒就报
-    database is locked）。"""
-    people = known_people(db)
+    一次顺序扫描完成 bots_or_me / theirs / 未对应账号名单 / 各自 refs 收集，避免按账号 N+1 全窗扫描
+    和几十万次随机回表；写放在最后一口气做完，不在扫描期间持有写锁。"""
+    handled = {(r[0], r[1]) for r in db.execute("select source, actor_id from handles")}
+    nick_sources = set(NICK_SOURCES)
     since = (datetime.now(timezone.utc) - timedelta(days=REF_WINDOW_DAYS)).isoformat()
-    theirs: dict[int, set] = {}
-    for r in db.execute("select person_id, refs from events where person_id is not null and ts>=? "
-                        "and refs != '[]'", (since,)):
-        theirs.setdefault(r[0], set()).update(_refs([(r[1],)]))
+    bots_or_me: set[int] = set()
+    theirs: dict[int, set[str]] = {}
+    mine_map: dict[tuple[str, str], set[str]] = {}
+    unlinked_names: dict[tuple[str, str], set[str]] = {}
+    for pid, src, aid, aname, is_me, extra, refs, ts in db.execute(
+        "select person_id, source, actor_id, actor_name, is_me, extra, refs, ts from events"
+    ):
+        if pid is not None:
+            if is_me == 1:
+                bots_or_me.add(pid)
+            elif extra and "is_bot" in extra:
+                try:
+                    if json.loads(extra).get("is_bot"):
+                        bots_or_me.add(pid)
+                except ValueError:
+                    pass
+            if ts >= since and refs and refs != "[]":
+                theirs.setdefault(pid, set()).update(_refs([(refs,)]))
+        if src in nick_sources and is_me == 0 and aid and not any(aid.startswith(p) for p in UNLINKABLE_PREFIXES):
+            key = (src, aid)
+            if key not in handled:
+                name_set = unlinked_names.setdefault(key, set())
+                if aname:
+                    name_set.add(aname)
+                if ts >= since and refs and refs != "[]":
+                    mine_map.setdefault(key, set()).update(_refs([(refs,)]))
+    people = {r[0]: r[1] for r in db.execute("select person_id, name from persons") if r[0] not in bots_or_me}
     out, writes = [], []
-    rows = db.execute(_unlinked_sql("and not exists (select 1 from handles h where h.source=e.source "
-                                    "and h.actor_id=e.actor_id)"), NICK_SOURCES).fetchall()
-    for r in rows:
-        names = _names(r)
-        mine = _refs(db.execute("select refs from events where source=? and actor_id=? and ts>=? and refs != '[]'",
-                                (r["source"], r["actor_id"], since)))
+    for (src, aid), name_set in sorted(unlinked_names.items()):
+        names = sorted(name_set)
+        mine = mine_map.get((src, aid), set())
         scored = sorted(((max((_score(n, name) for n in names), default=0) * 100
                           + len(mine & theirs.get(pid, set())), pid) for pid, name in people.items()),
                         reverse=True)
@@ -298,8 +318,8 @@ def suggest(db) -> list[dict]:
         reasons = (["名字相近"] if name_score else []) + \
             ([f"共同提到 {'、'.join(common[:3])}{' 等' if len(common) > 3 else ''} {len(common)} 个 ticket"] if common else [])
         reason = "；".join(reasons)
-        writes.append((r["source"], r["actor_id"], pid, "suggested", reason, names[0] if names else None))
-        out.append({"source": r["source"], "actor_id": r["actor_id"], "nickname": names[0] if names else "",
+        writes.append((src, aid, pid, "suggested", reason, names[0] if names else None))
+        out.append({"source": src, "actor_id": aid, "nickname": names[0] if names else "",
                     "target": people[pid], "reason": reason})
     db.execute(f"delete from handles where status='suggested' and person_id not in "
                f"({','.join('?' * len(people)) or 'null'})", list(people))   # 候选人已不在名单里（如机器人）

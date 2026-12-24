@@ -239,3 +239,19 @@ def test_migrates_old_conversation_level_links(memlog_env):
     assert ids(s2, "Owen Zhao") == {"s1", "q1", "q3"}
     assert s2.db.execute("select status from handles where actor_id='u_noah'").fetchone()[0] == "rejected"
     assert isinstance(s2.db, sqlite3.Connection)
+
+
+def test_suggest_idempotent_and_empty_db(memlog_env):
+    s = Store()
+    assert suggest(s.db) == []
+    now = datetime.now(timezone.utc).isoformat()
+    projects("PRJ")
+    s.upsert(ev("s1", "slack", "Noah Tan", "C1", "public", text="PRJ-1 PRJ-2 PRJ-3 ready", ts=now))
+    s.upsert(ev("q1", "qqdb", "noah", "noah", "private", text="PRJ-1 PRJ-2 PRJ-3 check", ts=now))
+    s.upsert(ev("q2", "qqdb", "mystery", "mystery", "private", text="hi", ts=now))
+    first = suggest(s.db)
+    second = suggest(s.db)
+    assert len(first) == 1 and first[0]["target"] == "Noah Tan"
+    assert second == []
+    rows = s.db.execute("select status, count(*) from handles where source='qqdb' group by status").fetchall()
+    assert [(r[0], r[1]) for r in rows] == [("suggested", 1)]

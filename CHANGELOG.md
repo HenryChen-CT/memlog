@@ -2,6 +2,23 @@
 
 按日期倒序记录面向使用者的主要变动、跨仓库联动关系与升级方式。
 
+## 0.4.0（2026-12-24）
+
+- **Windows 跨平台支持**：
+  - 核心路径（`%LOCALAPPDATA%\memlog`）、心跳/唤醒、文件锁、UTF-8 编码与信号处理全面适配 Windows；
+  - 新增跨平台后台自启命令 `memlog install-service` / `memlog uninstall-service`（macOS LaunchAgent / Windows 计划任务），并适配 `memlog doctor`；
+  - 支持 Slack（纯文字）、Jira、Claude Code / Cursor / Copilot 来源（暂不含 QQ 本地库采集与图片 OCR）；
+  - 新增 GitHub Actions `windows-latest` CI。
+- **零依赖跨平台本地 Web UI（`memlog ui`）**：
+  - 默认监听 `127.0.0.1:18421`（支持 `--port` 与 `--no-open`），仅使用 Python 标准库，无额外依赖；
+  - 支持状态总览、暂停/恢复、休息时间配置、数据源开关、白名单勾选、只读搜索与精确上下文查看；
+  - 加固 Host / Content-Length 校验与数据库连接管理，异常时返回 503 JSON。
+- **稳定性与性能优化**：
+  - `housekeeping` 性能修复：人员归并改为单遍顺序扫描，`bigram` 增加轻量游标指纹跳过全表扫描，`whitelist` 合并计数并避免无变化重写；
+  - `status.json` 心跳刷新与 `housekeeping` 解耦，避免慢清理期间误报「核心未运行」；
+  - `qqdb` 图片目录按近 2 个月懒加载，避免全量扫盘；`refresh` 拆离 quick/full 请求，避免超时；
+  - 修复 Windows 信号处理自死锁、UTF-8 读取编码与重建索引前的 memmap 释放问题。
+
 ## 0.3.0（2026-12-22）
 
 - **自适应采集核心与休息时间降频**：

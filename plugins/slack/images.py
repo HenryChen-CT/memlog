@@ -52,9 +52,13 @@ MIME_EXT = {
 
 
 def images_root(state_dir: Path | str | None = None) -> Path:
-    base = Path(state_dir) if state_dir is not None else Path(
-        os.environ.get("MEMLOG_STATE_DIR") or Path.home() / "Library/Application Support/memlog/state"
-    )
+    if state_dir is not None:
+        base = Path(state_dir)
+    elif os.environ.get("MEMLOG_STATE_DIR"):
+        base = Path(os.environ["MEMLOG_STATE_DIR"])
+    else:
+        from memlog import paths
+        base = paths.state_dir()
     return base / "slack" / "images"
 
 

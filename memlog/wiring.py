@@ -79,12 +79,22 @@ def targets(env=None, home: Path | None = None) -> dict[str, Target]:
     }
 
 
+def _quote_cmd_arg(value: str) -> str:
+    if sys.platform == "win32":
+        import subprocess
+        return subprocess.list2cmdline([value])
+    return shlex.quote(value)
+
+
 def memlog_bin() -> str:
-    return str(Path(sys.executable).parent / "memlog")
+    parent = Path(sys.executable).parent
+    if sys.platform == "win32":
+        return str(parent / "memlog.exe")
+    return str(parent / "memlog")
 
 
 def hook_command(sub: str, python: str | None = None) -> str:
-    return f"{shlex.quote(python or sys.executable)} -I -m {HOOK_MARK} {sub}"
+    return f"{_quote_cmd_arg(python or sys.executable)} -I -m {HOOK_MARK} {sub}"
 
 
 # ---------- 读写文件 ----------

@@ -48,7 +48,7 @@ class VisionOcrClient:
         self.timeout = float(timeout)
         self.log_prefix = log_prefix
         self.proc: subprocess.Popen | None = None
-        self.disabled = not self.helper.is_file()
+        self.disabled = sys.platform != "darwin" or not self.helper.is_file()
 
     def recognize_bytes(self, data: bytes) -> dict | None:
         """发送图片字节给识别进程，返回原始 JSON dict；出错或超时返回 None 并熔断关闭。"""

@@ -14,6 +14,8 @@
 |---|---|
 | `memlog doctor` | 一次检查采集、检索、各 Agent 接线（MCP / hook）与环境健康 |
 | `memlog install` / `memlog uninstall` | 为本机已安装的 Claude Code、Cursor、Codex 自动注册或移除 MCP 与 hook |
+| `memlog install-service` / `memlog uninstall-service` | 安装或移除后台自启服务（macOS LaunchAgent / Windows 计划任务） |
+| `memlog ui [--port 18421] [--no-open]` | 启动零依赖跨平台本地 Web 控制台（默认仅监听 `127.0.0.1:18421`，被占用时自动顺延） |
 | `memlog status` | 查看各数据源最近一次成功 / 失败与健康状态 |
 | `memlog source <name> on\|off` | 启用或停用某个数据源插件 |
 | `memlog once <name>` | 立刻采集一轮指定来源（如 `memlog once slack`） |
@@ -72,8 +74,11 @@ memlog 以本地后台定时轮询为基础，并非对所有来源提供毫秒�
 ## 5. 数据目录与可选来源
 
 ### 本机存储路径
-- **数据库与状态**：`~/Library/Application Support/memlog/`（可通过环境变量 `MEMLOG_HOME` 修改）。
-- **白名单与纯文本文件**：`~/memlog-vault/`（可通过 `MEMLOG_VAULT` 修改），普通文件夹，不依赖特定笔记软件。
+- **数据库与状态**：
+  - macOS：`~/Library/Application Support/memlog/`
+  - Windows：`%LOCALAPPDATA%\memlog\`（未设置时回退到 `%USERPROFILE%\AppData\Local\memlog\`）
+  - 可通过环境变量 `MEMLOG_HOME` 修改。
+- **白名单与纯文本文件**：`~/memlog-vault/`（Windows 为 `%USERPROFILE%\memlog-vault\`，可通过 `MEMLOG_VAULT` 修改），普通文件夹，不依赖特定笔记软件。
 
 ### Slack（可选，非官方接入）
 Slack 插件通过钥匙串解密本机 Slack 桌面端的登录 cookie 换取会话 token（缓存于 `state/slack/tokens.json`，权限 `0600`）。启用方式：

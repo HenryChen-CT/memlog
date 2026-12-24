@@ -49,13 +49,65 @@ def index_row(db, rowid: int, content_hash: str, text, conv_name, actor_name) ->
 
 
 SYNC_BATCH = 200            # 每写这么多条 commit 一次，把写锁让出来
+SYNC_META_KEY = "bigram:sync"
+
+
+def _sync_fingerprint(db) -> dict | None:
+    """轻量指纹：若行数、最大 rowid、最大 updated_at 均未变且索引表行数一致，可跳过两遍全表关联扫描。"""
+    try:
+        ev_cnt, ev_max = db.execute("select count(*), max(rowid) from events").fetchone()
+        src_cnt, src_max = db.execute("select count(*), max(rowid) from events_bigram_src").fetchone()
+        max_upd = db.execute("select max(updated_at) from events").fetchone()[0]
+    except Exception:
+        return None
+    return {
+        "events_count": int(ev_cnt or 0),
+        "events_max_rowid": ev_max,
+        "src_count": int(src_cnt or 0),
+        "src_max_rowid": src_max,
+        "max_updated_at": max_upd,
+    }
+
+
+def _load_sync_meta(db) -> dict | None:
+    try:
+        import json
+        row = db.execute("select value from cursors where plugin=?", (SYNC_META_KEY,)).fetchone()
+        return json.loads(row[0]) if row else None
+    except Exception:
+        return None
+
+
+def _save_sync_meta(db, fp: dict) -> None:
+    import json
+    from memlog.store import now
+    try:
+        db.execute(
+            "insert into cursors(plugin, value, updated_at) values (?,?,?) "
+            "on conflict(plugin) do update set value=excluded.value, updated_at=excluded.updated_at",
+            (SYNC_META_KEY, json.dumps(fp), now()),
+        )
+        db.commit()
+    except Exception:
+        pass
 
 
 def sync(db, limit: int = 5000, batch: int = SYNC_BATCH) -> int:
     """补建缺失 / 内容变了的，删掉已删除事件的索引。返回处理条数。
 
-    两次查询各扫一遍全表，都在写之前做完；写分小批提交。原来先删再扫：只要有一条要删的，后面那次全表扫描
-    就拿着写锁（2026-12-01 库的缓存是冷的，这一步跑了 468 秒和 869 秒，期间三轮采集因为等不到锁作废）。"""
+    先用轻量指纹跳过无变化时的两遍全表关联扫描；确实有增删改时，两次查询仍在写之前做完，写分小批提交。"""
+    fp = _sync_fingerprint(db)
+    meta = _load_sync_meta(db) if fp is not None else None
+    if (
+        fp is not None
+        and meta is not None
+        and fp["events_count"] == fp["src_count"]
+        and fp["events_max_rowid"] == fp["src_max_rowid"]
+        and meta.get("events_count") == fp["events_count"]
+        and meta.get("events_max_rowid") == fp["events_max_rowid"]
+        and meta.get("max_updated_at") == fp["max_updated_at"]
+    ):
+        return 0
     gone = [r[0] for r in db.execute(
         "select s.rowid from events_bigram_src s left join events e on e.rowid = s.rowid "
         "where e.rowid is null limit ?", (limit,))]
@@ -73,6 +125,10 @@ def sync(db, limit: int = 5000, batch: int = SYNC_BATCH) -> int:
         for r in todo[i:i + batch]:
             index_row(db, r[0], r[1], r[2], r[3], r[4])
         db.commit()
+    if len(gone) < limit and len(todo) < limit:
+        after_fp = _sync_fingerprint(db)
+        if after_fp is not None and after_fp["events_count"] == after_fp["src_count"]:
+            _save_sync_meta(db, after_fp)
     return len(gone) + len(todo)
 
 

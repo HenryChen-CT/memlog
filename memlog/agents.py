@@ -1,6 +1,7 @@
 """加载 / 卸载读取程序的 LaunchAgent（暂停采集时用）。只处理已经安装的。"""
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 SENSORS = ("com.memlog.sensor.qq", "com.memlog.sensor.screen")
@@ -9,6 +10,8 @@ AGENTS_DIR = Path.home() / "Library/LaunchAgents"
 
 class Sensors:
     def _launchctl(self, verb: str, label: str) -> None:
+        if sys.platform != "darwin":
+            return
         plist = AGENTS_DIR / f"{label}.plist"
         if plist.exists():
             subprocess.run(["launchctl", verb, f"gui/{os.getuid()}", str(plist)], check=False, capture_output=True)

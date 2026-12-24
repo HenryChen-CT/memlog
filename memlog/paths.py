@@ -1,11 +1,21 @@
 import os
+import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
 
+def _default_home() -> Path:
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            return Path(local) / "memlog"
+        return Path.home() / "AppData" / "Local" / "memlog"
+    return Path.home() / "Library/Application Support/memlog"
+
+
 def home() -> Path:
-    return Path(os.environ.get("MEMLOG_HOME") or Path.home() / "Library/Application Support/memlog")
+    return Path(os.environ.get("MEMLOG_HOME") or _default_home())
 
 
 def vault() -> Path:

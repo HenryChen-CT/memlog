@@ -133,16 +133,17 @@ def session_name(cwd, branch, project, home=None):
         branch = ""
     if not cwd:
         return f"{project} · {branch}" if branch else project
-    home = (home or os.path.expanduser("~")).rstrip("/")
+    cwd_norm = cwd.replace("\\", "/")
+    home_norm = (home or os.path.expanduser("~")).replace("\\", "/").rstrip("/")
     workspace = ""
-    if "/.claude/worktrees/" in cwd:
-        root, rest = cwd.split("/.claude/worktrees/", 1)
-        repo, workspace = os.path.basename(root), rest.split("/")[0]
-    elif cwd.startswith(f"{home}/orca/workspaces/"):
-        parts = cwd[len(f"{home}/orca/workspaces/"):].split("/")
+    if "/.claude/worktrees/" in cwd_norm:
+        root, rest = cwd_norm.split("/.claude/worktrees/", 1)
+        repo, workspace = os.path.basename(root.rstrip("/")), rest.split("/")[0]
+    elif cwd_norm.startswith(f"{home_norm}/orca/workspaces/"):
+        parts = cwd_norm[len(f"{home_norm}/orca/workspaces/"):].split("/")
         repo, workspace = parts[0], parts[1] if len(parts) > 1 else ""
     else:
-        repo = "~" if cwd.rstrip("/") == home else os.path.basename(cwd.rstrip("/"))
+        repo = "~" if cwd_norm.rstrip("/") == home_norm else os.path.basename(cwd_norm.rstrip("/"))
     labels = [x for x in (workspace, branch) if x]
     if len(labels) == 2 and labels[0].lower() == labels[1].lower():
         labels = labels[:1]
@@ -152,7 +153,7 @@ def session_name(cwd, branch, project, home=None):
 def unit_of(cwd, session_id):
     """采集单元 = 工作目录（同一目录下的所有 session 一起勾选）。"""
     unit_id = cwd or session_id
-    parts = [p for p in (unit_id or "").split("/") if p]
+    parts = [p for p in (unit_id or "").replace("\\", "/").split("/") if p]
     name = " · ".join(parts[-2:]) if parts else (unit_id or "")
     return {"id": unit_id, "name": name, "kind": "directory"}
 

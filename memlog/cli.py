@@ -18,6 +18,9 @@ def _plists(only=None):
 
 
 def install_launchd(only=None) -> None:
+    if sys.platform != "darwin":
+        print("install-launchd 仅支持 macOS；Windows 请用 memlog install-service 或直接运行 memlog run")
+        return
     paths.ensure_dirs()
     sock = paths.state_dir() / "sock"
     sock.mkdir(exist_ok=True)
@@ -34,11 +37,53 @@ def install_launchd(only=None) -> None:
 
 
 def uninstall_launchd() -> None:
+    if sys.platform != "darwin":
+        print("uninstall-launchd 仅支持 macOS；Windows 请用 memlog uninstall-service")
+        return
     for tpl in _plists():
         target = AGENTS_DIR / tpl.name
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(target)], check=False, capture_output=True)
         target.unlink(missing_ok=True)
         print(f"removed {target}")
+
+
+SERVICE_TASK_NAME = "memlog-core"
+
+
+def _win_launcher_path() -> Path:
+    return paths.state_dir() / "run-memlog.cmd"
+
+
+def install_service() -> None:
+    if sys.platform == "darwin":
+        install_launchd()
+        return
+    if sys.platform != "win32":
+        print("install-service 目前仅支持 macOS / Windows；请直接运行 memlog run")
+        return
+    paths.ensure_dirs()
+    launcher = _win_launcher_path()
+    py = str(Path(sys.executable))
+    log = str(paths.log_dir() / "core.log")
+    launcher.write_text(f'@echo off\r\nchcp 65001 >nul\r\n"{py}" -m memlog.cli run >> "{log}" 2>&1\r\n', encoding="utf-8")
+    subprocess.run(
+        ["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", SERVICE_TASK_NAME, "/TR", f'cmd /c "{launcher}"'],
+        check=False,
+    )
+    print(f"installed Windows scheduled task {SERVICE_TASK_NAME} -> {launcher}")
+    print("可立即前台运行 `memlog run`，或重新登录触发计划任务（也可用 schtasks /Run /TN memlog-core）")
+
+
+def uninstall_service() -> None:
+    if sys.platform == "darwin":
+        uninstall_launchd()
+        return
+    if sys.platform != "win32":
+        print("uninstall-service 目前仅支持 macOS / Windows")
+        return
+    subprocess.run(["schtasks", "/Delete", "/F", "/TN", SERVICE_TASK_NAME], check=False, capture_output=True)
+    _win_launcher_path().unlink(missing_ok=True)
+    print(f"removed Windows scheduled task {SERVICE_TASK_NAME}")
 
 
 def main(argv=None) -> int:
@@ -169,9 +214,14 @@ def main(argv=None) -> int:
     wu = sub.add_parser("uninstall", help="把 memlog 从 agent 里撤掉（MCP 和 hook；不动后台任务和数据）")
     wu.add_argument("agents", nargs="*", choices=[[], *wiring.AGENTS], metavar="agent",
                     help=" / ".join(wiring.AGENTS))
+    ui = sub.add_parser("ui", help="启动本地网页控制台（默认仅监听 127.0.0.1）")
+    ui.add_argument("--port", type=int, default=18421, help="监听端口（被占用时自动顺延，默认 18421）")
+    ui.add_argument("--no-open", action="store_true", help="启动时不自动打开浏览器")
     inst = sub.add_parser("install-launchd", help="安装并启动核心与传感器的 LaunchAgent")
     inst.add_argument("--only", nargs="+", help="只安装这些（如 com.memlog.daemon）")
     sub.add_parser("uninstall-launchd", help="停止并移除所有 LaunchAgent")
+    sub.add_parser("install-service", help="安装并配置后台自启（macOS LaunchAgent / Windows 计划任务）")
+    sub.add_parser("uninstall-service", help="移除后台自启服务")
     up = sub.add_parser("update", help="OSS 公开版一键更新（check / apply / rollback / notice）")
     up.add_argument("action", nargs="?", default="check", choices=["check", "apply", "rollback", "notice"])
     up.add_argument("--backup", help="rollback：指定备份目录路径（默认最近一份）")
@@ -394,10 +444,17 @@ def main(argv=None) -> int:
         if args.cmd == "install":
             print("已经开着的 agent 会话要重开（或重连 MCP）才能用上。")
         return 1 if any(line.startswith("❌") for line in lines) else 0
+    elif args.cmd == "ui":
+        from memlog.web_ui import serve
+        return serve(port=args.port, open_browser=not args.no_open)
     elif args.cmd == "install-launchd":
         install_launchd(args.only)
     elif args.cmd == "uninstall-launchd":
         uninstall_launchd()
+    elif args.cmd == "install-service":
+        install_service()
+    elif args.cmd == "uninstall-service":
+        uninstall_service()
     elif args.cmd == "update":
         from memlog.updater_cli import run_update_cli
         return run_update_cli(args)

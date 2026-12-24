@@ -3,6 +3,7 @@ import os
 import select
 import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -24,6 +25,7 @@ STABLE_AFTER = 600
 TICK = 1.0
 HOUSEKEEPING_EVERY = 60
 HOUSEKEEPING_SLOW = 10   # 整理一轮超过这么多秒，就把各步用时写进 daemon.log
+STATUS_HEARTBEAT_EVERY = 60  # 主循环至少每这么久刷新一次 status.json，避免慢整理拖过期导致菜单栏误报「核心未运行」
 BIGRAM_EVERY = 600       # 两字词索引多久核对一次
 OPTIMIZE_EVERY = 3600    # pragma optimize 多久跑一次
 WAKE_STAGGER = 15        # 唤醒后错峰补采间隔（秒），避免所有源同一秒并发风暴
@@ -115,7 +117,10 @@ class StreamProcess:
 
     def stop(self) -> None:
         if self.running():
-            self.proc.send_signal(signal.SIGTERM)
+            if sys.platform == "win32":
+                self.proc.terminate()
+            else:
+                self.proc.send_signal(signal.SIGTERM)
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -150,6 +155,7 @@ class Supervisor:
         self.partial_sources: set[str] = set()   # 正在分块续采（exit 75）的源
         self.waiting_network: set[str] = set()   # 刚睡醒等待网络恢复的源
         self.recovery_pending: set[str] = set()  # 刚睡醒尚未完成首轮补采的源
+        self._last_status_flush: float = 0.0
         self._wake_override: WakeWatch | None = wake
         self.clock = clock or (wake.clock if wake is not None else time.time)
         self._last_staggered_wake: float | None = wake.last_wake if wake is not None else None
@@ -361,6 +367,7 @@ class Supervisor:
                 tz=self.tz,
                 quiet_left_at=self._quiet_left_at,
             )
+            self._last_status_flush = now_t
         except Exception:
             pass
 
@@ -554,7 +561,7 @@ class Supervisor:
                 t.start()
                 active_polls += 1
                 active_partials += 1
-        if status_dirty:
+        if status_dirty or now_t - getattr(self, "_last_status_flush", 0.0) >= STATUS_HEARTBEAT_EVERY:
             self._flush_status_json(now_t)
 
     def _offline_after_wake(self, m: Manifest) -> bool:
@@ -588,11 +595,6 @@ class Supervisor:
             step("badge", badge.sample_all)          # QQ 的 Dock 角标：修正「手机上读过」的未读（memlog/badge.py）
         except Exception as e:
             self.store.health_update("housekeeping", last_error=repr(e)[:500], last_error_at=now())
-        try:
-            from memlog.people import maybe_suggest
-            step("people", maybe_suggest, self.store.db)    # 人员对应建议，每小时一次；不推送
-        except Exception as e:
-            self.store.health_update("people", last_error=repr(e)[:500], last_error_at=now())
         counts = step("counts", self.health.today_counts)       # 状态页和状态文件共用，只数一遍
         step("status_page", self.health.write_status_page, counts)
         step("status_json", self.health.write_status_json,
@@ -600,6 +602,12 @@ class Supervisor:
              woke_recently=woke_recently, sleeps=sleeps, now_ts=now_t,
              recovery=recovery, source_states=source_states, tz=self.tz,
              quiet_left_at=self._quiet_left_at)
+        self._last_status_flush = now_t
+        try:
+            from memlog.people import maybe_suggest
+            step("people", maybe_suggest, self.store.db)    # 人员对应建议，每小时一次；不推送
+        except Exception as e:
+            self.store.health_update("people", last_error=repr(e)[:500], last_error_at=now())
         if os.environ.get("MEMLOG_EMBED", "1") != "0":
             step("embed", maintain_embeddings, self.store, budget_seconds=15.0)   # Ollama 没开时直接返回
         # 这两步原来每分钟都跑。两字词索引的核对要扫两遍全表，而新事件入库时已经顺手建了索引，这里只是给删除
@@ -627,7 +635,47 @@ class Supervisor:
                 self.housekeeping_busy = False
             self.stopping.wait(HOUSEKEEPING_EVERY)
 
+    def _run_windows_loop(self) -> None:
+        """Windows 主循环：无 SIGUSR1 / pipe+select，信号处理仅置位纯 Python 标志，避免 Event.set() 自死锁。"""
+        stop_requested = False
+
+        def _on_stop(*_) -> None:
+            nonlocal stop_requested
+            stop_requested = True
+
+        signal.signal(signal.SIGTERM, _on_stop)
+        if hasattr(signal, "SIGINT"):
+            signal.signal(signal.SIGINT, _on_stop)
+        try:
+            while not self.stopping.is_set() and not stop_requested:
+                self.tick()
+                refresh.beat([name for name, t in self.running_polls.items() if t.is_alive()],
+                             wake=False, housekeeping=self.housekeeping_busy)
+                if stop_requested or self.stopping.is_set():
+                    break
+                deadline = time.monotonic() + TICK
+                while not self.stopping.is_set() and not stop_requested:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(0.2, remaining))
+            self.stopping.set()
+        finally:
+            for sp in self.streams:
+                sp.stop()
+            self.deja.close()
+            self.store.close_all()
+
     def run(self) -> None:
+        # 常驻 deja：给 memlog 的 MCP 服务提供 session 搜索；启动后先预热一次（首次加载约 5 秒）
+        (paths.state_dir() / "sock").mkdir(parents=True, exist_ok=True)
+        threading.Thread(target=serve_deja, args=(deja_sock(), self.deja, self.stopping),
+                         name="deja-bridge", daemon=True).start()
+        threading.Thread(target=self.deja.recall, args=("warmup",), name="deja-warm", daemon=True).start()
+        threading.Thread(target=self._housekeeping_loop, name="housekeeping", daemon=True).start()
+        if sys.platform == "win32" or not hasattr(signal, "SIGUSR1"):
+            self._run_windows_loop()
+            return
         # 唤醒管道：signal handler 绝不能调 threading.Event.set()（里面拿不可重入锁，主线程正好在
         # wake.wait() / wake.clear() 持锁时收到 SIGUSR1 会当场自死锁）。os.write 写非阻塞管道是
         # async-signal-safe 的，主循环用 select 等它。
@@ -652,12 +700,6 @@ class Supervisor:
 
         signal.signal(signal.SIGTERM, _on_sigterm)
         signal.signal(signal.SIGUSR1, _on_sigusr1)
-        # 常驻 deja：给 memlog 的 MCP 服务提供 session 搜索；启动后先预热一次（首次加载约 5 秒）
-        (paths.state_dir() / "sock").mkdir(parents=True, exist_ok=True)
-        threading.Thread(target=serve_deja, args=(deja_sock(), self.deja, self.stopping),
-                         name="deja-bridge", daemon=True).start()
-        threading.Thread(target=self.deja.recall, args=("warmup",), name="deja-warm", daemon=True).start()
-        threading.Thread(target=self._housekeeping_loop, name="housekeeping", daemon=True).start()
         try:
             while not self.stopping.is_set() and not stop_requested:
                 self.tick()

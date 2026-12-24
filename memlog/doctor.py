@@ -6,6 +6,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,16 @@ def check_sources(store: Store, manifests=None, *, wake_state: dict | None = Non
 
 
 def check_core() -> Check:
+    if sys.platform != "darwin":
+        from memlog import refresh
+        state, age = refresh.core_state("__doctor__")
+        if state == "down":
+            hint = "memlog run 或 memlog install-service" if sys.platform == "win32" else "memlog run"
+            msg = "没有运行（未见心跳）" if age is None else f"心跳过期（{int(age)} 秒前）"
+            return Check(FAIL, "核心进程", f"{msg}；运行 {hint} 启动")
+        paused = pause.current()
+        return Check(WARN if paused else OK, "核心进程",
+                     f"运行中（心跳 {int(age or 0)} 秒前）" + ("，但采集已暂停" if paused else ""))
     r = subprocess.run(["launchctl", "list", "com.memlog.daemon"], capture_output=True, text=True)
     if r.returncode != 0:
         return Check(FAIL, "核心进程", "没有运行；memlog install-launchd 安装，或 launchctl kickstart 拉起")
@@ -193,7 +204,8 @@ def run_checks() -> list[Check]:
         checks += check_sources(store, manifests)
         checks += check_agents()
         checks += check_whitelist(manifests)
-        if any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests):   # 没打开 QQ 就不查
+        if (sys.platform == "darwin"
+                and any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests)):   # 没打开 QQ 或非 macOS 就不查
             checks += check_qq_tools()
         checks += check_vectors(store)
         checks.append(check_people(store))

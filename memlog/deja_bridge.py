@@ -72,6 +72,9 @@ class DejaMCP:
 
 def serve(path: str, client: DejaMCP, stop: threading.Event) -> None:
     """一行请求 {"query", "limit"} → 一行响应 {"text"}，然后关闭连接。"""
+    if not hasattr(socket, "AF_UNIX"):
+        print("deja-bridge: 当前平台不支持 AF_UNIX；session 检索改走 deja 命令行", flush=True)
+        return
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -81,7 +84,10 @@ def serve(path: str, client: DejaMCP, stop: threading.Event) -> None:
         print(f"deja-bridge: 不常驻（{e}）；session 检索改走 deja 命令行，会慢一些", flush=True)
         srv.close()
         return
-    os.chmod(path, 0o600)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
     srv.listen(4)
     srv.settimeout(0.5)
     while not stop.is_set():
@@ -107,6 +113,8 @@ def _handle(conn, client: DejaMCP) -> None:
 
 def query_bridge(query: str, limit: int = 8, timeout: float = 0.8) -> str | None:
     """向核心进程里的常驻 deja 请求搜索；核心进程没在跑或超时时返回 None。"""
+    if not hasattr(socket, "AF_UNIX"):
+        return None
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)

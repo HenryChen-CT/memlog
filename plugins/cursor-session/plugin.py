@@ -21,7 +21,16 @@ from urllib.parse import unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from memlog.filters import session_project_excluded as excluded  # noqa: E402  开发 memlog 的会话不进索引
 
-DEFAULT_USER_DIR = os.path.expanduser("~/Library/Application Support/Cursor/User")
+def default_user_dir() -> str:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return str(Path(appdata) / "Cursor" / "User")
+        return str(Path.home() / "AppData" / "Roaming" / "Cursor" / "User")
+    return os.path.expanduser("~/Library/Application Support/Cursor/User")
+
+
+DEFAULT_USER_DIR = default_user_dir()
 BACKFILL_DAYS = float(os.environ.get("MEMLOG_BACKFILL_DAYS", "1"))
 SQLITE_TIMEOUT = float(os.environ.get("MEMLOG_CURSOR_SQLITE_TIMEOUT", "5"))
 MAX_CHARS = 8000
@@ -57,7 +66,7 @@ def db_path() -> Path:
     explicit = os.environ.get("MEMLOG_CURSOR_DB")
     if explicit:
         return Path(explicit).expanduser()
-    user_dir = os.environ.get("MEMLOG_CURSOR_USER_DIR") or DEFAULT_USER_DIR
+    user_dir = os.environ.get("MEMLOG_CURSOR_USER_DIR") or default_user_dir()
     return Path(user_dir).expanduser() / "globalStorage" / "state.vscdb"
 
 
@@ -92,7 +101,10 @@ def uri_to_path(uri: str) -> str:
         return ""
     if uri.startswith("file://"):
         parsed = urlparse(uri)
-        return unquote(parsed.path)
+        path = unquote(parsed.path)
+        if re.match(r"^/[A-Za-z]:/", path):
+            path = path[1:]
+        return path
     return uri
 
 
@@ -195,16 +207,17 @@ def session_name(cwd: str, branch: str, title: str, fallback_id: str, home: str 
     if not cwd:
         base = title or fallback_id
         return f"{base} · {branch}" if branch and branch.lower() != base.lower() else base
-    home = (home or os.path.expanduser("~")).rstrip("/")
+    cwd_norm = cwd.replace("\\", "/")
+    home_norm = (home or os.path.expanduser("~")).replace("\\", "/").rstrip("/")
     workspace = ""
-    if "/.claude/worktrees/" in cwd:
-        root, rest = cwd.split("/.claude/worktrees/", 1)
-        repo, workspace = os.path.basename(root), rest.split("/")[0]
-    elif cwd.startswith(f"{home}/orca/workspaces/"):
-        parts = cwd[len(f"{home}/orca/workspaces/"):].split("/")
+    if "/.claude/worktrees/" in cwd_norm:
+        root, rest = cwd_norm.split("/.claude/worktrees/", 1)
+        repo, workspace = os.path.basename(root.rstrip("/")), rest.split("/")[0]
+    elif cwd_norm.startswith(f"{home_norm}/orca/workspaces/"):
+        parts = cwd_norm[len(f"{home_norm}/orca/workspaces/"):].split("/")
         repo, workspace = parts[0], parts[1] if len(parts) > 1 else ""
     else:
-        repo = "~" if cwd.rstrip("/") == home else os.path.basename(cwd.rstrip("/"))
+        repo = "~" if cwd_norm.rstrip("/") == home_norm else os.path.basename(cwd_norm.rstrip("/"))
     labels = [x for x in (workspace, branch) if x]
     if len(labels) == 2 and labels[0].lower() == labels[1].lower():
         labels = labels[:1]
@@ -215,7 +228,7 @@ def session_name(cwd: str, branch: str, title: str, fallback_id: str, home: str 
 
 def unit_of(cwd: str, session_id: str) -> dict:
     unit_id = cwd or session_id
-    parts = [p for p in (unit_id or "").split("/") if p]
+    parts = [p for p in (unit_id or "").replace("\\", "/").split("/") if p]
     name = " · ".join(parts[-2:]) if parts else (unit_id or "")
     return {"id": unit_id, "name": name, "kind": "directory"}
 

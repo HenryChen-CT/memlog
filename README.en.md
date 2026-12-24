@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <strong>memlog</strong> is an open, local-first memory layer for your work (macOS).<br>
-  Connect chats, meetings, tickets, and AI sessions into local SQLite, and serve source-attributed raw context to any agent or app via MCP, hooks, and a JSON CLI.
+  <strong>memlog</strong> is an open, local-first memory layer for your work (macOS &amp; Windows).<br>
+  Connect chats, meetings, tickets, and AI sessions into local SQLite, and serve source-attributed raw context to any agent or app via MCP, hooks, a JSON CLI, and a local Web console (<code>memlog ui</code>).
 </p>
 
 <p align="center">
@@ -41,47 +41,71 @@ With **memlog** connected, just ask whichever agent you are in (*fictional examp
 
 ### Design Principles
 
-- **Local-first, zero background cloud LLMs**: collection, whitelist filtering, SQLite storage, and local hybrid search all run on your Mac. memlog itself calls no cloud LLM — no background summarization and no ongoing token burn.
+- **Local-first, zero background cloud LLMs**: collection, whitelist filtering, SQLite storage, and local hybrid search all run on your machine. memlog itself calls no cloud LLM — no background summarization and no ongoing token burn.
 - **Cross-tool, never locked to one agent**: one local memory store serves Claude Code, Cursor, Codex, and any MCP-capable client or script. Switch agents and pick up right where you left off.
 - **Queryable by person, topic, ticket, or day — with attribution**: returns timestamped, source-attributed raw quotes rather than opaque summaries.
-- **Open at both ends**: ingest new sources with a minimal plugin contract, and build workflows on top via MCP or the read-only JSON CLI.
+- **Open at both ends**: ingest new sources with a minimal plugin contract, and build workflows on top via MCP, the read-only JSON CLI, or the zero-dependency local Web console (`memlog ui`).
 
-> **Platform**: **macOS only** (`launchd` background daemon, macOS Keychain, native menu bar app).
+> **Platform**: **macOS & Windows**.
+> - **macOS**: full support (native menu bar, Apple Vision image OCR, one-click release updates, all sources).
+> - **Windows**: background core, MCP, CLI, local Web UI (`memlog ui`), and Slack (text) / Jira / Claude Code / Cursor / Copilot sources (QQ local store and image OCR are not included on Windows).
 
 ---
 
 ## Quick Install
 
-### Official Release Archive (Recommended — supports one-click updates)
+### macOS
+
+#### Official Release Archive (Recommended — supports one-click updates)
 
 Download the latest release archive from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases), verify against `SHA256SUMS.txt`, and extract into a **new standalone directory** (do not overwrite an existing install):
 
 ```bash
-VERSION=0.3.0
+VERSION=0.4.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 ```
 
 > For local development or before a Release is published, use `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`. **Git checkouts are intentionally blocked from one-click auto-updates**; update git checkouts with `git pull`.
 
-#### Let your agent install it (recommended)
+**Let your agent install it (recommended)**: open **Claude Code**, **Cursor**, or **Codex** inside the extracted directory and say:
 
-Open **Claude Code**, **Cursor**, or **Codex** inside the extracted directory and say:
-
-> This directory is memlog. Read `AGENTS.md` and install it on this Mac for me.
+> This directory is memlog. Read `AGENTS.md` and install it on this machine for me.
 
 The agent follows [AGENTS.md](AGENTS.md) and [AGENT_INSTALL.md](AGENT_INSTALL.md) step by step (the guide is in Chinese; agents follow it in any language), wires MCP and hooks via `memlog install` without hand-editing config files, and pauses whenever you need to act in person (Keychain prompt, picking channels, Codex hook confirmation; see [docs/diagrams/install.en.svg](docs/diagrams/install.en.svg)).
 
-#### Or install manually (only local AI sessions enabled by default)
+**Or install manually (only local AI sessions enabled by default)**:
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # build Keychain reader and native menu bar app
-.venv/bin/memlog install-launchd             # start background core and menu bar app
+.venv/bin/memlog install-launchd             # start background core and menu bar (or memlog install-service)
 .venv/bin/memlog install                     # wire Claude Code / Cursor / Codex (MCP + hooks)
+.venv/bin/memlog ui                          # optional: open local Web console (127.0.0.1:18421)
 .venv/bin/memlog doctor                      # verify collection, search, and agent wiring
 ```
 
-Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ). Enable any source you want from the menu bar or via `memlog source <name> on` and tick channels in the whitelist — see [docs/reference.en.md](docs/reference.en.md) and [AGENT_INSTALL.md](AGENT_INSTALL.md).
+### Windows (PowerShell)
+
+On Windows, install from source and update with `git pull`. Includes background scheduled task, MCP, CLI, local Web console (`memlog ui`), and Slack (text) / Jira / Claude Code / Cursor / Copilot sources.
+
+**Let your agent install it**: open **Claude Code**, **Cursor**, or **Codex** inside the cloned directory and say:
+
+> This directory is memlog. Read `AGENTS.md` and install it on this machine for me.
+
+**Or install manually (PowerShell)**:
+
+```powershell
+git clone https://github.com/HenryChen-CT/memlog.git
+cd memlog
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -e .
+.venv\Scripts\memlog install-service         # register Windows Scheduled Task (or run .venv\Scripts\memlog run)
+.venv\Scripts\memlog install                 # wire Claude Code / Cursor / Codex (MCP + hooks)
+.venv\Scripts\memlog ui                      # open local Web console (127.0.0.1:18421)
+.venv\Scripts\memlog doctor                  # verify collection, search, and agent wiring
+```
+
+Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ). Enable any source you want from the menu bar, local Web console (`memlog ui`), or via `memlog source <name> on` and tick channels in the whitelist — see [docs/reference.en.md](docs/reference.en.md) and [AGENT_INSTALL.md](AGENT_INSTALL.md).
 
 <details>
 <summary>Safely migrating from a legacy or git install to a Release archive (do not overwrite)</summary>
@@ -99,7 +123,7 @@ Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ)
 | Layer | Shipped Today (Ready to Use) | Build on Top of memlog |
 |---|---|---|
 | **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `slack`, `jira` (30-day window), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
-| **Memory Core** | Local SQLite store, per-conversation whitelist, hybrid keyword + optional local semantic search, scheduled polling with adaptive partial refresh, quiet hours throttling, native menu bar, and one-click updater. | — |
+| **Memory Core** | Local SQLite store, per-conversation whitelist, hybrid keyword + optional local semantic search, scheduled polling with adaptive partial refresh, quiet hours throttling, macOS native menu bar, cross-platform local Web UI (`memlog ui`), and one-click updater. | — |
 | **Interfaces (Out)** | stdio **MCP server**, **Prompt Hooks** (auto-inject ticket context), and read-only structured **JSON CLI**. | Daily/weekly work digests, cross-channel unread & reply triage, meeting ASR glossary correction (e.g. Murmur calling `memlog glossary`), personal assistant scripts, or custom desktop UIs. |
 
 > **Freshness note**: memlog is based on local scheduled polling, not real-time sync for every source. Selected sources support adaptive partial refresh, and your agent can trigger an on-demand refresh before answering. See scheduling details in [docs/reference.en.md](docs/reference.en.md#4-freshness--adaptive-scheduling-v030).
@@ -140,7 +164,7 @@ Simply tell your coding agent:
    - Fresh installs **only enable local AI sessions by default** (`claude-session`, `cursor-session`, `copilot-session`). Slack, Jira, Murmur, and QQ stay off until you explicitly enable them.
    - Chat sources are gated by the whitelist: un-ticked Slack channels **only collect messages that `@`-mention you** (plus surrounding context), unless explicitly blocked. All other channels and DMs are stored only after you tick them. Pause or permanently delete history anytime.
 2. **Third-party agent privacy boundary**:
-   - Data stays locally on your Mac, and memlog makes **no background cloud LLM calls**;
+   - Data stays locally on your machine, and memlog makes **no background cloud LLM calls**;
    - However, when you ask Claude Code, Cursor, Codex, or another external agent a question, **only the retrieved raw snippets returned to that conversation are sent to that agent's model**.
 3. **Unofficial integrations & risks**:
    - **Slack**: reads the local login cookie stored by the Slack desktop app (via Keychain) to obtain a session token. This is **not an officially supported Slack integration** and may break if Slack changes its mechanism (workspace filtering is supported in config).

@@ -45,3 +45,21 @@ def test_sync_backfills_existing_rows(memlog_env):
     s.db.execute("delete from events_bigram_src")
     s.db.commit()
     assert bigram.sync(s.db) == 1 and [h["id"] for h in search_raw(s.db, "权限")] == ["a"]
+
+
+def test_sync_skips_full_scan_when_unchanged_and_catches_in_place_update(memlog_env):
+    s = Store()
+    put(s, "a", "权限不够")
+    assert bigram.sync(s.db) == 0
+    # 第二次无变化：命中轻量指纹快路径
+    assert bigram.sync(s.db) == 0
+    meta = s.db.execute("select value from cursors where plugin=?", (bigram.SYNC_META_KEY,)).fetchone()
+    assert meta is not None
+    # 原地更新文本 + content_hash + updated_at（模拟跳过 upsert 的直接变更）
+    s.db.execute(
+        "update events set text='发布检查', content_hash='hash-updated', updated_at='2099-01-01T00:00:00+00:00' where id='a'"
+    )
+    s.db.commit()
+    assert bigram.sync(s.db) == 1
+    assert [h["id"] for h in search_raw(s.db, "发布")] == ["a"]
+    assert search_raw(s.db, "权限") == []

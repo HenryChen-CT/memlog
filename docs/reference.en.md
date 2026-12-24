@@ -14,6 +14,8 @@ This reference covers memlog's CLI commands, structured JSON feed, MCP tools, op
 |---|---|
 | `memlog doctor` | Check collection, search, agent wiring (MCP / hooks), and environment health |
 | `memlog install` / `memlog uninstall` | Wire memlog into / out of installed Claude Code, Cursor, and Codex |
+| `memlog install-service` / `memlog uninstall-service` | Install or remove the background auto-start service (macOS LaunchAgent / Windows Scheduled Task) |
+| `memlog ui [--port 18421] [--no-open]` | Start the zero-dependency local Web console (binds to `127.0.0.1:18421` by default, auto-increments if busy) |
 | `memlog status` | Show last success / failure and health status per source |
 | `memlog source <name> on\|off` | Enable or disable a source plugin |
 | `memlog once <name>` | Run one immediate collection cycle for a source (e.g. `memlog once slack`) |
@@ -72,8 +74,11 @@ memlog is built on local scheduled polling — it does not promise instant real-
 ## 5. Data Paths & Optional Sources
 
 ### Local Storage Paths
-- **Database & state**: `~/Library/Application Support/memlog/` (override with `MEMLOG_HOME`).
-- **Whitelist & plain Markdown**: `~/memlog-vault/` (override with `MEMLOG_VAULT`) — a plain folder, no specific note app required.
+- **Database & state**:
+  - macOS: `~/Library/Application Support/memlog/`
+  - Windows: `%LOCALAPPDATA%\memlog\` (falls back to `%USERPROFILE%\AppData\Local\memlog\`)
+  - Override with `MEMLOG_HOME`.
+- **Whitelist & plain Markdown**: `~/memlog-vault/` (`%USERPROFILE%\memlog-vault\` on Windows; override with `MEMLOG_VAULT`) — a plain folder, no specific note app required.
 
 ### Slack (Optional — Unofficial Integration)
 The Slack plugin decrypts the local Slack desktop login cookie via Keychain to obtain a session token (cached in `state/slack/tokens.json`, mode `0600`). To enable:

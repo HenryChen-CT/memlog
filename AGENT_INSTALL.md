@@ -15,16 +15,27 @@
 - 不要把用户的聊天内容、token、邮箱贴进任何外部服务。
 - 下面的命令用到两个变量。你的 shell 不一定保留上一条命令的状态，所以**每条命令前都先赋值**（把第一行换成仓库的真实绝对路径）：
 
-  ```bash
-  REPO=/仓库的绝对路径
-  DATA="$HOME/Library/Application Support/memlog"
-  ```
+  - **macOS（zsh / bash）**：
+
+    ```bash
+    REPO=/仓库的绝对路径
+    DATA="$HOME/Library/Application Support/memlog"
+    ```
+
+  - **Windows（PowerShell）**：
+
+    ```powershell
+    $REPO = "C:\仓库的绝对路径"
+    $DATA = "$env:LOCALAPPDATA\memlog"
+    ```
 
   没赋值就运行，`cd "$REPO"` 不会报错，命令会跑在别的目录里。
-- `memlog` 命令没有装进 PATH，一律写 `"$REPO/.venv/bin/memlog"`（下文简写成 `.venv/bin/memlog`，前面都带 `cd "$REPO"`）。
+- `memlog` 命令没有装进 PATH：macOS 一律写 `"$REPO/.venv/bin/memlog"`（下文简写成 `.venv/bin/memlog`），Windows 一律写 `"$REPO\.venv\Scripts\memlog"`。
 - 仓库目录装好以后不要移动或删除：后台任务和 agent 里登记的都是这个目录下的绝对路径。移动了就在新位置重新运行第 5、6 步。
 
 ## 0. 前提检查
+
+### macOS
 
 ```bash
 sw_vers -productName                                    # 必须是 macOS
@@ -35,10 +46,20 @@ ls "$HOME/Library/Application Support/Slack/Cookies"    # Slack 桌面端装过�
 
 - 验证：第一条输出 `macOS`；第二条至少打印出一个 3.12 以上的版本号（前面几个报 command not found 没关系）；后两条打印出路径。
 - 失败时：
-  - 不是 macOS：停下来告诉用户，memlog 目前只支持 macOS。
   - 没有 Python 3.12 以上：`brew install python@3.12`（没有 Homebrew 就从 python.org 装）。
   - 没有 Command Line Tools：`xcode-select --install`，会弹窗，【用户操作】点「安装」。
   - 没有 Slack 的 Cookies 文件：【用户操作】安装 Slack 桌面端并登录要采集的 workspace。要用 slack.com 下载的版本；App Store 版把数据放在别的位置，memlog 读不到。
+
+### Windows（PowerShell）
+
+```powershell
+py -3.12 --version                                      # 需 Python 3.12+
+Test-Path "$env:APPDATA\Slack\Network\Cookies"          # 如要采 Slack，检查桌面端是否装过并登录
+```
+
+- Windows 支持核心后台、MCP、CLI、本地 Web UI（`memlog ui`）与 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源（暂不含 QQ 本地库采集与图片 OCR）。
+- 直接跳过第 2 步（Swift 编译钥匙串和菜单栏仅 macOS 需要），第 5 步改用 `memlog install-service`（或直接运行 `memlog run`），安装完成后可用 `memlog ui` 打开本地网页控制台。
+- Windows 通过 `git clone` 安装，后续用 `git pull` 升级。
 
 **【问用户】** 把下面两点讲给用户，得到确认再继续：
 
@@ -47,16 +68,26 @@ ls "$HOME/Library/Application Support/Slack/Cookies"    # Slack 桌面端装过�
 
 ## 1. 安装 Python 包
 
+**macOS**：
+
 ```bash
 cd "$REPO"
 python3.12 -m venv .venv          # 版本号用第 0 步实际找到的
 .venv/bin/pip install -e .
 ```
 
-- 验证：`.venv/bin/memlog --help` 列出 `run`、`install`、`doctor`、`mcp` 等子命令。
+**Windows（PowerShell）**：
+
+```powershell
+cd "$REPO"
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -e .
+```
+
+- 验证：`.venv/bin/memlog --help`（Windows：`.venv\Scripts\memlog --help`）列出 `run`、`ui`、`install`、`install-service`、`doctor`、`mcp` 等子命令。
 - 失败时：把 pip 的完整报错给用户看。直接依赖只有 numpy、mcp（会带进来一些间接依赖），都有现成的安装包，正常不需要编译。
 
-## 2. 编译钥匙串读取器和菜单栏
+## 2. 编译钥匙串读取器和菜单栏（仅 macOS，Windows 跳过）
 
 ```bash
 cd "$REPO" && zsh sensors/build.sh keychain menubar
@@ -110,6 +141,8 @@ backfill_days = 90
 
 ## 5. 后台运行
 
+**macOS**：
+
 ```bash
 cd "$REPO" && .venv/bin/memlog install-launchd
 ```
@@ -118,6 +151,19 @@ cd "$REPO" && .venv/bin/memlog install-launchd
 - 验证：`launchctl list | grep com.memlog` 能看到 `com.memlog.daemon` 和 `com.memlog.menubar`。再请用户看一眼菜单栏有没有出现 memlog 图标。
 - 失败时：看 `$DATA/logs/daemon.log` 最后 50 行。
 - 重新安装：再运行一次这条命令就行，它会先停掉旧的。
+
+**Windows（PowerShell）**：
+
+```powershell
+cd "$REPO"
+.venv\Scripts\memlog install-service   # 注册 Windows 计划任务（或直接运行 .venv\Scripts\memlog run）
+.venv\Scripts\memlog ui                # 可选：打开本地 Web 控制台（默认 127.0.0.1:18421）
+```
+
+- `memlog install-service` 在 macOS 上等价于配置 LaunchAgent，在 Windows 上配置计划任务。
+- 不想注册计划任务时，也可以在前台直接运行 `.venv\Scripts\memlog run`。
+- 卸载后台服务：macOS 用 `memlog uninstall-launchd` 或 `memlog uninstall-service`；Windows 用 `memlog uninstall-service`。
+- 验证：`.venv\Scripts\memlog doctor` 不报 ❌，访问 `http://127.0.0.1:18421` 可打开本地 Web 控制台（`--port` 指定端口，`--no-open` 不自动拉起浏览器）。
 
 ## 6. 接进 agent
 
@@ -318,12 +364,23 @@ workspaces = ["workspace 名字、team id 或域名"]   # 不写就采所有已�
 
 ## 卸载
 
+**macOS**：
+
 ```bash
 cd "$REPO"
 .venv/bin/memlog uninstall            # 从 agent 里撤掉 MCP 和 hook
-.venv/bin/memlog uninstall-launchd    # 停掉后台进程和菜单栏
+.venv/bin/memlog uninstall-launchd    # 停掉后台进程和菜单栏（也可用 uninstall-service）
 # 数据：rm -rf "$HOME/Library/Application Support/memlog" "$HOME/memlog-vault"（先问用户）
 ```
 
-- 验证：`.venv/bin/memlog doctor` 里各 agent 显示「MCP 没注册，hook 没接」；`launchctl list | grep com.memlog` 没有输出。
+**Windows（PowerShell）**：
+
+```powershell
+cd "$REPO"
+.venv\Scripts\memlog uninstall            # 从 agent 里撤掉 MCP 和 hook
+.venv\Scripts\memlog uninstall-service    # 移除 Windows 计划任务
+# 数据：Remove-Item -Recurse -Force "$env:LOCALAPPDATA\memlog", "$HOME\memlog-vault"（先问用户）
+```
+
+- 验证：`.venv/bin/memlog doctor`（Windows：`.venv\Scripts\memlog doctor`）里各 agent 显示「MCP 没注册，hook 没接」；macOS 上 `launchctl list | grep com.memlog` 没有输出。
 - 安装时留下的 `*.memlog-bak` 备份不会自动删。

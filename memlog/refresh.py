@@ -25,6 +25,18 @@ POLL_EVERY = 0.5
 HEARTBEAT_STALE = 30   # 心跳超过这么多秒没更新，就当核心没在运行或卡住了
 
 
+def _atomic_replace(tmp, path, retries: int = 5, delay: float = 0.02) -> None:
+    """原子替换文件；Windows 下目标文件短时被其他进程占用时短暂重试。"""
+    for attempt in range(retries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt + 1 >= retries:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
 def _dir():
     d = paths.state_dir() / "refresh"
     d.mkdir(parents=True, exist_ok=True)
@@ -44,12 +56,22 @@ def is_quick(rid: str | None) -> bool:
     return bool(rid) and rid.startswith(QUICK_PREFIX)
 
 
+def _request_path(name: str, quick: bool = False) -> "os.PathLike":
+    return _dir() / f"{name}.{'quick.' if quick else ''}request"
+
+
 def request(name: str, quick: bool = False) -> str:
+    """投递「立刻采一轮」请求并返回请求号。
+
+    full（非 quick）与 quick（``MEMLOG_QUICK=1``）分文件存放（``<name>.request`` /
+    ``<name>.quick.request``），避免 ``menubar`` / ``get_unread`` 的快速轮覆盖正在排队的
+    full 请求导致调用方干等超时；同时完全兼容外部直接写 ``<name>.request`` 的协议。
+    """
     rid = (QUICK_PREFIX if quick else "") + uuid.uuid4().hex
-    path = _dir() / f"{name}.request"
+    path = _request_path(name, quick=quick)
     tmp = path.with_suffix(".request.tmp")
-    tmp.write_text(rid)
-    os.replace(tmp, path)
+    tmp.write_text(rid, encoding="utf-8")
+    _atomic_replace(tmp, path)
     nudge()
     return rid
 
@@ -81,7 +103,7 @@ def hint(name: str, targets: list[str] | None = None, reason: str = "hint",
     path = _hints_dir() / f"{name}.{hid}.hint.json"
     tmp = path.with_suffix(".hint.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_replace(tmp, path)
     nudge()
     return hid
 
@@ -126,30 +148,36 @@ NUDGE_FRESH = 5        # 心跳在这么多秒之内才发信号：进程号被�
 
 def nudge(clock=time.time, kill=os.kill) -> bool:
     """叫醒核心马上看请求单，不用等它下一秒的 tick（平均省半秒）。核心在心跳里写了 wake（它装了
-    SIGUSR1 的处理函数）而且心跳是刚写的，才发信号。"""
+    SIGUSR1 的处理函数）而且心跳是刚写的，才发信号。Windows 无 SIGUSR1，直接返回 False 走心跳轮询。"""
+    sig = getattr(signal, "SIGUSR1", None)
+    if sig is None:
+        return False
     try:
-        hb = json.loads((_dir() / "core.heartbeat").read_text())
+        hb = json.loads((_dir() / "core.heartbeat").read_text(encoding="utf-8"))
         if not hb.get("wake") or clock() - hb.get("at", 0) > NUDGE_FRESH:
             return False
-        kill(int(hb["pid"]), signal.SIGUSR1)
+        kill(int(hb["pid"]), sig)
         return True
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def claim(name: str) -> str | None:
-    """核心调用：有请求就认领并返回请求号。"""
-    path = _dir() / f"{name}.request"
-    try:
-        rid = path.read_text().strip()
-        path.unlink()
-    except FileNotFoundError:
-        return None
-    return rid or None
+    """核心调用：有请求就认领并返回请求号。full 优先于 quick，避免快速轮饿死正在排队的完整轮。"""
+    for quick in (False, True):
+        path = _request_path(name, quick=quick)
+        try:
+            rid = path.read_text(encoding="utf-8").strip()
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        if rid:
+            return rid
+    return None
 
 
 def pending(name: str) -> bool:
-    return (_dir() / f"{name}.request").exists()
+    return _request_path(name, quick=False).exists() or _request_path(name, quick=True).exists()
 
 
 def beat(running: list[str], clock=time.time, wake: bool = False, housekeeping: bool = False) -> None:
@@ -157,15 +185,16 @@ def beat(running: list[str], clock=time.time, wake: bool = False, housekeeping: 
     path = _dir() / "core.heartbeat"
     tmp = path.with_suffix(".heartbeat.tmp")
     tmp.write_text(json.dumps({"at": clock(), "running": sorted(running), "pid": os.getpid(),
-                               "wake": wake, "housekeeping": bool(housekeeping)}))
-    os.replace(tmp, path)
+                               "wake": wake, "housekeeping": bool(housekeeping)}),
+                   encoding="utf-8")
+    _atomic_replace(tmp, path)
 
 
 def core_state(name: str, clock=time.time) -> tuple[str, float | None]:
     """请求没被认领时判断原因。返回 (状态, 心跳距今秒数)：
     down = 没有心跳或心跳过期（核心没在运行 / 卡住了）；busy = 这个插件上一轮还在跑；idle = 核心在线但还没认领。"""
     try:
-        hb = json.loads((_dir() / "core.heartbeat").read_text())
+        hb = json.loads((_dir() / "core.heartbeat").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "down", None
     age = max(0.0, clock() - hb.get("at", 0))
@@ -177,8 +206,9 @@ def core_state(name: str, clock=time.time) -> tuple[str, float | None]:
 def finish(name: str, rid: str, result: dict) -> None:
     path = _dir() / f"{name}.done"
     tmp = path.with_suffix(".done.tmp")
-    tmp.write_text(json.dumps({"request": rid, "finished_at": time.time(), **result}, ensure_ascii=False))
-    os.replace(tmp, path)
+    tmp.write_text(json.dumps({"request": rid, "finished_at": time.time(), **result}, ensure_ascii=False),
+                   encoding="utf-8")
+    _atomic_replace(tmp, path)
 
 
 def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.sleep,
@@ -190,7 +220,7 @@ def wait(rids: dict[str, str], timeout: float, clock=time.monotonic, sleep=time.
         for name, rid in rids.items():
             if out[name] is None:
                 try:
-                    done = json.loads((_dir() / f"{name}.done").read_text())
+                    done = json.loads((_dir() / f"{name}.done").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
                 if done.get("request") == rid:

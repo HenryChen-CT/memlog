@@ -13,9 +13,26 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SLACK_DIR = os.path.expanduser("~/Library/Application Support/Slack")
+def _default_slack_dir() -> str:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return os.path.join(appdata, "Slack")
+        return os.path.join(os.path.expanduser("~"), "AppData", "Roaming", "Slack")
+    return os.path.expanduser("~/Library/Application Support/Slack")
+
+
+SLACK_DIR = _default_slack_dir()
 REPO = os.environ.get("MEMLOG_REPO") or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 KEYCHAIN = os.path.join(REPO, "bin", "memlog-keychain")
+
+
+def _slack_config() -> dict:
+    try:
+        from memlog import config
+        return config.load().get("slack", {}) or {}
+    except Exception:
+        return {}
 
 
 class AuthError(Exception):
@@ -23,6 +40,17 @@ class AuthError(Exception):
 
 
 def d_cookie() -> str:
+    env_cookie = os.environ.get("MEMLOG_SLACK_COOKIE", "").strip()
+    if env_cookie:
+        return env_cookie
+    cfg_cookie = str(_slack_config().get("cookie") or "").strip()
+    if cfg_cookie:
+        return cfg_cookie
+    if sys.platform != "darwin":
+        raise AuthError(
+            "当前平台不支持 macOS Keychain 读取 Slack cookie；请设置环境变量 MEMLOG_SLACK_COOKIE "
+            "或在 config.toml 的 [slack] 下配置 cookie（以及 tokens / MEMLOG_SLACK_TOKENS）"
+        )
     try:
         pw = subprocess.run([KEYCHAIN, "Slack Safe Storage"], capture_output=True, text=True, check=True).stdout.strip()
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
@@ -201,9 +229,18 @@ def wanted(only, *keys) -> bool:
 
 def workspace_tokens(cookie: str, only=None) -> list[str]:
     """每个 workspace 一个 token；企业版展开成下属 workspace（企业级 token 不能列会话）。
-    `only`：只要这些 workspace（名字 / team id / 域名，小写集合）；不在里面的连 token 都不取。"""
+    `only`：只要这些 workspace（名字 / team id / 域名，小写集合）；不在里面的连 token 都不取。
+    优先读取环境变量 MEMLOG_SLACK_TOKENS / MEMLOG_SLACK_TOKEN 或 config.toml 的 [slack] tokens。"""
+    env_tokens = os.environ.get("MEMLOG_SLACK_TOKENS") or os.environ.get("MEMLOG_SLACK_TOKEN") or ""
+    if env_tokens.strip():
+        return [t.strip() for t in env_tokens.split(",") if t.strip()]
+    cfg_tokens = _slack_config().get("tokens")
+    if isinstance(cfg_tokens, list) and cfg_tokens:
+        cleaned = [str(t).strip() for t in cfg_tokens if str(t).strip()]
+        if cleaned:
+            return cleaned
     only = {x.lower() for x in only} if only else None
-    with open(os.path.join(SLACK_DIR, "storage", "root-state.json")) as f:
+    with open(os.path.join(SLACK_DIR, "storage", "root-state.json"), encoding="utf-8") as f:
         state = json.load(f)
     tokens, logged_in = [], False
     for ws in (state.get("workspaces") or {}).values():
