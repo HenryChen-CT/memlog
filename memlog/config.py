@@ -19,7 +19,7 @@ DEFAULTS = {
 
 def load() -> dict:
     f = paths.home() / "config.toml"
-    raw = tomllib.loads(f.read_text()) if f.exists() else {}
+    raw = tomllib.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     cfg = {k: dict(v) for k, v in DEFAULTS.items()}
     for k, v in raw.items():
         if isinstance(v, dict):

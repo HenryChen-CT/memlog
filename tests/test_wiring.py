@@ -21,7 +21,7 @@ def install(home, agents=None, **kw):
 
 
 def load(path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_install_wires_all_three_agents(home):
@@ -42,7 +42,7 @@ def test_install_wires_all_three_agents(home):
     # Cursor 也读 Claude Code 的 hook，按命令字符串去重：两边必须一字不差
     assert cursor["hooks"]["beforeSubmitPrompt"][0]["command"] == hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
 
-    codex = tomllib.loads((home / ".codex/config.toml").read_text())["mcp_servers"]["memlog"]
+    codex = tomllib.loads((home / ".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["memlog"]
     assert codex == {"command": BIN, "args": ["mcp"]}
     assert load(home / ".codex/hooks.json")["hooks"]["UserPromptSubmit"][0]["hooks"][0]["type"] == "command"
 
@@ -54,22 +54,22 @@ def test_install_wires_all_three_agents(home):
 
 def test_install_twice_changes_nothing(home):
     install(home)
-    before = {p: p.read_text() for p in home.rglob("*") if p.is_file()}
+    before = {p: p.read_text(encoding="utf-8") for p in home.rglob("*") if p.is_file()}
     lines = install(home)
     assert all("已经接好" in line for line in lines if line.startswith("✅"))
-    assert {p: p.read_text() for p in home.rglob("*") if p.is_file()} == before
+    assert {p: p.read_text(encoding="utf-8") for p in home.rglob("*") if p.is_file()} == before
 
 
 def test_keeps_what_the_user_already_has(home):
-    (home / ".claude.json").write_text(json.dumps({"numStartups": 7, "mcpServers": {"other": {"command": "x"}}}))
+    (home / ".claude.json").write_text(json.dumps({"numStartups": 7, "mcpServers": {"other": {"command": "x"}}}), encoding="utf-8")
     (home / ".claude/settings.json").write_text(json.dumps(
-        {"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "deja hook-context"}]}]}}))
+        {"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "deja hook-context"}]}]}}), encoding="utf-8")
     (home / ".cursor/hooks.json").write_text(json.dumps(
-        {"version": 1, "hooks": {"stop": [{"command": "orca.sh"}], "beforeSubmitPrompt": [{"command": "orca.sh"}]}}))
+        {"version": 1, "hooks": {"stop": [{"command": "orca.sh"}], "beforeSubmitPrompt": [{"command": "orca.sh"}]}}), encoding="utf-8")
     (home / ".codex/config.toml").write_text('model = "x"\n\n[mcp_servers.deja]\ncommand = "/opt/homebrew/bin/deja"\n'
-                                             'args = ["mcp"]\n\n[projects."/a b"]\ntrust_level = "trusted"\n')
+                                             'args = ["mcp"]\n\n[projects."/a b"]\ntrust_level = "trusted"\n', encoding="utf-8")
     (home / ".codex/hooks.json").write_text(json.dumps(
-        {"hooks": {"SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "deja"}]}]}}))
+        {"hooks": {"SessionStart": [{"matcher": "startup|resume", "hooks": [{"type": "command", "command": "deja"}]}]}}), encoding="utf-8")
     install(home)
 
     claude = load(home / ".claude.json")
@@ -79,7 +79,7 @@ def test_keeps_what_the_user_already_has(home):
     assert settings["hooks"]["SessionStart"][0]["hooks"][0]["command"] == "deja hook-context"
     cursor = load(home / ".cursor/hooks.json")["hooks"]
     assert cursor["stop"] == [{"command": "orca.sh"}] and len(cursor["beforeSubmitPrompt"]) == 2
-    config = tomllib.loads((home / ".codex/config.toml").read_text())
+    config = tomllib.loads((home / ".codex/config.toml").read_text(encoding="utf-8"))
     assert config["model"] == "x" and set(config["mcp_servers"]) == {"deja", "memlog"}
     assert config["projects"]["/a b"]["trust_level"] == "trusted"
     # Codex 按位置记信任：别人的 hook 位置不能动，memlog 的追加在后面
@@ -91,7 +91,7 @@ def test_keeps_what_the_user_already_has(home):
     assert load(home / ".claude/settings.json")["hooks"] == {
         "SessionStart": [{"hooks": [{"type": "command", "command": "deja hook-context"}]}]}
     assert load(home / ".cursor/hooks.json")["hooks"]["beforeSubmitPrompt"] == [{"command": "orca.sh"}]
-    assert set(tomllib.loads((home / ".codex/config.toml").read_text())["mcp_servers"]) == {"deja"}
+    assert set(tomllib.loads((home / ".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]) == {"deja"}
     assert all("本来就没接" in line for line in wiring.uninstall(env={}, home=home))
 
 
@@ -103,14 +103,14 @@ def test_no_backup_for_files_install_created_or_on_uninstall(home):
 
 def test_moved_repo_updates_commands_in_place(home):
     install(home)
-    text = (home / ".codex/config.toml").read_text()
+    text = (home / ".codex/config.toml").read_text(encoding="utf-8")
     (home / ".codex/config.toml").write_text(text + 'startup_timeout_sec = 30\n\n[mcp_servers.memlog.tools.search_memory]\n'
-                                                    'approval_mode = "approve"\n')
+                                                    'approval_mode = "approve"\n', encoding="utf-8")
     wiring.install(env={}, home=home, command="/new/bin/memlog", python="/new/bin/python")
     assert load(home / ".cursor/mcp.json")["mcpServers"]["memlog"]["command"] == "/new/bin/memlog"
     hooks = load(home / ".claude/settings.json")["hooks"]
     assert len(hooks["SessionStart"]) == 1 and hooks["SessionStart"][0]["hooks"][0]["command"].startswith("/new/bin/python ")
-    codex = tomllib.loads((home / ".codex/config.toml").read_text())["mcp_servers"]["memlog"]
+    codex = tomllib.loads((home / ".codex/config.toml").read_text(encoding="utf-8"))["mcp_servers"]["memlog"]
     assert codex["command"] == "/new/bin/memlog" and codex["startup_timeout_sec"] == 30      # 用户加的设置还在
     assert codex["tools"]["search_memory"]["approval_mode"] == "approve"
 
@@ -136,12 +136,12 @@ def test_config_dirs_follow_each_agents_env(tmp_path):
 
 
 def test_unreadable_file_is_reported_and_left_alone(home):
-    (home / ".cursor/hooks.json").write_text('{"version": 1, // 注释\n "hooks": {}}')
-    (home / ".codex/config.toml").write_text("mcp_servers = { deja = { command = \"deja\" } }\n")
+    (home / ".cursor/hooks.json").write_text('{"version": 1, // 注释\n "hooks": {}}', encoding="utf-8")
+    (home / ".codex/config.toml").write_text("mcp_servers = { deja = { command = \"deja\" } }\n", encoding="utf-8")
     lines = install(home)
     assert sum(line.startswith("❌") for line in lines) == 2 and sum(line.startswith("✅") for line in lines) == 1
-    assert "注释" in (home / ".cursor/hooks.json").read_text()
-    assert (home / ".codex/config.toml").read_text().startswith("mcp_servers = {")
+    assert "注释" in (home / ".cursor/hooks.json").read_text(encoding="utf-8")
+    assert (home / ".codex/config.toml").read_text(encoding="utf-8").startswith("mcp_servers = {")
     assert wiring.status("cursor", env={}, home=home).notes          # doctor 能看到原因
 
 
@@ -151,7 +151,7 @@ def test_codex_hooks_wait_for_trust(home):
     st = wiring.status("codex", env={}, home=home)
     assert st.hooks == "ok" and any("还没在 Codex 里确认" in n for n in st.notes)
     hooks_file = home / ".codex/hooks.json"
-    with (home / ".codex/config.toml").open("a") as f:
+    with (home / ".codex/config.toml").open("a", encoding="utf-8") as f:
         for event in ("session_start", "user_prompt_submit"):
             f.write(f'\n[hooks.state."{hooks_file}:{event}:0:0"]\nenabled = true\ntrusted_hash = "sha256:abc"\n')
     assert not any("确认" in n for n in wiring.status("codex", env={}, home=home).notes)
@@ -159,5 +159,5 @@ def test_codex_hooks_wait_for_trust(home):
 
 
 def test_project_level_claude_registration_counts(home):
-    (home / ".claude.json").write_text(json.dumps({"projects": {"/x": {"mcpServers": {"memlog": {"command": "memlog"}}}}}))
+    (home / ".claude.json").write_text(json.dumps({"projects": {"/x": {"mcpServers": {"memlog": {"command": "memlog"}}}}}), encoding="utf-8")
     assert wiring.status("claude-code", env={}, home=home).mcp == "ok"

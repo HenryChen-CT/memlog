@@ -3,6 +3,11 @@
 不碰真实 QQ / 钥匙串：网络、加密库、key 抓取都靠 monkeypatch；
 lldb 模块里的二进制扫描用合成指令验证。
 """
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only plugin")
+
 import argparse
 import importlib.util
 import struct

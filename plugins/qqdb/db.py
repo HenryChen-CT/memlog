@@ -111,13 +111,13 @@ def prepare_mirror(db_path: Path, work: Path, *, force_rebuild: bool = False) ->
 
 def _read_meta(work: Path) -> dict:
     try:
-        return json.loads((work / "mirror.meta.json").read_text())
+        return json.loads((work / "mirror.meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def _write_meta(work: Path, db_path: Path, main_sig: list | None = None) -> None:
-    (work / "mirror.meta.json").write_text(json.dumps({"src": str(db_path), "main": main_sig}))
+    (work / "mirror.meta.json").write_text(json.dumps({"src": str(db_path), "main": main_sig}), encoding="utf-8")
 
 
 def invalidate_mirror(work: Path) -> None:

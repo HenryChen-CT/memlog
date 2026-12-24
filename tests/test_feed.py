@@ -18,7 +18,7 @@ def put(s, id, text, conv="kai", name="kai", kind="private", actor="u_kai", acto
 
 def prefixes(*keys):
     paths.home().mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text(f"[refs]\nprefixes = {json.dumps(list(keys))}\n")
+    (paths.home() / "config.toml").write_text(f"[refs]\nprefixes = {json.dumps(list(keys))}\n", encoding="utf-8")
 
 
 def test_events_new_messages_since_cursor_with_person_and_refs(memlog_env):
@@ -95,8 +95,8 @@ def test_read_state_passes_client_positions_and_badge_floor(memlog_env):
     f = paths.meta_file("qqdb", "read")
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"at": "2026-12-10T08:00:00+00:00",
-                             "conversations": {"kai": {"last_read": "2026-12-10T07:59:00+00:00"}}}))
-    paths.meta_file("qqdb", "badge").write_text(json.dumps({"clear_at": "2026-12-10T07:50:00+00:00", "seen_number": True}))
+                             "conversations": {"kai": {"last_read": "2026-12-10T07:59:00+00:00"}}}), encoding="utf-8")
+    paths.meta_file("qqdb", "badge").write_text(json.dumps({"clear_at": "2026-12-10T07:50:00+00:00", "seen_number": True}), encoding="utf-8")
     got = feed.read_state(s.db, "qq")
     assert got["conversations"] == {"kai": "2026-12-10T07:59:00+00:00"}
     assert (got["badge_floor"], got["as_of"][:19]) == ("2026-12-10T07:50:00+00:00", "2026-12-10T08:00:00")
@@ -295,7 +295,7 @@ def test_sprint_end_selection_and_configurable_field(memlog_env, monkeypatch):
 
     # 可通过 config.toml [jira] sprint_field 覆盖字段名
     paths.home().mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text('[jira]\nsprint_field = "customfield_99999"\n')
+    (paths.home() / "config.toml").write_text('[jira]\nsprint_field = "customfield_99999"\n', encoding="utf-8")
     assert jira_client.sprint_field() == "customfield_99999"
     c = jira_client.JiraClient(base="acme", email="rowan@example.com", token="tok")
     norm = c._normalize({"key": "PRJ-1", "fields": {

@@ -1,3 +1,8 @@
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only plugin")
+
 import importlib.util
 import sys
 from datetime import datetime, timezone

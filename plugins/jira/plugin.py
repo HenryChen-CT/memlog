@@ -46,7 +46,7 @@ def read_scopes() -> dict | None:
     if not path or not os.path.exists(path):
         return None
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -123,6 +123,12 @@ NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError)
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     try:
         run()
     except NETWORK_ERRORS as e:

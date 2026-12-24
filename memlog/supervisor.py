@@ -66,10 +66,11 @@ class StreamProcess:
     def start_once(self) -> None:
         handler = Handler(self.m, self.store, self.whitelist, self.alert,
                           on_hint=self.on_hint, clock=self.clock)
-        log = open(paths.log_dir() / f"{self.m.name}.log", "a")
+        log = open(paths.log_dir() / f"{self.m.name}.log", "a", encoding="utf-8", errors="replace")
         self.started = self.clock()
         self.proc = subprocess.Popen(self.m.command, cwd=self.m.dir, env=plugin_env(self.m, None),
-                                     stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+                                     stdout=subprocess.PIPE, stderr=log, text=True,
+                                     encoding="utf-8", errors="replace", bufsize=1)
 
         def pump():
             for line in self.proc.stdout:

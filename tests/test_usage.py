@@ -7,7 +7,7 @@ from memlog.store import Store
 
 def lines():
     f = paths.state_dir() / "usage.jsonl"
-    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
 
 def test_mcp_calls_are_logged_with_empty_flag(memlog_env, monkeypatch):

@@ -7,7 +7,7 @@ from memlog.refs import extract_refs, known_prefixes
 def write_prefixes(keys):
     f = paths.meta_file("jira", "projects")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(keys))
+    f.write_text(json.dumps(keys), encoding="utf-8")
 
 
 def test_only_known_prefixes(memlog_env):
@@ -31,10 +31,10 @@ def test_prefixes_from_config_when_no_jira_plugin(memlog_env):
     from memlog import paths, refs
     assert refs.known_prefixes() == set()
     (paths.home()).mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text('[refs]\nprefixes = ["prj", "OPS"]\n')
+    (paths.home() / "config.toml").write_text('[refs]\nprefixes = ["prj", "OPS"]\n', encoding="utf-8")
     assert refs.known_prefixes() == {"PRJ", "OPS"}
     assert refs.extract_refs("修一下 PRJ-12 和 OPS-7，还有 ZZ-9") == ["OPS-7", "PRJ-12"]
     # Jira 插件在的话两边合并
     f = paths.meta_file("jira", "projects"); f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text('["ABC"]')
+    f.write_text('["ABC"]', encoding="utf-8")
     assert refs.known_prefixes() == {"PRJ", "OPS", "ABC"}

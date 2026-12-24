@@ -81,13 +81,13 @@ def test_rejects_unknown_keys_and_values(memlog_env):
 
 def test_corrupt_file_falls_back_to_defaults(memlog_env):
     paths.home().mkdir(parents=True, exist_ok=True)
-    settings.path().write_text("{oops")
+    settings.path().write_text("{oops", encoding="utf-8")
     assert settings.load()["notifications"] is True
 
 
 def test_keys_left_by_older_versions_are_ignored(memlog_env):
     paths.home().mkdir(parents=True, exist_ok=True)
-    settings.path().write_text('{"summary_enabled": true, "llm_provider": "copilot", "notifications": false}')
+    settings.path().write_text('{"summary_enabled": true, "llm_provider": "copilot", "notifications": false}', encoding="utf-8")
     assert settings.load() == {**settings.DEFAULTS, "notifications": False}
 
 

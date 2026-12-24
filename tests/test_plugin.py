@@ -48,7 +48,7 @@ def test_disabled_manifest_is_not_discovered(tmp_path):
     d = tmp_path / "plugins" / "off"
     d.mkdir(parents=True)
     (d / "manifest.toml").write_text(
-        'name = "off"\nkind = "poll"\ncommand = ["/bin/true"]\nenabled = false\n')
+        'name = "off"\nkind = "poll"\ncommand = ["/bin/true"]\nenabled = false\n', encoding="utf-8")
     from memlog.plugin import discover
     assert discover(tmp_path / "plugins") == []
     assert load_manifest(d).enabled is False
@@ -150,8 +150,8 @@ def test_related_scope_keeps_dm(memlog_env):
 def test_plugin_env_has_scope_file(memlog_env):
     from memlog.plugin import plugin_env
     env = plugin_env(load_manifest(ECHO), None)
-    assert env["MEMLOG_SCOPE_FILE"].endswith("/scope/echo.json")
-    assert env["MEMLOG_ALLOW_FILE"].endswith("/allow/echo.json")
+    assert Path(env["MEMLOG_SCOPE_FILE"]).parts[-2:] == ("scope", "echo.json")
+    assert Path(env["MEMLOG_ALLOW_FILE"]).parts[-2:] == ("allow", "echo.json")
 
 
 # ── 断点续采：插件只做了一部分（退出码 75）──────────────────────────────────
@@ -305,7 +305,7 @@ def test_run_poll_logs_duration_even_on_timeout(memlog_env, tmp_path):
     s = Store()
     slow = _inline_plugin(tmp_path, 'import time\ntime.sleep(5)', timeout=1)
     run_poll(slow, s, Whitelist(s))
-    line = (paths.log_dir() / "inline.log").read_text().splitlines()[-1]
+    line = (paths.log_dir() / "inline.log").read_text(encoding="utf-8").splitlines()[-1]
     assert line.startswith("[core] ") and " inline timeout 用时 " in line
 
 
@@ -334,7 +334,7 @@ def test_failed_exit_keeps_plugin_error_message_and_logs_it(memlog_env, tmp_path
                                  'sys.exit(1)')
     assert run_poll(m, s, Whitelist(s))["outcome"] == "failed"
     assert s.health()[0]["last_error"] == "网络不可用：DNS（exit 1）"
-    log = (paths.log_dir() / "inline.log").read_text()
+    log = (paths.log_dir() / "inline.log").read_text(encoding="utf-8")
     assert "failed" in log and "原因：网络不可用：DNS" in log
 
 

@@ -21,6 +21,8 @@ def no_real_dock_badge(monkeypatch):
 def local_tz(monkeypatch):
     """把本地时区固定为 Asia/Shanghai，小时 / 日期划分的测试才稳定。"""
     import time
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is POSIX-only")
     monkeypatch.setenv("TZ", "Asia/Shanghai")
     time.tzset()
     yield

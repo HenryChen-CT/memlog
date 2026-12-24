@@ -55,7 +55,7 @@ def apply_retention(store, manifests, now: datetime | None = None) -> dict[str, 
     targets = [m for m in manifests if m.retention_days]
     today = now.astimezone().strftime("%Y-%m-%d")
     f = _state_file()
-    state = json.loads(f.read_text()) if f.exists() else {}
+    state = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
     if state.get("last_day") == today:
         return {}
     slack_img_dir = paths.state_dir() / "slack" / "images"
@@ -71,19 +71,19 @@ def apply_retention(store, manifests, now: datetime | None = None) -> dict[str, 
         before = (now - timedelta(days=m.retention_days)).isoformat()
         n = store.purge_before(m.name, before)
         out[m.name] = n
-        with log.open("a") as fh:
+        with log.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": now.isoformat(), "source": m.name, "before": before, "deleted": n},
                                 ensure_ascii=False) + "\n")
     if has_slack_images:
         img_res = _cleanup_slack_images(now)
         if img_res["deleted_files"] > 0:
             out["slack_images"] = img_res["deleted_files"]
-            with log.open("a") as fh:
+            with log.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({
                     "at": now.isoformat(), "source": "slack_images",
                     "deleted": img_res["deleted_files"], "freed_bytes": img_res["freed_bytes"],
                 }, ensure_ascii=False) + "\n")
     state["last_day"] = today
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(state, ensure_ascii=False))
+    f.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     return out

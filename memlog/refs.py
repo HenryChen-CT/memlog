@@ -11,7 +11,7 @@ def configured_prefixes() -> set[str]:
     没接 Jira 插件时，hook 和「按 ticket 查」靠这个识别 ticket 号。"""
     import tomllib
     try:
-        value = tomllib.loads((paths.home() / "config.toml").read_text()).get("refs", {}).get("prefixes")
+        value = tomllib.loads((paths.home() / "config.toml").read_text(encoding="utf-8")).get("refs", {}).get("prefixes")
     except (OSError, ValueError):
         return set()
     return {str(p).upper() for p in value} if isinstance(value, list) else set()
@@ -23,7 +23,7 @@ def known_prefixes() -> set[str]:
     f = paths.meta_file("jira", "projects")
     if f.exists():
         try:
-            prefixes |= set(json.loads(f.read_text()))
+            prefixes |= set(json.loads(f.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             pass
     return prefixes

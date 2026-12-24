@@ -52,7 +52,7 @@ def test_agents_wiring_is_reported_per_agent(tmp_path):
     assert got["接入 Claude Code"].status == doctor.WARN and "memlog install" in got["接入 Claude Code"].detail
 
     settings = tmp_path / ".claude/settings.json"
-    settings.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "python -m memlog.hook session-start"}]}]}}')
+    settings.write_text('{"hooks": {"SessionStart": [{"hooks": [{"command": "python -m memlog.hook session-start"}]}]}}', encoding="utf-8")
     assert "hook 只接了一半" in checks()["接入 Claude Code"].detail               # 缺 prompt
 
     assert [c.status for c in doctor.check_agents([])] == [doctor.FAIL]        # 一个 agent 都没装

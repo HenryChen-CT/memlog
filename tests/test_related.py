@@ -27,7 +27,7 @@ def test_my_own_message_is_related(memlog_env):
 def test_mention_from_config(memlog_env):
     home, _ = memlog_env
     s = Store()                                  # 先建目录
-    (home / "config.toml").write_text('[slack]\nmy_names = ["Rowan"]\n')
+    (home / "config.toml").write_text('[slack]\nmy_names = ["Rowan"]\n', encoding="utf-8")
     assert related.is_related(s.db, ev(text="@Rowan 看下这个")) is True
     assert related.is_related(s.db, ev(text="Rowan 看下这个")) is False
 

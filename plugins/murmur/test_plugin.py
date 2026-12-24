@@ -1,3 +1,8 @@
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only plugin")
+
 import importlib.util
 import json
 import sqlite3
@@ -70,7 +75,7 @@ def run(home, cursor=None, batch=None, allow=None):
         allow = ["murmur:recordings"]
     if Path(home).is_dir():
         f = Path(home) / "allow.json"
-        f.write_text(json.dumps(allow))
+        f.write_text(json.dumps(allow), encoding="utf-8")
         env["MEMLOG_ALLOW_FILE"] = str(f)
     out = subprocess.run([sys.executable, "-I", "plugin.py"], cwd=HERE, env=env, capture_output=True, text=True,
                          check=True).stdout
@@ -342,7 +347,7 @@ def tidy_file(home, text="## 要点\n\n- 确认上线\n\n## 全文\n\n整理过�
     folder = home / "transcripts"
     folder.mkdir(exist_ok=True)
     path = folder / "2026-10-30 10.00.00.整理.md"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return path
 
 
@@ -374,7 +379,7 @@ def test_cleanup_updates_without_database_timestamp_change(tmp_path):
     first = run(tmp_path)
     cur = cursor_of(first)
     assert tidy_events(run(tmp_path, cur)) == []
-    f.write_text("重新整理的结论")
+    f.write_text("重新整理的结论", encoding="utf-8")
     again = run(tmp_path, cur)
     assert tidy_events(again)[0]["id"] == tidy_events(first)[0]["id"]
     assert "重新整理的结论" in tidy_events(again)[0]["text"]

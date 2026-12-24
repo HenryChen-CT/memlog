@@ -124,7 +124,7 @@ def check_agents(statuses=None) -> list[Check]:
 def check_whitelist(manifests=None) -> list[Check]:
     manifests = manifests if manifests is not None else discover()
     try:
-        state = json.loads(paths.whitelist_state().read_text())
+        state = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return [Check(WARN, "白名单", "白名单还没生成（后台进程启动后 1～2 分钟内生成 白名单.md 和 whitelist.json）")]
     disabled = set(settings.load()["disabled_sources"])

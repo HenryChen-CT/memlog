@@ -182,7 +182,7 @@ def _seen_file(session_id: str):
 
 def _load_seen(session_id: str) -> set[str]:
     try:
-        return set(json.loads(_seen_file(session_id).read_text()))
+        return set(json.loads(_seen_file(session_id).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return set()
 
@@ -190,7 +190,7 @@ def _load_seen(session_id: str) -> set[str]:
 def _save_seen(session_id: str, seen: set[str]) -> None:
     f = _seen_file(session_id)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(sorted(seen)))
+    f.write_text(json.dumps(sorted(seen)), encoding="utf-8")
     cutoff = time.time() - SEEN_KEEP_DAYS * 86400          # 顺手清掉旧会话的记录
     for old in f.parent.glob("*.json"):
         try:

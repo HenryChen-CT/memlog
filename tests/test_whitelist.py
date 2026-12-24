@@ -20,7 +20,7 @@ def _event(source, conv, msg_id="m1", text="hi", ts="2026-10-22T00:00:00+00:00")
 
 
 def _md():
-    return (paths.vault_memlog_dir() / "白名单.md").read_text()
+    return (paths.vault_memlog_dir() / "白名单.md").read_text(encoding="utf-8")
 
 
 def test_all_sources_default_to_pending(memlog_env):
@@ -43,8 +43,8 @@ def test_three_states_file_and_delivered_files(memlog_env):
     assert "- [x] 后端群 <!-- qq:后端群 -->" in text
     assert "- [~] 午饭 <!-- qq:午饭 -->" in text
     assert "- [ ] dev-notifier 产品反馈群 <!-- qq:dev-notifier 产品反馈群 -->" in text
-    assert json.loads(paths.allow_file("qq").read_text()) == ["午饭", "后端群"]
-    assert json.loads(paths.scope_file("qq").read_text()) == {"后端群": "all", "午饭": "related"}
+    assert json.loads(paths.allow_file("qq").read_text(encoding="utf-8")) == ["午饭", "后端群"]
+    assert json.loads(paths.scope_file("qq").read_text(encoding="utf-8")) == {"后端群": "all", "午饭": "related"}
     assert w.allowed_unit("qq", G2) == (True, "related")
     assert w.allowed_unit("qq", G3) == (False, "all")
 
@@ -58,7 +58,7 @@ def test_legacy_file_syntax_is_accepted(memlog_env):
     lines = _md().splitlines()
     lines = [line.replace("- [ ] 后端群", "- [X] 后端群") for line in lines]
     lines = [line for line in lines if "- [x] " not in line]      # 旧文件只有 [ ] / [X]
-    (paths.vault_memlog_dir() / "白名单.md").write_text("\n".join(lines) + "\n")
+    (paths.vault_memlog_dir() / "白名单.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     w.sync()
     assert w.allowed("qq", G1) is True
     assert w.allowed_unit("qq", G1) == (True, "all")
@@ -72,16 +72,16 @@ def test_deleted_line_denies_and_readding_re_enables(memlog_env):
     w.allowed("qq", G2)
     w.sync()
     text = "\n".join(line for line in _md().splitlines() if "午饭" not in line)
-    (paths.vault_memlog_dir() / "白名单.md").write_text(text + "\n")
+    (paths.vault_memlog_dir() / "白名单.md").write_text(text + "\n", encoding="utf-8")
     w.sync()
     assert w.allowed("qq", G2) is False
     assert "午饭" not in _md()
     # 用户手动把行加回来 → 重新可勾选
     text = _md() + "\n- [x] 午饭 <!-- qq:午饭 -->\n"
-    (paths.vault_memlog_dir() / "白名单.md").write_text(text)
+    (paths.vault_memlog_dir() / "白名单.md").write_text(text, encoding="utf-8")
     w.sync()
     assert w.allowed("qq", G2) is True
-    assert json.loads(paths.allow_file("qq").read_text()) == ["午饭"]
+    assert json.loads(paths.allow_file("qq").read_text(encoding="utf-8")) == ["午饭"]
 
 
 def test_set_accepts_legacy_bool_and_rejects_unknowns(memlog_env):
@@ -121,7 +121,7 @@ def test_menu_state_fields(memlog_env):
     w.allowed("qq", G1)
     s.upsert(_event("qq", G1))
     w.set("qq", G1["id"], "related")
-    menu = json.loads(paths.whitelist_state().read_text())
+    menu = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))
     item = menu["qq"][0]
     assert item["id"] == "后端群" and item["name"] == "后端群"
     assert item["allowed"] is True and item["state"] == "related"
@@ -134,14 +134,14 @@ def test_new_flag_only_for_recent_pending(memlog_env):
     w = Whitelist(s)
     w.allowed("qq", G1)
     w.sync()
-    menu = json.loads(paths.whitelist_state().read_text())
+    menu = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))
     assert menu["qq"][0]["new"] is True
     assert menu["qq"][0]["state"] == "off"
     s.db.execute("update conversations set first_seen=? where source='qq' and conv_id=?",
                  ("2026-09-01T00:00:00+00:00", G1["id"]))
     s.db.commit()
     w.sync()
-    menu = json.loads(paths.whitelist_state().read_text())
+    menu = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))
     assert menu["qq"][0]["new"] is False
 
 
@@ -155,10 +155,10 @@ def test_events_count_by_unit_id(memlog_env):
     w.set("jira", JIRA_PROJECT["id"], "all")
     s.upsert(_event("jira", conv))
     w.sync()
-    menu = json.loads(paths.whitelist_state().read_text())
+    menu = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))
     jira_items = {i["id"]: i for i in menu["jira"]}
     assert jira_items["PRJ"]["events"] == 1
-    assert json.loads(paths.allow_file("jira").read_text()) == ["PRJ"]
+    assert json.loads(paths.allow_file("jira").read_text(encoding="utf-8")) == ["PRJ"]
 
 
 def test_default_all_source_allows_new_units(memlog_env):
@@ -179,16 +179,16 @@ def test_set_default_optionally_applies_to_existing_off_units(memlog_env):
         w.allowed_unit("claude-session", {"id": f"/repo/{i}", "name": str(i), "kind": "workdir"})
     w.sync()
     md = paths.vault_memlog_dir() / "白名单.md"                            # 用户在文件里删掉的不动
-    md.write_text("\n".join(x for x in md.read_text().splitlines() if "claude-session:/repo/2" not in x))
+    md.write_text("\n".join(x for x in md.read_text(encoding="utf-8").splitlines() if "claude-session:/repo/2" not in x), encoding="utf-8")
     w.sync()
     w.set_default("claude-session", True, apply_existing=False)
     assert settings.load()["default_all_sources"] == ["claude-session"]
-    assert json.loads(paths.allow_file("claude-session").read_text()) == []
+    assert json.loads(paths.allow_file("claude-session").read_text(encoding="utf-8")) == []
     w.set_default("claude-session", True, apply_existing=True)
-    assert json.loads(paths.allow_file("claude-session").read_text()) == ["/repo/0", "/repo/1"]
+    assert json.loads(paths.allow_file("claude-session").read_text(encoding="utf-8")) == ["/repo/0", "/repo/1"]
     w.set_default("claude-session", False)
     assert settings.load()["default_all_sources"] == []
-    assert json.loads(paths.allow_file("claude-session").read_text()) == ["/repo/0", "/repo/1"]   # 关掉不回收
+    assert json.loads(paths.allow_file("claude-session").read_text(encoding="utf-8")) == ["/repo/0", "/repo/1"]   # 关掉不回收
 
 
 def test_default_dm_source_allows_new_private_chats_only(memlog_env):
@@ -212,19 +212,19 @@ def test_set_default_dm_applies_to_existing_private_chats_only(memlog_env):
     w.allowed_unit("qqdb", G1)
     w.sync()
     md = paths.vault_memlog_dir() / "白名单.md"                            # 用户在文件里删掉的不动
-    md.write_text("\n".join(x for x in md.read_text().splitlines() if "qqdb:luca" not in x))
+    md.write_text("\n".join(x for x in md.read_text(encoding="utf-8").splitlines() if "qqdb:luca" not in x), encoding="utf-8")
     w.sync()
     assert w.set_default("qqdb", True, apply_existing=True, dm=True) == 2
     assert settings.load()["default_dm_sources"] == ["qqdb"]
     assert settings.load()["default_all_sources"] == []
-    assert json.loads(paths.allow_file("qqdb").read_text()) == ["owen", "seth"]
-    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["qqdb"]}
+    assert json.loads(paths.allow_file("qqdb").read_text(encoding="utf-8")) == ["owen", "seth"]
+    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text(encoding="utf-8"))["qqdb"]}
     assert menu["seth"]["dm"] is True and menu[G1["id"]]["dm"] is False
     w.set("qqdb", "seth", "off")                                         # 单独关掉的私聊不会被默认值改回来
     assert w.allowed_unit("qqdb", {"id": "seth", "name": "seth", "kind": "private"})[0] is False
     w.set_default("qqdb", False, dm=True)
     assert settings.load()["default_dm_sources"] == []
-    assert json.loads(paths.allow_file("qqdb").read_text()) == ["owen"]   # 关掉不回收
+    assert json.loads(paths.allow_file("qqdb").read_text(encoding="utf-8")) == ["owen"]   # 关掉不回收
 
 
 def test_deny_blocks_and_can_be_undone(memlog_env):
@@ -237,9 +237,9 @@ def test_deny_blocks_and_can_be_undone(memlog_env):
     assert w.status("slack", ch["id"]) == "denied"
     assert w.allowed_unit("slack", ch)[0] is False
     assert "alerts-warn" not in _md()                                    # 拉黑的不再列出、不再提示
-    assert json.loads(paths.allow_file("slack").read_text()) == []
-    assert json.loads(paths.scope_file("slack").read_text()) == {}
-    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["slack"]}
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == []
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {}
+    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text(encoding="utf-8"))["slack"]}
     assert menu[ch["id"]]["state"] == "deny"
     assert menu[ch["id"]]["allowed"] is False
     assert menu[ch["id"]]["new"] is False

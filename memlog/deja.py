@@ -44,6 +44,7 @@ def _run(args: list[str], timeout: float):
     started = time.monotonic()
     try:
         p = subprocess.run([binary(), *args], capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, env=deja_env())
     except subprocess.TimeoutExpired:
         _log(f"timeout after {timeout}s: deja {' '.join(args[:2])}")

@@ -35,7 +35,7 @@ def test_status_page_written(memlog_env):
     m = Manifest(name="qq", kind="stream", command=[], dir=paths.REPO)
     s.health_update("qq", last_heartbeat=ago(1))
     Health(s, [m], notify=lambda *a: None).write_status_page()
-    page = (paths.vault_memlog_dir() / "状态.md").read_text()
+    page = (paths.vault_memlog_dir() / "状态.md").read_text(encoding="utf-8")
     assert "| qq |" in page
 
 
@@ -47,12 +47,12 @@ def test_status_page_is_only_rewritten_when_the_table_changes(memlog_env):
     h = Health(s, [m], notify=lambda *a: None)
     h.write_status_page({"qq": 3})
     f = paths.vault_memlog_dir() / "状态.md"
-    assert "| 3 |" in f.read_text()
+    assert "| 3 |" in f.read_text(encoding="utf-8")
     os.utime(f, (1, 1))
     h.write_status_page({"qq": 3})
     assert f.stat().st_mtime == 1                    # 内容没变：不写
     h.write_status_page({"qq": 4})
-    assert f.stat().st_mtime > 1 and "| 4 |" in f.read_text()
+    assert f.stat().st_mtime > 1 and "| 4 |" in f.read_text(encoding="utf-8")
 
 
 def test_no_stale_alerts_while_paused(memlog_env):
@@ -76,10 +76,10 @@ def test_status_json_and_alert_log(memlog_env):
         h.alert(f"k{i}", f"提醒 {i}")
     pause.start(minutes=15)
     h.write_status_json(paused=pause.current())
-    st = json.loads((paths.state_dir() / "status.json").read_text())
+    st = json.loads((paths.state_dir() / "status.json").read_text(encoding="utf-8"))
     assert st["paused"]["until"] and st["sources"][0]["name"] == "slack"
     assert st["sources"][0]["ok"] is False and st["sources"][0]["error"] == "网络不可用"
-    lines = (paths.state_dir() / "alerts.jsonl").read_text().splitlines()
+    lines = (paths.state_dir() / "alerts.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 50 and json.loads(lines[-1])["message"] == "提醒 59"
 
 
@@ -96,9 +96,9 @@ def test_disabled_source_no_alert_and_marked_in_status(memlog_env):
     h.write_status_json(None)
     h.write_status_page()
     assert sent == []
-    src = json.loads((paths.state_dir() / "status.json").read_text())["sources"][0]
+    src = json.loads((paths.state_dir() / "status.json").read_text(encoding="utf-8"))["sources"][0]
     assert src["enabled"] is False and src["ok"] is True          # 停用的源不算异常，图标不变红
-    assert "已停用" in (paths.vault_memlog_dir() / "状态.md").read_text()
+    assert "已停用" in (paths.vault_memlog_dir() / "状态.md").read_text(encoding="utf-8")
 
 
 def test_notifications_off_still_logs_alert(memlog_env):
@@ -108,7 +108,7 @@ def test_notifications_off_still_logs_alert(memlog_env):
     h = Health(Store(), [], notify=lambda t, msg: sent.append(msg))
     h.alert("k", "提醒")
     assert sent == []
-    assert "提醒" in (paths.state_dir() / "alerts.jsonl").read_text()
+    assert "提醒" in (paths.state_dir() / "alerts.jsonl").read_text(encoding="utf-8")
 
 
 def test_no_stale_alerts_right_after_waking(memlog_env):

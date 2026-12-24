@@ -121,7 +121,7 @@ def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = 
     """QQ 把图片缓存在 ``nt_data/Pic/<年-月>/Ori/<md5>.<ext>``，缩略图在 ``Thumb/<md5>_0|_720.<ext>``。
     事件里的 local_path 只有少数图片有，所以按 md5 找；表情目录（Emoji/）不算。"""
     path = att.get("local_path")
-    if path and Path(path).is_file() and "/Emoji/" not in path:
+    if path and Path(path).is_file() and "Emoji" not in Path(path).parts:
         return Path(path)
     md5 = (att.get("md5") or "").lower()
     if account is None or not re.fullmatch(r"[0-9a-f]{32}", md5):
@@ -143,7 +143,7 @@ def find_image(account: Path | None, att: dict, index: dict[str, Path] | None = 
 
 def has_image_on_disk(account: Path | None, md5: str, local_path: str | None = None) -> bool:
     """轻量检查图片缓存是否已落盘：只看 local_path 或最近两个月目录，不扫全量月份索引。"""
-    if local_path and "/Emoji/" not in local_path and Path(local_path).is_file():
+    if local_path and "Emoji" not in Path(local_path).parts and Path(local_path).is_file():
         return True
     md5 = (md5 or "").lower()
     if account is None or not re.fullmatch(r"[0-9a-f]{32}", md5):
@@ -239,7 +239,7 @@ class ImageOcr:
 
     def _resolve_path(self, att: dict) -> Path | None:
         local = att.get("local_path")
-        if local and "/Emoji/" not in local and Path(local).is_file():
+        if local and "Emoji" not in Path(local).parts and Path(local).is_file():
             return Path(local)
         md5 = (att.get("md5") or "").lower()
         if self.account is None or not re.fullmatch(r"[0-9a-f]{32}", md5):

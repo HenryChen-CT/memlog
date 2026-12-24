@@ -62,7 +62,7 @@ def test_dm_reply_counts(memlog_env):
 def test_qq_uses_configured_names(memlog_env):
     home, _ = memlog_env
     s = Store()
-    (home / "config.toml").write_text('[qq]\nmy_names = ["Rowan"]\n')
+    (home / "config.toml").write_text('[qq]\nmy_names = ["Rowan"]\n', encoding="utf-8")
     s.upsert(ev("q", "2026-10-20T05:00:00+00:00", "@Rowan 看下", "quinn", conv="g", kind="group", source="qq"))
     assert [r["id"] for r in candidates(s.db, since="2026-10-19T00:00:00+00:00")] == ["q"]
 

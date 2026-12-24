@@ -122,7 +122,7 @@ def test_unit_for_issue_prefers_selected_project():
 
 def test_run_collects_assigned_tickets_once(monkeypatch, capsys, tmp_path):
     scope = tmp_path / "scope.json"
-    scope.write_text(json.dumps({"PRJ": "all", "@assigned": "all"}))
+    scope.write_text(json.dumps({"PRJ": "all", "@assigned": "all"}), encoding="utf-8")
     issue = lambda key: {"key": key, "fields": {"summary": "s"}, "changelog": {"histories": [
         {"id": "1", "created": "2026-10-22T01:00:00.000+0000", "author": {"accountId": "me", "displayName": "H"},
          "items": [{"field": "status", "fromString": "A", "toString": "B"}]}]}}

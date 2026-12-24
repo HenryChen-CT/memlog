@@ -204,11 +204,11 @@ class Health:
         f.parent.mkdir(parents=True, exist_ok=True)
         table = "\n".join(lines) + "\n"
         try:
-            if f.read_text().endswith("\n\n" + table):
+            if f.read_text(encoding="utf-8").endswith("\n\n" + table):
                 return
         except OSError:
             pass
-        f.write_text("\n".join(head + lines) + "\n")
+        f.write_text("\n".join(head + lines) + "\n", encoding="utf-8")
 
 
 def _fmt(ts):

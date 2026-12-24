@@ -30,7 +30,8 @@ class DejaMCP:
 
     def _start(self) -> None:
         self.proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.DEVNULL, text=True, bufsize=1, env=self.env)
+                                     stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                     errors="replace", bufsize=1, env=self.env)
         self._rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                  "clientInfo": {"name": "memlog", "version": "0"}})
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")

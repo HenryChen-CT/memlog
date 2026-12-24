@@ -44,7 +44,7 @@ def _file(source: str):
 
 def load(source: str) -> dict | None:
     try:
-        data = json.loads(_file(source).read_text())
+        data = json.loads(_file(source).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -67,7 +67,7 @@ def sample(source: str, now: datetime | None = None, read=None) -> dict | None:
     f = _file(source)
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False))
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
     tmp.replace(f)
     return state
 

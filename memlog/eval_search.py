@@ -315,7 +315,7 @@ def freeze(force: bool = False) -> str:
     for q in queries:                    # 点开的 id 冻结时就在结果里，才算这次查询的标注
         top = results[_key(q)]["top"]
         q["labels"] = [c for c in q.pop("clicked", []) if _rank(top, c)]
-    (eval_dir() / "queries.json").write_text(json.dumps(queries, ensure_ascii=False, indent=1))
+    (eval_dir() / "queries.json").write_text(json.dumps(queries, ensure_ascii=False, indent=1), encoding="utf-8")
     _save(eval_dir() / "baseline.json", results)
     n_labels = sum(len(q["labels"]) for q in queries)
     return (f"已冻结：{snap}\n查询 {len(queries)} 条（其中手写门禁 {len(gates)} 条），隐式标注 {n_labels} 个；"
@@ -331,7 +331,7 @@ def load_gates() -> list[dict]:
 
 def _save(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False))
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def run(save_baseline: bool = False) -> tuple[str, bool]:

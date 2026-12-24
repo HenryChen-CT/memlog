@@ -105,7 +105,7 @@ def test_whitelist_sync_does_not_rewrite_unchanged_rows(memlog_env, monkeypatch)
     assert writes == []
     import json
     from memlog import paths
-    menu = json.loads(paths.whitelist_state().read_text())["qqdb"]
+    menu = json.loads(paths.whitelist_state().read_text(encoding="utf-8"))["qqdb"]
     assert {c["id"]: c["events"] for c in menu} == {"群0": 1, "群1": 0, "群2": 0}
 
 

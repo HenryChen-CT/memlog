@@ -1,9 +1,12 @@
 from memlog.filters import dev_project
 DEV = dev_project("/")
 import json
+import socket
 import sys
 import threading
 import time
+
+import pytest
 
 from memlog import paths
 from memlog.deja import parse_recall
@@ -45,12 +48,13 @@ for line in sys.stdin:
 '''
 
 
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32", reason="AF_UNIX test uses /tmp")
 def test_bridge_roundtrip_through_persistent_deja(memlog_env, tmp_path, monkeypatch):
     # macOS 的 Unix socket 路径最长约 104 字符，pytest 的临时目录太深，换到 /tmp 下的短目录
     import tempfile
     monkeypatch.setenv("MEMLOG_HOME", tempfile.mkdtemp(dir="/tmp", prefix="ml"))
     script = tmp_path / "fake_deja_mcp.py"
-    script.write_text(FAKE_DEJA_MCP)
+    script.write_text(FAKE_DEJA_MCP, encoding="utf-8")
     client = DejaMCP([sys.executable, "-I", str(script)])
     sock = paths.state_dir() / "sock" / "deja.sock"
     sock.parent.mkdir(parents=True, exist_ok=True)
@@ -85,4 +89,5 @@ def test_serve_survives_unbindable_path(tmp_path, capsys):
     import threading
     path = str(tmp_path / ("x" * 120) / "deja.sock")     # 超过 AF_UNIX 路径上限
     serve(path, client=None, stop=threading.Event())        # 不抛异常，直接返回
-    assert "不常驻" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "不常驻" in out or "不支持 AF_UNIX" in out

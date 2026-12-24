@@ -97,7 +97,7 @@ class Whitelist:
         exists = f.exists()
         marks: dict[tuple[str, str], str] = {}
         if exists:
-            for line in f.read_text().splitlines():
+            for line in f.read_text(encoding="utf-8").splitlines():
                 m = LINE_RE.match(line.strip())
                 if m:
                     marks[(m["source"], m["id"])] = mark_to_state(m["mark"])
@@ -201,28 +201,28 @@ class Whitelist:
 
             af = paths.allow_file(source)
             af_text = json.dumps(sorted(allowed), ensure_ascii=False)
-            if not af.exists() or af.read_text() != af_text:
+            if not af.exists() or af.read_text(encoding="utf-8") != af_text:
                 af.parent.mkdir(parents=True, exist_ok=True)
-                af.write_text(af_text)
+                af.write_text(af_text, encoding="utf-8")
 
             sf = paths.scope_file(source)
             sf_text = json.dumps(scope, ensure_ascii=False)
-            if not sf.exists() or sf.read_text() != sf_text:
+            if not sf.exists() or sf.read_text(encoding="utf-8") != sf_text:
                 sf.parent.mkdir(parents=True, exist_ok=True)
-                sf.write_text(sf_text)
+                sf.write_text(sf_text, encoding="utf-8")
 
         state_file = paths.whitelist_state()
         menu_text = json.dumps(menu, ensure_ascii=False)
-        if not state_file.exists() or state_file.read_text() != menu_text:
+        if not state_file.exists() or state_file.read_text(encoding="utf-8") != menu_text:
             tmp = state_file.with_suffix(".tmp")
-            tmp.write_text(menu_text)
+            tmp.write_text(menu_text, encoding="utf-8")
             tmp.replace(state_file)
 
         content = "\n".join(lines)
         f = self._file()
         f.parent.mkdir(parents=True, exist_ok=True)
-        if not f.exists() or f.read_text() != content:   # 内容没变就不写，避免无谓落盘和文件监听抖动
+        if not f.exists() or f.read_text(encoding="utf-8") != content:   # 内容没变就不写，避免无谓落盘和文件监听抖动
             tmp = f.with_suffix(".tmp")
-            tmp.write_text(content)
+            tmp.write_text(content, encoding="utf-8")
             tmp.replace(f)
 

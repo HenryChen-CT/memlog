@@ -1069,6 +1069,12 @@ NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError)
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     try:
         run()
     except NETWORK_ERRORS as e:

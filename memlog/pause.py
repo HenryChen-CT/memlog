@@ -14,7 +14,7 @@ def start(minutes: int | None, now: datetime | None = None) -> dict:
     data = {"since": now.isoformat(), "until": (now + timedelta(minutes=minutes)).isoformat() if minutes else None}
     path().parent.mkdir(parents=True, exist_ok=True)
     tmp = path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data))
+    tmp.write_text(json.dumps(data), encoding="utf-8")
     tmp.replace(path())
     return data
 
@@ -26,7 +26,7 @@ def resume() -> None:
 def current(now: datetime | None = None) -> dict | None:
     """正在暂停则返回 {"since", "until"}；没有暂停、文件损坏或已到期返回 None（到期时顺手删掉文件）。"""
     try:
-        data = json.loads(path().read_text())
+        data = json.loads(path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     until = data.get("until")

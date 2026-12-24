@@ -44,10 +44,10 @@ def test_migrate_sets_scopes_by_source(memlog_env):
     # QQ 的状态原样保留
     assert convs[("qq", "g1")]["status"] == "denied"
 
-    assert json.loads(paths.allow_file("slack").read_text()) == ["C-focus", "C-other", "D1"]
-    assert json.loads(paths.scope_file("slack").read_text()) == {
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == ["C-focus", "C-other", "D1"]
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {
         "C-focus": "all", "C-other": "related", "D1": "all"}
-    assert json.loads(paths.allow_file("jira").read_text()) == ["PRJ"]
+    assert json.loads(paths.allow_file("jira").read_text(encoding="utf-8")) == ["PRJ"]
 
 
 def test_migrate_is_idempotent(memlog_env):
@@ -100,4 +100,4 @@ def test_migrate_replaces_stale_ticket_and_session_rows(memlog_env):
     session_ids = [c["conv_id"] for c in s.conversations("claude-session")]
     assert jira_ids == ["PRJ"]
     assert session_ids == ["/Users/x/repo/app"]
-    assert "- [x] PRJ <!-- jira:PRJ -->" in (paths.vault_memlog_dir() / "白名单.md").read_text()
+    assert "- [x] PRJ <!-- jira:PRJ -->" in (paths.vault_memlog_dir() / "白名单.md").read_text(encoding="utf-8")

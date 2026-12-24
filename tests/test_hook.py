@@ -9,7 +9,7 @@ from memlog.store import Store
 def seed():
     f = paths.meta_file("jira", "projects")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text('["PRJ"]')
+    f.write_text('["PRJ"]', encoding="utf-8")
     s = Store()
 
     def put(source, id, conv, text, ts, actor="Dana Wu", kind="public", conv_name=None):
@@ -110,7 +110,7 @@ def test_my_messages_sent_during_this_session_excluded(memlog_env, monkeypatch, 
                           "ts": "2026-10-22T09:00:00+00:00", "actor": {"id": "me", "name": "Rowan Park", "is_me": True},
                           "text": "PRJ-1 已经上 UAT 了（agent 刚起草的）"}, source="slack"))
     transcript = tmp_path / "t.jsonl"
-    transcript.write_text(json.dumps({"type": "user", "timestamp": "2026-10-22T08:30:00.000Z"}) + "\n")
+    transcript.write_text(json.dumps({"type": "user", "timestamp": "2026-10-22T08:30:00.000Z"}) + "\n", encoding="utf-8")
     ctx = run("prompt", {"session_id": "m1", "prompt": "PRJ-1", "cwd": "/x",
                          "transcript_path": str(transcript)}, monkeypatch)
     assert "agent 刚起草的" not in ctx and "Dana Wu" in ctx
@@ -121,11 +121,11 @@ def test_my_messages_sent_during_this_session_excluded(memlog_env, monkeypatch, 
 def test_injection_is_logged(memlog_env, monkeypatch):
     seed()
     run("prompt", {"session_id": "s4", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
-    rows = [json.loads(x) for x in (paths.state_dir() / "usage.jsonl").read_text().splitlines()]
+    rows = [json.loads(x) for x in (paths.state_dir() / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[-1]["kind"] == "hook" and rows[-1]["tickets"] == ["PRJ-1"] and rows[-1]["event"] == "prompt"
     assert rows[-1]["session"] == "s4" and "dry_run" not in rows[-1]
     run("prompt", {"session_id": "dryrun-1", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
-    rows = [json.loads(x) for x in (paths.state_dir() / "usage.jsonl").read_text().splitlines()]
+    rows = [json.loads(x) for x in (paths.state_dir() / "usage.jsonl").read_text(encoding="utf-8").splitlines()]
     assert rows[-1]["dry_run"] is True
 
 
@@ -175,10 +175,10 @@ def test_qq_recordings_and_slack_are_all_injected_by_default(memlog_env, monkeyp
 def test_hook_exclusion_list_is_configurable(memlog_env, monkeypatch):
     s = seed()
     put_ticket_line(s, "qqdb", "q1", "PRJ-1 QQ 私聊原文")
-    (paths.home() / "config.toml").write_text('[hook]\nexclude_sources = ["qqdb"]\n')
+    (paths.home() / "config.toml").write_text('[hook]\nexclude_sources = ["qqdb"]\n', encoding="utf-8")
     ctx = run("prompt", {"session_id": "s9", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
     assert "QQ 私聊原文" not in ctx and "PRJ-1 template 不复制 Feature Flags" in ctx
-    (paths.home() / "config.toml").write_text('[hook]\nexclude_sources = ["slack"]\n')
+    (paths.home() / "config.toml").write_text('[hook]\nexclude_sources = ["slack"]\n', encoding="utf-8")
     ctx = run("prompt", {"session_id": "s10", "prompt": "PRJ-1", "cwd": "/x"}, monkeypatch)
     assert "PRJ-1 template 不复制 Feature Flags" not in ctx and "QQ 私聊原文" in ctx
 

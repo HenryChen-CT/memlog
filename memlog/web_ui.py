@@ -463,6 +463,15 @@ def make_handler():
             return data
 
         def do_GET(self) -> None:  # noqa: N802
+            try:
+                self._handle_get()
+            except Exception as e:
+                try:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"})
+                except OSError:
+                    pass
+
+        def _handle_get(self) -> None:
             if not self._check_host():
                 return
             parsed = urllib.parse.urlparse(self.path)
@@ -547,6 +556,15 @@ def make_handler():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            try:
+                self._handle_post()
+            except Exception as e:
+                try:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"})
+                except OSError:
+                    pass
+
+        def _handle_post(self) -> None:
             if not self._check_write_auth():
                 return
             parsed = urllib.parse.urlparse(self.path)

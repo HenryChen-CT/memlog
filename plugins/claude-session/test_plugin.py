@@ -29,7 +29,7 @@ def test_extracts_and_filters(tmp_path):
         line(type="user", uuid="u3", message={"content": "<system-reminder>x</system-reminder>"}),
         line(type="assistant", uuid="a1", message={"content": [{"type": "text", "text": "好的"}, {"type": "tool_use"}]}),
         line(type="assistant", uuid="a2", isSidechain=True, message={"content": [{"type": "text", "text": "子任务"}]}),
-    ]) + "\n" + '{"type": "user", "uuid": "partial"')      # 最后一行还没写完
+    ]) + "\n" + '{"type": "user", "uuid": "partial"', encoding="utf-8")      # 最后一行还没写完
     msgs = run(tmp_path)
     events = [m["event"] for m in msgs if m["type"] == "event"]
     assert [e["id"] for e in events] == ["u1", "a1"]
@@ -42,7 +42,7 @@ def test_extracts_and_filters(tmp_path):
     cursor = [m for m in msgs if m["type"] == "cursor"][0]["value"]
 
     # 半行不计入偏移；写完之后下一次能读到
-    with f.open("a") as fh:
+    with f.open("a", encoding="utf-8") as fh:
         fh.write(', "sessionId": "s1", "timestamp": "2026-10-20T03:01:00Z", "message": {"content": "补全"}}\n')
     again = [m["event"]["id"] for m in run(tmp_path, cursor) if m["type"] == "event"]
     assert again == ["partial"]
@@ -54,7 +54,7 @@ def test_first_run_skips_old_messages_in_recent_file(tmp_path):
     (proj / "s.jsonl").write_text("\n".join([
         line(type="user", uuid="old", timestamp="2020-01-01T00:00:00Z", message={"content": "很早以前"}),
         line(type="user", uuid="new", timestamp="2999-01-01T00:00:00Z", message={"content": "最近"}),
-    ]) + "\n")
+    ]) + "\n", encoding="utf-8")
     ids = [m["event"]["id"] for m in run(tmp_path, backfill_days="1") if m["type"] == "event"]
     assert ids == ["new"]
 
@@ -64,7 +64,7 @@ def test_memlog_repo_sessions_are_excluded(tmp_path):
     from memlog.filters import dev_project
     proj = tmp_path / f"-Users-me-{dev_project()}"
     proj.mkdir()
-    (proj / "s.jsonl").write_text(line(type="user", uuid="x", message={"content": "验收题答案"}) + "\n")
+    (proj / "s.jsonl").write_text(line(type="user", uuid="x", message={"content": "验收题答案"}) + "\n", encoding="utf-8")
     assert [m for m in run(tmp_path) if m["type"] == "event"] == []
 
 
@@ -111,7 +111,7 @@ def test_messages_inside_memlog_repo_are_excluded_by_cwd(tmp_path):
     (proj / "s9.jsonl").write_text("\n".join([
         line(type="user", uuid="u1", sessionId="s9", cwd=parent, message={"content": "别的事"}),
         line(type="user", uuid="u2", sessionId="s9", cwd=repo, message={"content": "验收题答案"}),
-    ]) + "\n")
+    ]) + "\n", encoding="utf-8")
     ids = [m["event"]["id"] for m in run(tmp_path) if m["type"] == "event"]
     assert ids == ["u1"]
 
@@ -147,7 +147,7 @@ def test_write_actions_attach_to_next_agent_reply(tmp_path):
             tool("mcp__jira__jira_post", path="/rest/api/3/issue/PRJ-104/comment")]}),
         line(type="assistant", uuid="a1", message={"content": [{"type": "text", "text": "改好了，已提交"}]}),
         line(type="assistant", uuid="t3", message={"content": [tool("Bash", command="git push origin prj-104")]}),
-    ]) + "\n")
+    ]) + "\n", encoding="utf-8")
     msgs = run(tmp_path)
     events = {m["event"]["id"]: m["event"] for m in msgs if m["type"] == "event"}
     assert list(events) == ["u1", "a1"]
@@ -158,7 +158,7 @@ def test_write_actions_attach_to_next_agent_reply(tmp_path):
     cursor = [m for m in msgs if m["type"] == "cursor"][0]["value"]
     assert cursor["pending"][str(f)] == [{"kind": "command", "target": "git push origin prj-104"}]
 
-    with f.open("a") as fh:                       # 还没挂出去的动作留到下一轮，挂到下一条回复上
+    with f.open("a", encoding="utf-8") as fh:                       # 还没挂出去的动作留到下一轮，挂到下一条回复上
         fh.write(line(type="assistant", uuid="a2", message={"content": [{"type": "text", "text": "已推送"}]}) + "\n")
     again = [m["event"] for m in run(tmp_path, cursor) if m["type"] == "event"]
     assert again[0]["extra"]["actions"] == [{"kind": "command", "target": "git push origin prj-104"}]
@@ -205,7 +205,7 @@ def test_orca_injections_are_stripped_or_reattributed(tmp_path):
         line(type="user", uuid="u_mail", message={"content": mail_msg}),
         line(type="user", uuid="u_cont", message={"content": continued_msg}),
         line(type="user", uuid="u_pure", message={"content": pure_prompt}),
-    ]) + "\n")
+    ]) + "\n", encoding="utf-8")
 
     events = {m["event"]["id"]: m["event"] for m in run(tmp_path) if m["type"] == "event"}
     assert list(events) == ["u_rules", "u_mail"]
@@ -280,7 +280,7 @@ def test_orca_slack_worker_bare_mail_and_system_prompts(tmp_path):
         *(line(type="user", uuid=uid, message={"content": body}) for uid, body in skips),
         *(line(type="user", uuid=uid, message={"content": body}) for uid, body in kept_user),
     ]
-    (proj / "s2.jsonl").write_text("\n".join(rows) + "\n")
+    (proj / "s2.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
 
     events = {m["event"]["id"]: m["event"] for m in run(tmp_path) if m["type"] == "event"}
     assert list(events) == ["u_slack_other", "u_slack_owner", "u_bare_mail", "u_worker", "u_img", "u_num"]

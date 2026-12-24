@@ -369,6 +369,7 @@ def test_network_poll_deferred_while_offline_after_wake(memlog_env, monkeypatch)
     assert ran[-1] == "slack"
 
 
+@pytest.mark.skipif(not Path("/dev/fd").exists(), reason="/dev/fd is POSIX-only")
 def test_poll_threads_do_not_leak_db_connections(memlog_env, monkeypatch):
     # 每轮采集一个新线程；线程结束不关连接，句柄积到 256 就崩（Too many open files，2026-10-26/27）
     import os
@@ -392,6 +393,7 @@ def test_poll_threads_do_not_leak_db_connections(memlog_env, monkeypatch):
     assert len(os.listdir("/dev/fd")) - before < 5
 
 
+@pytest.mark.skipif(not Path("/dev/fd").exists(), reason="/dev/fd is POSIX-only")
 def test_store_closes_connections_left_by_finished_threads(memlog_env):
     import os
     import threading

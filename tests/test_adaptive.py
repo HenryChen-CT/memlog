@@ -167,7 +167,7 @@ def test_quiet_hours_mid_window_toggle_off_and_exit_recover_without_false_alert(
     h.evaluate(now_ts=clk.wall, tz=TZ_PLUS8, quiet_left_at=sup._quiet_left_at)
     assert sent == []
     h.write_status_json(paused=None, now_ts=clk.wall, tz=TZ_PLUS8, quiet_left_at=sup._quiet_left_at)
-    st = json.loads((paths.state_dir() / "status.json").read_text())
+    st = json.loads((paths.state_dir() / "status.json").read_text(encoding="utf-8"))
     assert st["sources"][0]["ok"] is True
 
     sup.tick()
@@ -214,7 +214,7 @@ def test_quiet_hours_health_avoids_false_stale_but_keeps_real_failures(memlog_en
     h.evaluate(now_ts=now_t, tz=TZ_PLUS8)
     assert sent == []
     h.write_status_json(paused=None, now_ts=now_t, tz=TZ_PLUS8)
-    st = json.loads((paths.state_dir() / "status.json").read_text())
+    st = json.loads((paths.state_dir() / "status.json").read_text(encoding="utf-8"))
     assert st["sources"][0]["ok"] is True
     assert st["quiet_hours"] == {"enabled": True, "active": True, "start": "22:00", "end": "08:00"}
     checks = {c.name: c for c in doctor.check_sources(s, [m], wake_state={"sleeps": []}, now_ts=now_t, tz=TZ_PLUS8)}
@@ -230,7 +230,7 @@ def test_quiet_hours_health_avoids_false_stale_but_keeps_real_failures(memlog_en
     h.evaluate(now_ts=now_t, tz=TZ_PLUS8)
     assert len(sent) == 1 and "auth_failed" in sent[0]
     h.write_status_json(paused=None, now_ts=now_t, tz=TZ_PLUS8)
-    st2 = json.loads((paths.state_dir() / "status.json").read_text())
+    st2 = json.loads((paths.state_dir() / "status.json").read_text(encoding="utf-8"))
     assert st2["sources"][0]["ok"] is False and st2["sources"][0]["error"] == "auth_failed"
     checks2 = {c.name: c for c in doctor.check_sources(s, [m], wake_state={"sleeps": []}, now_ts=now_t, tz=TZ_PLUS8)}
     assert checks2["来源 demo"].status == doctor.FAIL and "auth_failed" in checks2["来源 demo"].detail
@@ -311,7 +311,7 @@ def test_legacy_plugin_ignores_hints_gracefully_and_records_fallback(memlog_env,
     clk.advance(5)
     sup.tick()
     assert ran == []
-    lines = [json.loads(x) for x in adaptive.metrics_path().read_text().splitlines()]
+    lines = [json.loads(x) for x in adaptive.metrics_path().read_text(encoding="utf-8").splitlines()]
     assert lines[-1]["source"] == "legacy" and lines[-1]["fallback"] == "unsupported_partial"
     assert sup.next_poll["legacy"] == _ts(14, 0) + 600
 

@@ -27,7 +27,7 @@ def creds() -> tuple[str, str, str]:
     if own.get("token"):
         return base_url(own["site"]), own["email"], own["token"]
     try:
-        with open(os.path.expanduser("~/.claude.json")) as f:
+        with open(os.path.expanduser("~/.claude.json"), encoding="utf-8") as f:
             env = json.load(f)["mcpServers"]["jira"]["env"]
         return (base_url(env["ATLASSIAN_SITE_NAME"]), env["ATLASSIAN_USER_EMAIL"],
                 env["ATLASSIAN_API_TOKEN"])

@@ -114,13 +114,13 @@ def main(argv=None) -> int:
     state = {"convs": {}}
     if state_file.exists():
         try:
-            state = json.loads(state_file.read_text())
+            state = json.loads(state_file.read_text(encoding="utf-8"))
         except ValueError:
             state = {"convs": {}}
     if args.reset:
         state = {"convs": {}}
         state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(state, ensure_ascii=False))
+        state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         log("已清空回填进度")
 
     store = Store()
@@ -129,7 +129,7 @@ def main(argv=None) -> int:
     handler = Handler(manifest, store, wl, alert=lambda k, m: log(f"ALERT {k}: {m}"))
 
     try:
-        allowed = {str(x) for x in json.loads(paths.allow_file("qqdb").read_text())}
+        allowed = {str(x) for x in json.loads(paths.allow_file("qqdb").read_text(encoding="utf-8"))}
     except (OSError, ValueError):
         allowed = set()
     targets = args.conversation or sorted(allowed)
@@ -196,7 +196,7 @@ def main(argv=None) -> int:
                     state["convs"][name] = {"ts": last_ts, "id": last_id, "done": True,
                                             "processed": int(prev.get("processed") or 0)}
                     state_file.parent.mkdir(parents=True, exist_ok=True)
-                    state_file.write_text(json.dumps(state, ensure_ascii=False))
+                    state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
                     break
                 for row in rows:
                     event = render.message_event(conv, row, my_uid=my_uid, my_names=my_names, ocr=ocr,
@@ -208,7 +208,7 @@ def main(argv=None) -> int:
                 processed = int(state["convs"].get(name, {}).get("processed") or 0) + len(rows)
                 state["convs"][name] = {"ts": last_ts, "id": last_id, "done": False, "processed": processed}
                 state_file.parent.mkdir(parents=True, exist_ok=True)
-                state_file.write_text(json.dumps(state, ensure_ascii=False))
+                state_file.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
                 log(f"{name}: 已处理 {written_events} 条（store: inserted {handler.stats['stored']} / "
                     f"unchanged {handler.stats['unchanged']} / dropped {handler.stats['dropped']}），"
                     f"进度 {datetime.fromtimestamp(last_ts, timezone.utc):%Y-%m-%d %H:%M}")

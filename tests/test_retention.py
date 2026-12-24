@@ -32,13 +32,13 @@ def test_applies_once_a_day_with_first_backup(memlog_env):
     later = datetime(2026, 10, 23, 2, 0, tzinfo=timezone.utc)
     assert apply_retention(s, [m("jira", 30)], now=later) == {"jira": 1}
     assert len(list(paths.state_dir().glob("backup-*-before-retention.db"))) == 1   # 只在第一次备份
-    log = (paths.log_dir() / "retention.log").read_text().strip().splitlines()
+    log = (paths.log_dir() / "retention.log").read_text(encoding="utf-8").strip().splitlines()
     assert len(log) == 2 and json.loads(log[-1])["deleted"] == 1
 
 
 def test_manifest_reads_retention_days(tmp_path):
     from memlog.plugin import load_manifest
-    (tmp_path / "manifest.toml").write_text('name = "j"\nkind = "poll"\ncommand = ["x"]\nretention_days = 30\n')
+    (tmp_path / "manifest.toml").write_text('name = "j"\nkind = "poll"\ncommand = ["x"]\nretention_days = 30\n', encoding="utf-8")
     assert load_manifest(tmp_path).retention_days == 30
 
 

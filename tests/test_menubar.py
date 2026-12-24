@@ -354,14 +354,14 @@ def test_denied_roundtrip_only_in_menu_state_and_safe_doctor(memlog_env):
     wl.set("slack", "C02", "deny")
 
     # 1) allow / scope / 白名单.md 均不含被拉黑会话
-    assert json.loads(paths.allow_file("slack").read_text()) == ["C01"]
-    assert json.loads(paths.scope_file("slack").read_text()) == {"C01": "all"}
-    md = (paths.vault_memlog_dir() / "白名单.md").read_text()
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == ["C01"]
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {"C01": "all"}
+    md = (paths.vault_memlog_dir() / "白名单.md").read_text(encoding="utf-8")
     assert "random-noise" not in md
     assert "C02" not in md
 
     # 2) 菜单栏专用 whitelist.json 含 C02 且严格标记 deny / allowed=False / new=False
-    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["slack"]}
+    menu = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text(encoding="utf-8"))["slack"]}
     assert menu["C02"]["state"] == "deny"
     assert menu["C02"]["allowed"] is False
     assert menu["C02"]["new"] is False
@@ -377,15 +377,15 @@ def test_denied_roundtrip_only_in_menu_state_and_safe_doctor(memlog_env):
     # 4) 再次 sync 后仍保持 denied，不会误放行
     wl.sync()
     assert wl.status("slack", "C02") == "denied"
-    assert json.loads(paths.allow_file("slack").read_text()) == ["C01"]
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == ["C01"]
 
     # 5) 解除拉黑（deny -> off）回到 pending：不进 allow/scope，但重新出现在未记录清单和 Markdown
     wl.set("slack", "C02", "off")
     assert wl.status("slack", "C02") == "pending"
-    assert json.loads(paths.allow_file("slack").read_text()) == ["C01"]
-    assert json.loads(paths.scope_file("slack").read_text()) == {} or json.loads(paths.scope_file("slack").read_text()) == {"C01": "all"}
-    assert "- [ ] random-noise <!-- slack:C02 -->" in (paths.vault_memlog_dir() / "白名单.md").read_text()
-    menu2 = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text())["slack"]}
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == ["C01"]
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {} or json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {"C01": "all"}
+    assert "- [ ] random-noise <!-- slack:C02 -->" in (paths.vault_memlog_dir() / "白名单.md").read_text(encoding="utf-8")
+    menu2 = {i["id"]: i for i in json.loads(paths.whitelist_state().read_text(encoding="utf-8"))["slack"]}
     assert menu2["C02"]["state"] == "off"
     assert menu2["C02"]["allowed"] is False
 
@@ -441,7 +441,7 @@ def test_menubar_real_pipeline_retry_and_render(memlog_env):
     assert not req_file.exists()
 
     # 2) 目标已存在时再次写入也能原子覆盖
-    req_file.write_text("old-rid")
+    req_file.write_text("old-rid", encoding="utf-8")
     r2 = subprocess.run([str(binary), "--selftest-retry", "slack"], env=env, capture_output=True, text=True, timeout=20)
     assert r2.returncode == 0, f"overwrite retry failed: {r2.stderr}"
     rid2 = refresh.claim("slack")
@@ -771,26 +771,26 @@ def test_menubar_retry_nudge_guardrails(memlog_env):
         return json.loads(r.stdout.strip())
 
     # 1) 无 core.heartbeat（即便旧错误路径 state/heartbeat.json 存在）→ 不发信号，只写请求单
-    legacy_wrong.write_text(json.dumps({"at": datetime.now(timezone.utc).timestamp(), "pid": 42424, "wake": True}))
+    legacy_wrong.write_text(json.dumps({"at": datetime.now(timezone.utc).timestamp(), "pid": 42424, "wake": True}), encoding="utf-8")
     res_missing = run_mock_retry()
     assert res_missing == {"ok": True, "nudged": False, "pid": None}
     legacy_wrong.unlink(missing_ok=True)
 
     # 2) wake=False → 不发信号
     now_ts = datetime.now(timezone.utc).timestamp()
-    hb_file.write_text(json.dumps({"at": now_ts, "pid": 42424, "wake": False}))
+    hb_file.write_text(json.dumps({"at": now_ts, "pid": 42424, "wake": False}), encoding="utf-8")
     assert run_mock_retry() == {"ok": True, "nudged": False, "pid": None}
 
     # 3) 心跳过期（>5s）→ 不发信号（避免 PID 重用误杀）
-    hb_file.write_text(json.dumps({"at": now_ts - 12.0, "pid": 42424, "wake": True}))
+    hb_file.write_text(json.dumps({"at": now_ts - 12.0, "pid": 42424, "wake": True}), encoding="utf-8")
     assert run_mock_retry() == {"ok": True, "nudged": False, "pid": None}
 
     # 4) 无效 PID（<=1）→ 不发信号
     for bad_pid in (-1, 0, 1):
-        hb_file.write_text(json.dumps({"at": now_ts, "pid": bad_pid, "wake": True}))
+        hb_file.write_text(json.dumps({"at": now_ts, "pid": bad_pid, "wake": True}), encoding="utf-8")
         assert run_mock_retry() == {"ok": True, "nudged": False, "pid": None}
 
     # 5) core.heartbeat 齐全（wake=True、新鲜、PID>1）→ mock 捕获目标 PID，未发真实信号
-    hb_file.write_text(json.dumps({"at": datetime.now(timezone.utc).timestamp(), "pid": 42424, "wake": True}))
+    hb_file.write_text(json.dumps({"at": datetime.now(timezone.utc).timestamp(), "pid": 42424, "wake": True}), encoding="utf-8")
     assert run_mock_retry() == {"ok": True, "nudged": True, "pid": 42424}
 

@@ -266,7 +266,7 @@ def _read_cache(now: float, ttl: float) -> dict[str, dict]:
     if not f.exists():
         return {}
     try:
-        data = json.loads(f.read_text())
+        data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):
@@ -279,7 +279,7 @@ def _write_cache(entries: dict[str, dict]) -> None:
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps(entries, ensure_ascii=False))
+        tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
         tmp.replace(f)
     except OSError:
         pass

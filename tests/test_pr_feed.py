@@ -15,7 +15,7 @@ def _write_github_config(repos, account="rowan-dev", cache_ttl=120, timeout=15):
         f"repos = {json.dumps(repos)}\n"
         f"cache_ttl = {cache_ttl}\n"
         f"timeout = {timeout}\n"
-    )
+    , encoding="utf-8")
 
 
 def _pr_node(
@@ -168,7 +168,7 @@ def test_multi_pr_merged_failing_checks_review_requested_and_empty(memlog_env):
     gql_call = [c for c in calls if c["cmd"][:3] == ["gh", "api", "graphql"]][0]
     assert gql_call["env"]["GH_TOKEN"] == "gho_FAKE_SECRET_TOKEN_XYZ"
     assert "gho_FAKE_SECRET_TOKEN_XYZ" not in json.dumps(out)
-    assert "gho_FAKE_SECRET_TOKEN_XYZ" not in _cache_file().read_text()
+    assert "gho_FAKE_SECRET_TOKEN_XYZ" not in _cache_file().read_text(encoding="utf-8")
 
 
 def test_checks_pending_and_none(memlog_env):

@@ -205,7 +205,14 @@ class VectorIndex:
                     f.write(ids)
                     f.truncate()
                 self._write_meta({**meta, "dim": dim, "count": meta["count"] + n, "watermark": top})
-                loaded = self.load()
+                try:
+                    loaded = self.load()
+                except (OSError, ValueError):
+                    self.rebuild()
+                    return
+                if loaded is None and (meta["count"] + n) > 0:
+                    self.rebuild()
+                    return
                 need_rebuild = bool(
                     loaded and loaded["count"] and 1 - loaded["live"] / loaded["count"] > REBUILD_GARBAGE_RATIO
                 )
@@ -226,8 +233,13 @@ class VectorIndex:
         if hit and hit["ino"] == ino and hit["count"] == meta["count"]:
             return hit
         n, dim = meta["count"], meta["dim"]
-        vecs = np.memmap(self.vec_path, dtype=np.float32, mode="r", shape=(n, dim))
-        ids = np.fromfile(self.ids_path, dtype=np.int64, count=n * 2).reshape(n, 2)
+        try:
+            vecs = np.memmap(self.vec_path, dtype=np.float32, mode="r", shape=(n, dim))
+            ids = np.fromfile(self.ids_path, dtype=np.int64, count=n * 2).reshape(n, 2)
+        except (OSError, ValueError):
+            # Windows 下空文件或损坏长度会让 np.memmap 抛 OSError(EINVAL)；交给上层重建
+            _cache.pop(key, None)
+            return None
         erow = ids[:, 1]
         # 同一条消息写过多次时只认最后一行
         _, last_rev = np.unique(erow[::-1], return_index=True)

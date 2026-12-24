@@ -1,3 +1,8 @@
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only plugin")
+
 import json
 import sys
 from pathlib import Path
@@ -99,7 +104,7 @@ while True:
 
 def _setup(tmp_path, images: dict[str, bytes]):
     helper = tmp_path / "helper"
-    helper.write_text(FAKE_HELPER.format(python=sys.executable))
+    helper.write_text(FAKE_HELPER.format(python=sys.executable), encoding="utf-8")
     helper.chmod(0o755)
     ori = tmp_path / "acct" / "nt_data" / "Pic" / "2026-10" / "Ori"
     ori.mkdir(parents=True)
@@ -148,7 +153,7 @@ def test_missing_helper_means_no_ocr(tmp_path):
 
 def test_image_ocr_scans_recent_months_first_and_falls_back_once(tmp_path, monkeypatch):
     helper = tmp_path / "helper"
-    helper.write_text(FAKE_HELPER.format(python=sys.executable))
+    helper.write_text(FAKE_HELPER.format(python=sys.executable), encoding="utf-8")
     helper.chmod(0o755)
     account = tmp_path / "acct"
     pic = account / "nt_data" / "Pic"
@@ -186,7 +191,7 @@ def test_image_ocr_scans_recent_months_first_and_falls_back_once(tmp_path, monke
 
 def test_image_ocr_uses_local_path_without_building_index(tmp_path, monkeypatch):
     helper = tmp_path / "helper"
-    helper.write_text(FAKE_HELPER.format(python=sys.executable))
+    helper.write_text(FAKE_HELPER.format(python=sys.executable), encoding="utf-8")
     helper.chmod(0o755)
     img = tmp_path / "direct.png"
     img.write_bytes(b"direct-hit")

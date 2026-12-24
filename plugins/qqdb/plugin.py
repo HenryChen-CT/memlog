@@ -37,7 +37,7 @@ def _config_value(key: str, env_name: str, default):
     try:
         home = Path(os.environ.get("MEMLOG_STATE_DIR")
                     or Path.home() / "Library/Application Support/memlog/state").parent
-        return tomllib.loads((home / "config.toml").read_text()).get("qqdb", {}).get(key, default)
+        return tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("qqdb", {}).get(key, default)
     except (OSError, ValueError):
         return default
 
@@ -113,7 +113,7 @@ def run_mode_and_targets(cursor: dict) -> tuple[str, list[str]]:
 def my_names() -> set[str]:
     cfg = state_dir().parent / "config.toml"
     try:
-        return set(tomllib.loads(cfg.read_text()).get("qq", {}).get("my_names", []))
+        return set(tomllib.loads(cfg.read_text(encoding="utf-8")).get("qq", {}).get("my_names", []))
     except (OSError, ValueError):
         return set()
 

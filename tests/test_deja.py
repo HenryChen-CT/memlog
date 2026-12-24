@@ -1,17 +1,23 @@
 from memlog.filters import dev_project
 DEV = dev_project("/")
 import os
+import sys
+
+import pytest
 
 from memlog.deja import deja_ctx, deja_search
+
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX executable script shebang")
 
 
 def fake_deja(tmp_path, body):
     path = tmp_path / "deja"
-    path.write_text("#!/usr/bin/env python3\n" + body)
+    path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
     path.chmod(0o755)
     return str(path)
 
 
+@_POSIX_ONLY
 def test_search_parses_bare_array_and_envelope(memlog_env, tmp_path, monkeypatch):
     script = fake_deja(tmp_path, """
 import json, sys
@@ -35,6 +41,7 @@ print(json.dumps({"hits": [{"session": {"id": "s2", "title": "t"},
     assert [h["id"] for h in deja_search("x")] == ["s2"]
 
 
+@_POSIX_ONLY
 def test_ctx_and_missing_binary(memlog_env, tmp_path, monkeypatch):
     script = fake_deja(tmp_path, """
 import sys
@@ -49,6 +56,7 @@ print("## user\\n\\n看一下 PRJ-105")
     assert deja_search("x") == []
 
 
+@_POSIX_ONLY
 def test_timeout_returns_empty(memlog_env, tmp_path, monkeypatch):
     script = fake_deja(tmp_path, """
 import time
@@ -60,6 +68,7 @@ print("[]")
     assert deja_ctx("x", timeout=0.1) == ""
 
 
+@_POSIX_ONLY
 def test_search_drops_excluded_projects_and_forgotten_sessions(memlog_env, tmp_path, monkeypatch):
     # 开发 memlog 的会话（含验收题答案）和被 forget 的会话不能经 deja 漏出来
     script = fake_deja(tmp_path, """
@@ -75,6 +84,7 @@ print(json.dumps({"hits": [
 
 
 
+@_POSIX_ONLY
 def test_deja_runs_on_memlogs_own_index_with_exclusions(memlog_env, tmp_path, monkeypatch):
     # 与用户自己的 deja 共用索引时互相等锁（M2 验收 deja ctx 等满 20 秒）；memlog 用独立索引并排除开发会话
     from memlog import paths
@@ -90,7 +100,7 @@ print("ok")
 """)
     monkeypatch.setenv("MEMLOG_DEJA_BIN", script)
     deja_ctx("s1")
-    assert out.read_text() == str(paths.home() / "deja-index")
+    assert out.read_text(encoding="utf-8") == str(paths.home() / "deja-index")
 
 
 def test_extra_excluded_projects_come_from_config_and_env(memlog_env, monkeypatch):
@@ -100,7 +110,7 @@ def test_extra_excluded_projects_come_from_config_and_env(memlog_env, monkeypatc
     from memlog.filters import session_project_excluded
     assert not session_project_excluded("alice/scratch")
     paths.home().mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text('[session]\nexclude = ["alice/scratch"]\n')
+    (paths.home() / "config.toml").write_text('[session]\nexclude = ["alice/scratch"]\n', encoding="utf-8")
     monkeypatch.setenv("MEMLOG_SESSION_EXCLUDE", "bob-notes")
     assert session_project_excluded("alice/scratch") and session_project_excluded("-Users-alice-scratch")
     assert session_project_excluded("x/bob-notes") and not session_project_excluded("alice/other")

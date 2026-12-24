@@ -25,5 +25,5 @@ def test_pause_until_resumed(memlog_env):
 
 def test_corrupt_file_counts_as_not_paused(memlog_env):
     pause.path().parent.mkdir(parents=True, exist_ok=True)
-    pause.path().write_text("{oops")
+    pause.path().write_text("{oops", encoding="utf-8")
     assert pause.current() is None

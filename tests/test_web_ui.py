@@ -157,7 +157,7 @@ def test_whitelist_query_and_mutations(ui_server):
                          body={"source": "slack", "id": "C001", "state": "related"},
                          headers={"X-Memlog-Token": token})
     assert code == 200 and data["ok"] is True
-    assert json.loads(paths.scope_file("slack").read_text()) == {"C001": "related"}
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {"C001": "related"}
 
     # 拉黑 D001，默认列表不再展示，deny 筛选可见
     code, _, _ = _req(f"{base}/api/whitelist", method="POST",

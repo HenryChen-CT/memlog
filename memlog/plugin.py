@@ -44,7 +44,7 @@ class Manifest:
 
 def load_manifest(plugin_dir: Path) -> Manifest:
     plugin_dir = Path(plugin_dir)
-    raw = tomllib.loads((plugin_dir / "manifest.toml").read_text())
+    raw = tomllib.loads((plugin_dir / "manifest.toml").read_text(encoding="utf-8"))
     command = [sys.executable if c == "{python}" else c.replace("{repo}", str(paths.REPO)) for c in raw["command"]]
     if raw["kind"] not in ("poll", "stream"):
         raise ValueError(f"{plugin_dir}: kind must be poll or stream")
@@ -135,7 +135,7 @@ class Handler:
         elif kind == "meta" and META_KEY_RE.match(str(msg.get("key", ""))):
             f = paths.meta_file(self.m.name, msg["key"])
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(json.dumps(msg.get("value"), ensure_ascii=False))
+            f.write_text(json.dumps(msg.get("value"), ensure_ascii=False), encoding="utf-8")
         elif kind == "hint":
             # 插件（特别是后续的 stream/watcher）可输出变化提示：{"type":"hint","targets":[...],"reason":"..."}
             raw_targets = msg.get("targets")
@@ -242,6 +242,8 @@ def plugin_env(m: Manifest, cursor, *, run_mode: str = "full",
     env = dict(os.environ)
     eff_timeout = m.timeout if timeout is None else timeout
     env.update(
+        PYTHONUTF8="1",
+        PYTHONIOENCODING="utf-8",
         MEMLOG_CURSOR=json.dumps(cursor),
         MEMLOG_STATE_DIR=str(paths.state_dir()),
         MEMLOG_ALLOW_FILE=str(paths.allow_file(m.name)),
@@ -325,7 +327,7 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
         timeout = min(m.timeout, QUICK_TIMEOUT)
     elif partial and pol is not None:
         timeout = min(m.timeout, pol.partial_timeout)
-    with open(paths.log_dir() / f"{m.name}.log", "a") as log:
+    with open(paths.log_dir() / f"{m.name}.log", "a", encoding="utf-8", errors="replace") as log:
         # 只有手动/agent 在等的 urgent 或 quick 才切前台；后台变化提示触发的 partial 保持后台 QoS
         command = foreground(m.command) if urgent or quick else m.command
         env = plugin_env(
@@ -341,7 +343,10 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
             env["MEMLOG_QUICK"] = "1"
         else:
             env.pop("MEMLOG_QUICK", None)
-        proc = subprocess.Popen(command, cwd=m.dir, env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+        proc = subprocess.Popen(
+            command, cwd=m.dir, env=env, stdout=subprocess.PIPE, stderr=log,
+            text=True, encoding="utf-8", errors="replace",
+        )
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -403,7 +408,7 @@ def run_poll(m: Manifest, store: Store, whitelist: Whitelist, alert=None, urgent
     if handler.error and outcome not in ("ok", "sleep_interrupted"):
         stats = f"{stats} 原因：{handler.error}".strip()
     tag = "（快速）" if quick else ("（局部）" if partial else ("（立即采集）" if urgent else ""))
-    with open(paths.log_dir() / f"{m.name}.log", "a") as log:
+    with open(paths.log_dir() / f"{m.name}.log", "a", encoding="utf-8", errors="replace") as log:
         log.write(f"[core] {now()} {m.name}{tag} {outcome} 用时 {exec_ms / 1000:.1f}s {stats}\n")
     return {
         **handler.stats,

@@ -52,9 +52,9 @@ def test_whitelist_command(memlog_env):
     from memlog.whitelist import Whitelist
     Whitelist(Store(), required={"qq"}).allowed("qq", {"id": "Infra Team", "name": "Infra Team", "kind": "group"})
     assert main(["whitelist", "qq", "Infra Team", "on"]) == 0
-    assert json.loads(paths.allow_file("qq").read_text()) == ["Infra Team"]
+    assert json.loads(paths.allow_file("qq").read_text(encoding="utf-8")) == ["Infra Team"]
     assert main(["whitelist", "qq", "Infra Team", "off"]) == 0
-    assert json.loads(paths.allow_file("qq").read_text()) == []
+    assert json.loads(paths.allow_file("qq").read_text(encoding="utf-8")) == []
     assert main(["whitelist", "qq", "没有这个群", "on"]) == 1
 
 
@@ -69,11 +69,11 @@ def test_whitelist_three_states_and_purge(memlog_env, capsys):
                           "actor": {"id": "u", "name": "x"}, "text": "hi"}, source="slack"))
 
     assert main(["whitelist", "slack", "C1", "related"]) == 0
-    assert json.loads(paths.scope_file("slack").read_text()) == {"C1": "related"}
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {"C1": "related"}
     assert main(["whitelist", "slack", "C1", "all"]) == 0
-    assert json.loads(paths.allow_file("slack").read_text()) == ["C1"]
+    assert json.loads(paths.allow_file("slack").read_text(encoding="utf-8")) == ["C1"]
     assert main(["whitelist", "slack", "C1", "on"]) == 0               # 旧写法 = all
-    assert json.loads(paths.scope_file("slack").read_text()) == {"C1": "all"}
+    assert json.loads(paths.scope_file("slack").read_text(encoding="utf-8")) == {"C1": "all"}
 
     assert main(["whitelist", "slack", "C1", "all", "--purge"]) == 1   # --purge 只在 off 时有效
     assert main(["whitelist", "slack", "C1", "off", "--purge"]) == 0
@@ -105,7 +105,7 @@ def test_whitelist_default_command(memlog_env):
 def test_topic_command_prints_json(memlog_env, capsys):
     from memlog import paths
     paths.home().mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text('[refs]\nprefixes = ["PRJ"]\n')
+    (paths.home() / "config.toml").write_text('[refs]\nprefixes = ["PRJ"]\n', encoding="utf-8")
     s = Store()
     s.upsert(parse_event({"id": "s1", "conversation": {"id": "C1", "name": "dev", "kind": "public"},
                           "ts": "2026-12-10T08:00:00+00:00", "actor": {"id": "U1", "name": "Quinn"},

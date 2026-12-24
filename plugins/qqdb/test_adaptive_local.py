@@ -10,6 +10,11 @@
 """
 from __future__ import annotations
 
+import sys
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only plugin")
+
 import importlib.util
 import json
 import os
@@ -217,7 +222,7 @@ def test_change_filter_denoise_pause_and_backoff(tmp_path):
     # 暂停态：抑制
     state.mkdir(parents=True, exist_ok=True)
     until = datetime.fromtimestamp(t0 + 600, tz=timezone.utc).isoformat()
-    (state / "pause.json").write_text(json.dumps({"since": until, "until": until}))
+    (state / "pause.json").write_text(json.dumps({"since": until, "until": until}), encoding="utf-8")
     wal_file.write_bytes(b"W" * 300)
     ok, reason, _ = cf.evaluate(account, state, now_ts=t0 + 10.0)
     assert (ok, reason) == (False, "paused")
@@ -373,7 +378,7 @@ def test_partial_pause_and_failure_backoff_recovery(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "key", lambda: key_calls.append(1) or "fake-key")
     state.mkdir(parents=True, exist_ok=True)
     until = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
-    (state / "pause.json").write_text(json.dumps({"since": until, "until": until}))
+    (state / "pause.json").write_text(json.dumps({"since": until, "until": until}), encoding="utf-8")
     rc, lines = _run_plugin_main(monkeypatch, state_dir=state, allow_file=allow_file,
                                  cursor={}, run_mode="partial")
     assert rc == 0 and key_calls == [] and lines == [{"type": "heartbeat"}]

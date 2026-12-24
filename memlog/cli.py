@@ -27,11 +27,11 @@ def install_launchd(only=None) -> None:
     sock.chmod(0o700)
     memlog_bin = Path(sys.executable).parent / "memlog"
     for tpl in _plists(only):
-        content = (tpl.read_text().replace("{memlog}", str(memlog_bin)).replace("{repo}", str(paths.REPO))
+        content = (tpl.read_text(encoding="utf-8").replace("{memlog}", str(memlog_bin)).replace("{repo}", str(paths.REPO))
                    .replace("{state}", str(paths.state_dir())).replace("{logs}", str(paths.log_dir())))
         target = AGENTS_DIR / tpl.name
         subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", str(target)], check=False, capture_output=True)
-        target.write_text(content)
+        target.write_text(content, encoding="utf-8")
         subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(target)], check=False)
         print(f"installed {target}")
 
@@ -87,6 +87,12 @@ def uninstall_service() -> None:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     p = argparse.ArgumentParser(prog="memlog")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="启动核心进程（launchd 调用）")

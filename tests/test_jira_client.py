@@ -57,5 +57,5 @@ def test_creds_from_config_toml(memlog_env, monkeypatch):
     from memlog.jira_client import creds
     monkeypatch.delenv("MEMLOG_JIRA_TOKEN", raising=False)
     paths.home().mkdir(parents=True, exist_ok=True)
-    (paths.home() / "config.toml").write_text('[jira]\nsite = "acme"\nemail = "me@example.com"\ntoken = "t1"\n')
+    (paths.home() / "config.toml").write_text('[jira]\nsite = "acme"\nemail = "me@example.com"\ntoken = "t1"\n', encoding="utf-8")
     assert creds() == ("https://acme.atlassian.net", "me@example.com", "t1")

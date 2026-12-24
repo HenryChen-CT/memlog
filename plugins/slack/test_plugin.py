@@ -45,7 +45,7 @@ def test_dm_and_bot():
 def test_conversation_of_does_not_need_users_info(tmp_path, monkeypatch):
     """列名单不能为几百个私聊逐个调 users.info：没有缓存就用 id。"""
     monkeypatch.setenv("MEMLOG_SCOPE_FILE", str(tmp_path / "empty.json"))
-    (tmp_path / "empty.json").write_text("{}")
+    (tmp_path / "empty.json").write_text("{}", encoding="utf-8")
     s = _slack_with_names()
     called = []
     s.api = lambda method, **kw: called.append(method) or {}
@@ -56,10 +56,10 @@ def test_conversation_of_does_not_need_users_info(tmp_path, monkeypatch):
 
 def test_load_scopes(tmp_path, monkeypatch):
     f = tmp_path / "scope.json"
-    f.write_text(json.dumps({"C1": "all", "C2": "related", "C3": "off", "C4": "weird"}))
+    f.write_text(json.dumps({"C1": "all", "C2": "related", "C3": "off", "C4": "weird"}), encoding="utf-8")
     assert sp.load_scopes(str(f)) == {"C1": "all", "C2": "related"}
     assert sp.load_scopes(str(tmp_path / "missing.json")) == {}
-    (tmp_path / "bad.json").write_text("{not json")
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
     assert sp.load_scopes(str(tmp_path / "bad.json")) == {}
 
 
@@ -100,13 +100,13 @@ def test_configured_backfill_days_does_not_widen_the_incremental_window(tmp_path
     # 安装时选「近 3 个月」写进 config.toml：历史由 backfill 按会话分批补，增量轮的窗口不变
     # （整轮回填 90 天会跑满超时，一条都存不下）
     monkeypatch.setenv("MEMLOG_STATE_DIR", str(tmp_path / "state"))
-    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = 90\n")
+    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = 90\n", encoding="utf-8")
     started = datetime(2026, 10, 21, tzinfo=timezone.utc)
     assert sp.configured_backfill_days() == 90
     assert sp.since_for(started, None) == started - timedelta(hours=24)
-    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = \"很多\"\n")
+    (tmp_path / "config.toml").write_text("[slack]\nbackfill_days = \"很多\"\n", encoding="utf-8")
     assert sp.configured_backfill_days() == 0
-    (tmp_path / "config.toml").write_text("")
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
     assert sp.configured_backfill_days() == 0
 
 
@@ -292,7 +292,7 @@ def test_mpim_name_and_dm_name_cache(tmp_path, monkeypatch):
 
 def test_run_reports_all_conversations(tmp_path, monkeypatch, capsys):
     scope = tmp_path / "scope.json"
-    scope.write_text(json.dumps({"C1": "all"}))
+    scope.write_text(json.dumps({"C1": "all"}), encoding="utf-8")
     monkeypatch.setenv("MEMLOG_SCOPE_FILE", str(scope))
     monkeypatch.setenv("MEMLOG_CURSOR", "null")
     channels = [{"id": "C1", "name": "general", "is_private": False},
@@ -634,7 +634,7 @@ def test_configured_workspaces_env_then_config(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMLOG_STATE_DIR", str(state))
     monkeypatch.delenv("MEMLOG_SLACK_WORKSPACES", raising=False)
     assert sp.configured_workspaces() is None
-    (tmp_path / "config.toml").write_text('[slack]\nworkspaces = ["Acme"]\n')
+    (tmp_path / "config.toml").write_text('[slack]\nworkspaces = ["Acme"]\n', encoding="utf-8")
     assert sp.configured_workspaces() == ["Acme"]
     monkeypatch.setenv("MEMLOG_SLACK_WORKSPACES", "Acme, atlas agent")
     assert sp.configured_workspaces() == ["Acme", "atlas agent"]
@@ -831,8 +831,9 @@ def test_tokens_fetched_once_then_cached_with_private_permissions(tmp_path, monk
     assert sp.get_tokens("ck", ["Acme"]) == ["xoxc-1"]
     assert sp.get_tokens("ck", ["Acme"]) == ["xoxc-1"]
     assert len(fetched) == 1                               # 第二次用缓存，不再抓网页
-    assert oct(path.stat().st_mode & 0o777) == "0o600"
-    assert "ck" not in path.read_text()                    # cookie 不落盘
+    if sys.platform != "win32":
+        assert oct(path.stat().st_mode & 0o777) == "0o600"
+    assert "ck" not in path.read_text(encoding="utf-8")                    # cookie 不落盘
 
 
 def test_stale_cached_token_is_refetched_and_overwritten(tmp_path, monkeypatch):
@@ -841,7 +842,7 @@ def test_stale_cached_token_is_refetched_and_overwritten(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "call", lambda m, t, c, **kw: {"ok": t != "old", "error": "invalid_auth"})
     monkeypatch.setattr(sp, "workspace_tokens", lambda cookie, only=None: ["new"])
     assert sp.get_tokens("ck", None) == ["new"]
-    assert json.loads(path.read_text())["tokens"] == ["new"]
+    assert json.loads(path.read_text(encoding="utf-8"))["tokens"] == ["new"]
 
 
 def test_cache_dropped_when_workspace_config_changes_and_when_unset(tmp_path, monkeypatch):
@@ -864,7 +865,7 @@ def test_network_error_while_validating_keeps_the_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(sp, "workspace_tokens", lambda *a, **kw: pytest.fail("断网不该重取 token"))
     with pytest.raises(urllib.error.URLError):
         sp.get_tokens("ck", None)
-    assert json.loads(path.read_text())["tokens"] == ["t1"]
+    assert json.loads(path.read_text(encoding="utf-8"))["tokens"] == ["t1"]
 
 
 def test_files_are_marked_in_text():

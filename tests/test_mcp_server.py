@@ -129,7 +129,7 @@ def test_get_ticket_puts_jira_history_first_and_folds_sessions(memlog_env, monke
     from memlog import paths
     f = paths.meta_file("jira", "projects")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(_json.dumps(["PRJ"]))
+    f.write_text(_json.dumps(["PRJ"]), encoding="utf-8")
     monkeypatch.setattr(mcp_server, "JiraClient", lambda **kw: type("J", (), {
         "issue": lambda self, key: {"status": "Done", "title": "Bug", "assignee": "Kai Li"}})())
     s = Store()

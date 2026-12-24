@@ -18,7 +18,7 @@ def projects():
     from memlog import paths
     f = paths.meta_file("jira", "projects")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(["PRJ"]))
+    f.write_text(json.dumps(["PRJ"]), encoding="utf-8")
 
 
 def jira(key):

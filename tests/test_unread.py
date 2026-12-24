@@ -28,7 +28,7 @@ def put(s, id, text, conv="D1", name="dm:Kai Xu", kind="dm", actor="Kai Xu", me=
 def set_read(conversations, at="2026-11-27T06:38:00+00:00", source="slack"):
     f = paths.meta_file(source, "read")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"at": at, "conversations": conversations}))
+    f.write_text(json.dumps({"at": at, "conversations": conversations}), encoding="utf-8")
 
 
 def state(last_read=READ, has_unread=True, mentions=0):
@@ -117,7 +117,7 @@ def test_no_state_yet_and_stale_state(memlog_env):
     assert "还没有已读位置" in build(s)
     set_read({"D1": state()}, at="2026-11-27T05:50:00+00:00")
     assert "已超过 30 分钟，先 refresh_sources" in build(s)
-    paths.meta_file("slack", "read").write_text("{broken")
+    paths.meta_file("slack", "read").write_text("{broken", encoding="utf-8")
     assert "还没有已读位置" in build(s)
 
 
@@ -216,7 +216,7 @@ def test_mcp_tool(memlog_env):
 def set_badge(label, clear_at=None, seen_number=True, at="2026-11-27T06:39:00+00:00"):
     f = paths.meta_file("qqdb", "badge")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"label": label, "at": at, "clear_at": clear_at, "seen_number": seen_number}))
+    f.write_text(json.dumps({"label": label, "at": at, "clear_at": clear_at, "seen_number": seen_number}), encoding="utf-8")
 
 
 def qq_unread_setup(s):

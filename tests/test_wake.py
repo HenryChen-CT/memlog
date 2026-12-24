@@ -100,7 +100,7 @@ def test_sleep_intervals_persist_and_subtract_multi_day_sleep(memlog_env):
     assert sent == []
 
     h.write_status_json(paused=None, woke_recently=w.recently_woke(), sleeps=w.sleep_intervals(), now_ts=c.wall)
-    st = json.loads((memlog_env[0] / "state/status.json").read_text())
+    st = json.loads((memlog_env[0] / "state/status.json").read_text(encoding="utf-8"))
     assert st["sources"][0]["ok"] is True
 
     checks = {ck.name: ck for ck in doctor.check_sources(s, [m], wake_state=saved, now_ts=c.wall)}
@@ -300,7 +300,7 @@ def test_status_json_recovery_waiting_network_partial_and_exit(memlog_env, monke
     c.awake(2)
     sup.tick()
     st_file = memlog_env[0] / "state/status.json"
-    st = json.loads(st_file.read_text())
+    st = json.loads(st_file.read_text(encoding="utf-8"))
     assert st["recovery"]["state"] == "waiting_network"
     assert st["sources"][0]["state"] == "waiting_network"
     assert st["sources"][0]["ok"] is True
@@ -321,7 +321,7 @@ def test_status_json_recovery_waiting_network_partial_and_exit(memlog_env, monke
     c.awake(supervisor.POLL_RETRY_FIRST + 5)
     sup.tick()
     sup.running_polls["slack"].join(timeout=5)
-    st_p1 = json.loads(st_file.read_text())
+    st_p1 = json.loads(st_file.read_text(encoding="utf-8"))
     assert st_p1["recovery"]["state"] == "syncing"
     assert st_p1["sources"][0]["state"] == "syncing"
     assert st_p1["sources"][0]["ok"] is True
@@ -338,7 +338,7 @@ def test_status_json_recovery_waiting_network_partial_and_exit(memlog_env, monke
     c.awake(supervisor.POLL_PARTIAL_RETRY + 2)
     sup.tick()
     sup.running_polls["slack"].join(timeout=5)
-    st_p2 = json.loads(st_file.read_text())
+    st_p2 = json.loads(st_file.read_text(encoding="utf-8"))
     assert st_p2["recovery"]["state"] == "syncing"
     assert st_p2["sources"][0]["state"] == "syncing"
 
@@ -346,7 +346,7 @@ def test_status_json_recovery_waiting_network_partial_and_exit(memlog_env, monke
     c.awake(supervisor.POLL_PARTIAL_RETRY + 2)
     sup.tick()
     sup.running_polls["slack"].join(timeout=5)
-    st_done = json.loads(st_file.read_text())
+    st_done = json.loads(st_file.read_text(encoding="utf-8"))
     assert st_done["recovery"] is None
     assert st_done["sources"][0]["state"] == "ok"
     assert st_done["sources"][0]["ok"] is True

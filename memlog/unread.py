@@ -34,7 +34,7 @@ MENTIONS_SHOWN = 8
 
 def load_state(source: str) -> dict | None:
     try:
-        data = json.loads(paths.meta_file(source, "read").read_text())
+        data = json.loads(paths.meta_file(source, "read").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("conversations"), dict):

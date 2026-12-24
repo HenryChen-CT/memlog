@@ -151,7 +151,7 @@ def test_known_people_merges_by_email_preferring_slack_name(memlog_env):
 def projects(*keys):
     f = paths.meta_file("jira", "projects")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(list(keys)))
+    f.write_text(json.dumps(list(keys)), encoding="utf-8")
 
 
 def test_bots_are_not_targets_and_shared_tickets_count(memlog_env):

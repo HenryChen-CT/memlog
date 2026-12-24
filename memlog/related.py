@@ -27,7 +27,7 @@ MAX_NAMES = 200
 
 def config_names(source: str) -> set[str]:
     try:
-        cfg = tomllib.loads((paths.home() / "config.toml").read_text())
+        cfg = tomllib.loads((paths.home() / "config.toml").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
     return {str(x) for x in cfg.get(source, {}).get("my_names", []) if str(x).strip()}

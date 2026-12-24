@@ -238,6 +238,12 @@ def to_event(o, project):
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     cursor = json.loads(os.environ.get("MEMLOG_CURSOR") or "null") or {"files": {}}
     offsets = cursor["files"]
     pending = cursor.get("pending") or {}         # 文件 → 还没挂到回复上的动作
