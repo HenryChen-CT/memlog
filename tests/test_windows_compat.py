@@ -473,3 +473,34 @@ def test_win_cookie_reads_a_synthetic_slack_profile(monkeypatch, tmp_path):
     cache.unlink()
     with pytest.raises(slack_api.AuthError, match="退出 Slack"):
         slack_api.d_cookie()
+
+
+def test_slow_cpu_backfill_makes_progress_with_smaller_batches(monkeypatch, tmp_path):
+    from memlog import vector
+    from memlog.events import parse_event
+    from memlog.store import Store
+
+    monkeypatch.setenv("MEMLOG_HOME", str(tmp_path))
+    monkeypatch.setattr(vector, "_batch_limit", {})
+    monkeypatch.setattr(vector, "SLOW_BATCH", -1.0)              # 每一批都算慢
+    sizes = []
+
+    def slow_embed(texts, model=None, timeout=5.0, url=None):
+        if timeout < 30:
+            return []                                           # 原来的 5 秒超时：整批作废，永远没有进展
+        sizes.append(len(texts))
+        return [np.ones(4, dtype=np.float32) for _ in texts]
+
+    monkeypatch.setattr(vector, "embed", slow_embed)
+    store = Store()
+    try:
+        for i in range(12):
+            store.upsert(parse_event({
+                "id": f"e{i}", "conversation": {"id": "c", "name": "虚构会话", "kind": "public"},
+                "ts": "2026-01-01T00:00:00+00:00", "actor": {"id": "u", "name": "Demo", "is_me": False},
+                "text": f"虚构消息 {i}", "capture": "api"}, source="demo"))
+        assert vector.maintain_embeddings(store, batch=8, busy=lambda: False) == 12
+        assert sizes == [8, 4]
+        assert vector._batch_limit[vector.DEFAULT_MODEL] == 2    # 下一轮接着用小批
+    finally:
+        store.close_all()

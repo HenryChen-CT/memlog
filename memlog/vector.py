@@ -9,7 +9,8 @@ import numpy as np
 
 from memlog.filters import EXCLUDED_SOURCES, event_where
 
-DEFAULT_URL = os.environ.get("MEMLOG_OLLAMA_URL", "http://localhost:11434")
+# 不写 localhost：Windows 会先试 IPv6 的 ::1，Ollama 只听 IPv4，每次请求白等 2 秒
+DEFAULT_URL = os.environ.get("MEMLOG_OLLAMA_URL", "http://127.0.0.1:11434")
 DEFAULT_MODEL = os.environ.get("MEMLOG_EMBED_MODEL", "bge-m3")
 SIMILARITY_FLOOR = 0.5
 MAX_TEXT = 2000
@@ -148,7 +149,16 @@ def requeue_missing(db, model=DEFAULT_MODEL, batch: int = 200) -> int:
 _requeued: set[tuple[str, str]] = set()      # (库路径, 模型)：这个进程里已经全表补排过一次的
 
 
-def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
+BACKFILL_TIMEOUT = 60.0      # 后台补算一批最多等这么久：没有独立显卡时一批 16 条要 9 秒，用 5 秒会永远算不完
+SLOW_BATCH = 2.0             # 一批超过这么多秒就减半：批太大会让检索的查询向量排队超时
+_batch_limit: dict[str, int] = {}     # 模型 → 这台机器上合适的批大小（进程内记住）
+
+
+def _embed_backfill(texts, model=DEFAULT_MODEL) -> list:
+    return embed(texts, model=model, timeout=BACKFILL_TIMEOUT)
+
+
+def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=_embed_backfill,
                         model=DEFAULT_MODEL, clock=time.monotonic, busy=query_recent) -> int:
     """在预算时间内增量算向量；Ollama 不可用时第一批就停。返回写入条数。"""
     deadline = clock() + budget_seconds
@@ -160,10 +170,13 @@ def maintain_embeddings(store, budget_seconds=15.0, batch=16, embed_fn=embed,
     while clock() < deadline:
         if busy():
             break
-        rows = pending_rows(store.db, model, batch)
+        rows = pending_rows(store.db, model, min(batch, _batch_limit.get(model, batch)))
         if not rows:
             break
+        started = time.monotonic()
         vectors = embed_fn([r["text"][:MAX_TEXT] for r in rows], model=model)
+        if time.monotonic() - started > SLOW_BATCH:
+            _batch_limit[model] = max(1, len(rows) // 2)
         if not vectors:
             break
         for row, value in zip(rows, vectors):
