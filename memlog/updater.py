@@ -280,8 +280,15 @@ def _extract_dep_spec(pyproject_path: Path) -> dict[str, Any]:
     if not pyproject_path.is_file():
         return {}
     try:
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        return dep_spec_from_text(pyproject_path.read_text(encoding="utf-8"))
+    except OSError:
+        return {"_raw_error": True}
+
+
+def dep_spec_from_text(text: str) -> dict[str, Any]:
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
         return {"_raw_error": True}
     proj = data.get("project") or {}
     return {

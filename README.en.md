@@ -65,7 +65,7 @@ VERSION=0.4.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 ```
 
-> For local development or before a Release is published, use `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`. **Git checkouts are intentionally blocked from one-click auto-updates**; update git checkouts with `git pull`.
+> For local development or before a Release is published, use `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`. **On macOS, Git checkouts are intentionally blocked from one-click auto-updates**; update git checkouts with `git pull`.
 
 **Let your agent install it (recommended)**: open **Claude Code**, **Cursor**, or **Codex** inside the extracted directory and say:
 
@@ -86,7 +86,7 @@ zsh sensors/build.sh keychain menubar        # build Keychain reader and native 
 
 ### Windows (PowerShell)
 
-On Windows, install from source and update with `git pull`. Includes background scheduled task, MCP, CLI, local Web console (`memlog ui`), and Slack (text) / Jira / Claude Code / Cursor / Copilot sources.
+On Windows, install from source and update from the tray ("检查更新"), with `memlog update apply`, or with `git pull`. Includes background scheduled task, MCP, CLI, local Web console (`memlog ui`), and Slack (text) / Jira / Claude Code / Cursor / Copilot sources.
 
 **Let your agent install it**: open **Claude Code**, **Cursor**, or **Codex** inside the cloned directory and say:
 
@@ -102,6 +102,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\memlog install-service         # register Windows Scheduled Task (or run .venv\Scripts\memlog run)
 .venv\Scripts\memlog install                 # wire Claude Code / Cursor / Codex (MCP + hooks)
 .venv\Scripts\memlog ui                      # open local Web console (127.0.0.1:18421)
+.venv\Scripts\memlog tray --install          # optional: tray icon, starts at sign-in
 .venv\Scripts\memlog doctor                  # verify collection, search, and agent wiring
 ```
 

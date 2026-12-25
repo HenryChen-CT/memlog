@@ -15,7 +15,8 @@ This reference covers memlog's CLI commands, structured JSON feed, MCP tools, op
 | `memlog doctor` | Check collection, search, agent wiring (MCP / hooks), and environment health |
 | `memlog install` / `memlog uninstall` | Wire memlog into / out of installed Claude Code, Cursor, and Codex |
 | `memlog install-service` / `memlog uninstall-service` | Install or remove the background auto-start service (macOS LaunchAgent / Windows Scheduled Task) |
-| `memlog ui [--port 18421] [--no-open]` | Start the zero-dependency local Web console (binds to `127.0.0.1:18421` by default, auto-increments if busy) |
+| `memlog ui [--port 18421] [--no-open] [--window]` | Start the zero-dependency local Web console (binds to `127.0.0.1:18421` by default, auto-increments if busy); `--window` opens it as a standalone app window |
+| `memlog tray [--open]` / `memlog tray --install` / `memlog tray --uninstall` | Windows tray icon: status, refresh, pause, open the console; enable or remove start at sign-in (macOS uses the native menu bar) |
 | `memlog status` | Show last success / failure and health status per source |
 | `memlog source <name> on\|off` | Enable or disable a source plugin |
 | `memlog once <name>` | Run one immediate collection cycle for a source (e.g. `memlog once slack`) |
@@ -140,7 +141,7 @@ Run `.venv/bin/memlog doctor` to verify "QQ database key" and "image text recogn
 ## 6. Official Release Updates & Safe Migration
 
 - **One-click updates (Release archives only)**: `memlog-<version>.tar.gz` from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) ships with `update-manifest.json`, enabling updates and rollbacks via the menu bar gear menu ("Check for Updates") or `.venv/bin/memlog update check / apply / rollback`.
-- **Git checkout boundary**: `git clone` directories are intentionally blocked from auto-updates (to avoid dirty working trees); update git checkouts with `git pull`.
+- **Git checkout boundary**: on macOS, `git clone` directories are intentionally blocked from auto-updates (to avoid dirty working trees); update git checkouts with `git pull`. On Windows, source installs can update from the tray ("检查更新") or with `memlog update check / apply`: it only fast-forwards to the official `main`, stops on local edits, local commits, another branch or changed dependencies, and reverts automatically if the new core does not start. `update rollback` is not available on Windows.
 - **Migrating from a legacy or git install (do not overwrite)**:
   1. Extract the latest `memlog-<version>.tar.gz` into a **new standalone directory** and copy any custom plugins (`plugins/<custom>/`) if needed.
   2. In the new directory, create `.venv`, run `zsh sensors/build.sh keychain menubar`, `.venv/bin/memlog install-launchd`, and `.venv/bin/memlog install` (your database and settings in `~/Library/Application Support/memlog` and `~/memlog-vault` are preserved automatically).

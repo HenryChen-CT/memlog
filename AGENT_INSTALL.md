@@ -6,7 +6,7 @@
 
 - **安装来源与升级边界**：
   - 优先使用 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 的官方发行包 `memlog-<version>.tar.gz`（含 `update-manifest.json`，校验 `SHA256SUMS.txt` 后解压到**新的独立目录**）；只有这种方式支持后续菜单栏 / `memlog update` 一键更新。
-  - 若当前尚无对应 Release，或用户明确要基于源码开发，可使用 `git clone`；**`git` 检出目录不支持一键自动升级**（更新器会主动拦截，避免工作树永久变脏），后续请用 `git pull` 更新。
+  - 若当前尚无对应 Release，或用户明确要基于源码开发，可使用 `git clone`；**macOS 上 `git` 检出目录不支持一键自动升级**（更新器会主动拦截，避免工作树永久变脏），后续请用 `git pull` 更新。
   - **迁移旧安装时严禁覆盖旧目录**：从旧版无清单安装或 `git` 安装迁到发行包时，必须解压到新目录、保留自定义插件 `plugins/<custom>/`，在新目录重跑第 1、2、5、6 步并验证 `doctor`（数据在 `$DATA` 和 `~/memlog-vault` 中自动保留）。
 - **按顺序做**。每一步做完先跑「验证」，通过了再做下一步。不通过就看「失败时」；还解决不了就停下来，把命令和输出告诉用户。
 - **【问用户】** 的步骤先问再做，不要替用户决定。
@@ -59,7 +59,7 @@ Test-Path "$env:APPDATA\Slack\Network\Cookies"          # 如要采 Slack，检�
 
 - Windows 支持核心后台、MCP、CLI、本地 Web UI（`memlog ui`）与 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源（暂不含 QQ 本地库采集与图片 OCR）。
 - 直接跳过第 2 步（Swift 编译钥匙串和菜单栏仅 macOS 需要），第 5 步改用 `memlog install-service`（或直接运行 `memlog run`），安装完成后可用 `memlog ui` 打开本地网页控制台。
-- Windows 通过 `git clone` 安装，后续用 `git pull` 升级。
+- Windows 通过 `git clone` 安装（保持在 `main` 分支），后续用托盘「检查更新」或 `memlog update apply` 升级；提示依赖有变化时按提示手动 `git pull` 并重装依赖。
 
 **【问用户】** 把下面两点讲给用户，得到确认再继续：
 
@@ -158,6 +158,7 @@ cd "$REPO" && .venv/bin/memlog install-launchd
 cd "$REPO"
 .venv\Scripts\memlog install-service   # 注册 Windows 计划任务（或直接运行 .venv\Scripts\memlog run）
 .venv\Scripts\memlog ui                # 可选：打开本地 Web 控制台（默认 127.0.0.1:18421）
+.venv\Scripts\memlog tray --install    # 可选：常驻托盘，登录时自动启动；撤销用 memlog tray --uninstall
 ```
 
 - `memlog install-service` 在 macOS 上等价于配置 LaunchAgent，在 Windows 上配置计划任务（当前用户登录时自动启动，不需要管理员；装完立即在后台运行，不弹窗口）。

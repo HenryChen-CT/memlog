@@ -315,7 +315,7 @@ def test_refresh_endpoint_requests_poll_sources(ui_server):
 def test_cli_ui_dispatches(memlog_env, monkeypatch):
     called = {}
 
-    def fake_serve(host=web_ui.DEFAULT_HOST, port=web_ui.DEFAULT_PORT, open_browser=True):
+    def fake_serve(host=web_ui.DEFAULT_HOST, port=web_ui.DEFAULT_PORT, open_browser=True, window=False):
         called.update(host=host, port=port, open_browser=open_browser)
         return 0
 

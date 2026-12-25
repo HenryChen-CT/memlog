@@ -4,6 +4,11 @@
 
 ## 未发布
 
+- **Windows 托盘（`memlog tray`）**：对应 macOS 的原生菜单栏，只用标准库，不加依赖：
+  - 图标颜色表示运行、同步、休息、暂停、离线和来源出错；左键在托盘旁打开控制台窗口，右键可看各来源状态、立即刷新、暂停 / 恢复；
+  - `memlog tray --install` 设置登录时自动启动并添加开始菜单快捷方式，`--uninstall` 撤销；都不需要管理员。
+- **Windows 一键更新**：托盘「检查更新…」和 `memlog update check / apply` 支持 git 源码安装：显示更新内容，确认后快进到官方 `main` 并重启核心，新核心没有正常启动就自动退回旧版；有本地改动、本地提交、不在 `main` 分支或依赖有变化时拦下并说明原因，不强行覆盖。macOS 的更新方式不变。
+- **独立窗口（`memlog ui --window`）**：macOS / Windows / Linux 上借用本机的 Edge、Chrome、Brave 或 Chromium 打开没有地址栏的窗口，没有时退回默认浏览器；可用环境变量 `MEMLOG_BROWSER` 指定浏览器。
 - **Windows 真机适配修复**（Windows 11 24H2，中文系统、普通用户权限）：
   - `install-service` 改为只在当前用户登录时触发的计划任务，不再需要管理员；注册后立即启动，不弹控制台窗口，用电池或运行超过 72 小时也不会被系统停掉；失败时如实报错并返回非 0；
   - hook 命令改用正斜杠路径（带空格时用 8.3 短路径），Git Bash / PowerShell / cmd 都能执行；hook 输入输出固定 UTF-8，中文系统下不再乱码；

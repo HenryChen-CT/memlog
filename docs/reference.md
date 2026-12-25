@@ -15,7 +15,8 @@
 | `memlog doctor` | 一次检查采集、检索、各 Agent 接线（MCP / hook）与环境健康 |
 | `memlog install` / `memlog uninstall` | 为本机已安装的 Claude Code、Cursor、Codex 自动注册或移除 MCP 与 hook |
 | `memlog install-service` / `memlog uninstall-service` | 安装或移除后台自启服务（macOS LaunchAgent / Windows 计划任务） |
-| `memlog ui [--port 18421] [--no-open]` | 启动零依赖跨平台本地 Web 控制台（默认仅监听 `127.0.0.1:18421`，被占用时自动顺延） |
+| `memlog ui [--port 18421] [--no-open] [--window]` | 启动零依赖跨平台本地 Web 控制台（默认仅监听 `127.0.0.1:18421`，被占用时自动顺延）；`--window` 用独立应用窗口打开 |
+| `memlog tray [--open]` / `memlog tray --install` / `memlog tray --uninstall` | Windows 托盘：看状态、刷新、暂停、打开控制台；设置或取消登录时自动启动（macOS 用原生菜单栏） |
 | `memlog status` | 查看各数据源最近一次成功 / 失败与健康状态 |
 | `memlog source <name> on\|off` | 启用或停用某个数据源插件 |
 | `memlog once <name>` | 立刻采集一轮指定来源（如 `memlog once slack`） |
@@ -140,7 +141,7 @@ PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig .venv/bin/pip install 
 ## 6. 官方发行包升级与旧版安全迁移
 
 - **一键更新（仅限官方发行包）**：通过 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 下载的 `memlog-<version>.tar.gz` 包含可信清单 `update-manifest.json`，可通过菜单栏齿轮「检查更新」或 `.venv/bin/memlog update check / apply / rollback` 升级与回滚。
-- **git 源码检出边界**：`git clone` 目录会被更新器主动拦截（防止工作树变脏），请直接使用 `git pull` 更新。
+- **git 源码检出边界**：macOS 上 `git clone` 目录会被更新器主动拦截（防止工作树变脏），请直接使用 `git pull` 更新。Windows 的源码安装可用托盘「检查更新」或 `memlog update check / apply`：只快进到官方 `main`，有本地改动、本地提交、不在 `main` 或依赖有变化时拦下；新核心没有正常启动会自动退回。Windows 不支持 `update rollback`。
 - **从旧版或 git 源码安全迁移到发行包（严禁覆盖旧目录）**：
   1. 将最新 `memlog-<version>.tar.gz` 解压到**新的独立目录**；如有自定义插件（`plugins/<custom>/`），按需拷入新目录。
   2. 在新目录重新创建 `.venv`、运行 `zsh sensors/build.sh keychain menubar`、`.venv/bin/memlog install-launchd` 和 `.venv/bin/memlog install`（数据库与配置在 `~/Library/Application Support/memlog` 与 `~/memlog-vault` 中自动保留）。
