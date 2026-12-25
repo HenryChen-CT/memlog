@@ -65,7 +65,7 @@ VERSION=0.4.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 ```
 
-> 需要源码开发或尚未发布对应 Release 时，可用 `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`。**`git` 检出目录会被一键更新器主动拦截**，请直接用 `git pull` 更新。
+> 需要源码开发或尚未发布对应 Release 时，可用 `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`。**macOS 上 `git` 检出目录会被一键更新器主动拦截**，请直接用 `git pull` 更新。
 
 **让你的 Agent 自动安装（推荐）**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
 
@@ -86,7 +86,7 @@ zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生
 
 ### Windows（PowerShell）
 
-Windows 通过源码安装并配合 `git pull` 升级，支持核心后台计划任务、MCP、CLI、本地 Web 控制台（`memlog ui`）以及 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源。
+Windows 通过源码安装，用托盘「检查更新」、`memlog update apply` 或 `git pull` 升级，支持核心后台计划任务、MCP、CLI、本地 Web 控制台（`memlog ui`）以及 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源。
 
 **让你的 Agent 自动安装**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
 

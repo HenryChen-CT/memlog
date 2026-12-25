@@ -12,10 +12,11 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
-from memlog import app_window, paths, pause, refresh, web_ui
+from memlog import app_window, git_update, paths, pause, refresh, updater, web_ui
 
 APP_NAME = "memlog"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -36,7 +37,8 @@ COLORS = {
 }
 
 # 菜单命令编号
-CMD_OPEN, CMD_REFRESH, CMD_PAUSE_15, CMD_PAUSE_60, CMD_PAUSE_FOREVER, CMD_RESUME, CMD_AUTOSTART, CMD_QUIT = range(1, 9)
+(CMD_OPEN, CMD_REFRESH, CMD_PAUSE_15, CMD_PAUSE_60, CMD_PAUSE_FOREVER, CMD_RESUME, CMD_AUTOSTART, CMD_UPDATE,
+ CMD_QUIT) = range(1, 10)
 PAUSE_MINUTES = {CMD_PAUSE_15: 15, CMD_PAUSE_60: 60, CMD_PAUSE_FOREVER: None}
 
 
@@ -76,7 +78,7 @@ def source_line(source: dict) -> str:
     return f"{source['label']}：今日 {source['today']} 条，同步于 {_local_hhmm(source.get('last'))}"
 
 
-def build_menu(status: dict, sources: list[dict], autostart: bool) -> list:
+def build_menu(status: dict, sources: list[dict], autostart: bool, updating: bool = False) -> list:
     """菜单内容。每项是 None（分隔线）或 (命令编号, 文字, 是否勾选)；编号 0 = 只显示不能点；编号是列表 = 子菜单。"""
     menu: list = [(CMD_OPEN, "打开控制台", False), None, (0, status_text(status), False)]
     menu += [(0, source_line(s), False) for s in sources if s["enabled"]]
@@ -86,8 +88,38 @@ def build_menu(status: dict, sources: list[dict], autostart: bool) -> list:
     else:
         menu.append(([(CMD_PAUSE_15, "15 分钟", False), (CMD_PAUSE_60, "1 小时", False),
                       (CMD_PAUSE_FOREVER, "直到手动恢复", False)], "暂停采集", False))
-    menu += [None, (CMD_AUTOSTART, "登录时自动启动", autostart), (CMD_QUIT, "退出托盘（采集不受影响）", False)]
+    menu += [None, (0, "正在检查或安装更新…", False) if updating else (CMD_UPDATE, "检查更新…", False),
+             (CMD_AUTOSTART, "登录时自动启动", autostart), (CMD_QUIT, "退出托盘（采集不受影响）", False)]
     return menu
+
+
+def update_prompt(res: dict) -> tuple[str, bool]:
+    """检查结果的弹窗文字，以及能不能更新。"""
+    status = res.get("status")
+    if status == "available":
+        u = res["update"]
+        lines = [f"当前：v{res['current_version']}", f"最新：v{u['version']}", ""]
+        subjects = [s for s in u.get("release_notes", "").splitlines() if s.strip()]
+        if subjects:
+            lines += ["更新内容：", *(f"• {s[:80]}" for s in subjects[:8])]
+            if u.get("commit_count", 0) > len(subjects[:8]):
+                lines.append(f"（共 {u['commit_count']} 个提交）")
+            lines.append("")
+        return "\n".join([*lines, "更新时会短暂重启后台核心，失败会自动退回旧版。现在更新吗？"]), True
+    if status == "blocked":
+        reasons = [b["message"] for b in res.get("blocks") or []] or [res.get("message") or "未知原因"]
+        head = f"有新版本 v{res['latest_version']}，但现在不能一键更新：" if res.get("latest_version") else "现在不能一键更新："
+        return "\n\n".join([head, *reasons]), False
+    return res.get("message") or "检查更新失败。", False
+
+
+def update_result(res: dict) -> str:
+    if res.get("status") == "updated":
+        text = f"已更新到 v{res['new_version']}，托盘会自动重启。\n已经打开的 agent 会话要重开才能用上新版。"
+        return text + ("\n\n核心是在前台运行的，请手动重启 memlog run。" if res.get("restart_needed") else "")
+    if res.get("status") == "failed":
+        return ("更新失败，已退回旧版：" if res.get("rolled_back") else "更新失败：") + str(res.get("message"))
+    return update_prompt(res)[0]
 
 
 def request_refresh(sources: list[dict]) -> list[str]:
@@ -286,11 +318,27 @@ class _Win32:
         sig(s.Shell_NotifyIconW, w.BOOL, w.DWORD, ctypes.POINTER(NOTIFYICONDATA))
         sig(k.CreateMutexW, w.HANDLE, w.LPVOID, w.BOOL, w.LPCWSTR)
         sig(k.GetModuleHandleW, w.HMODULE, w.LPCWSTR)
+        sig(k.CloseHandle, w.BOOL, w.HANDLE)
+        sig(u.MessageBoxW, ctypes.c_int, w.HWND, w.LPCWSTR, w.LPCWSTR, w.UINT)
 
-    def acquire_single_instance(self) -> bool:
-        """本次登录只留一个托盘；句柄留到进程结束。"""
-        self._mutex = self.kernel32.CreateMutexW(None, False, "Local\\memlog-tray")
-        return self.ctypes.get_last_error() != ERROR_ALREADY_EXISTS
+    def acquire_single_instance(self, wait: float = 0.0) -> bool:
+        """本次登录只留一个托盘；句柄留到进程结束。wait：更新后重启时，等旧托盘退出的秒数。"""
+        deadline = time.monotonic() + wait
+        while True:
+            handle = self.kernel32.CreateMutexW(None, False, "Local\\memlog-tray")
+            if self.ctypes.get_last_error() != ERROR_ALREADY_EXISTS:
+                self._mutex = handle
+                return True
+            self.kernel32.CloseHandle(handle)
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+
+    def message(self, text: str, ask: bool = False, warn: bool = False) -> bool:
+        """弹窗。ask 时显示「是 / 否」，返回是否点了「是」。"""
+        # MB_SETFOREGROUND + MB_SYSTEMMODAL：后台线程弹的窗只加 MB_TOPMOST 实测不会置顶，会被别的窗口盖住
+        flags = 0x00010000 | 0x00001000 | (0x24 if ask else 0x30 if warn else 0x40)
+        return self.user32.MessageBoxW(None, text, "memlog 更新", flags) == 6           # IDYES
 
     def signal_existing(self, quit_: bool = False) -> bool:
         hwnd = self.user32.FindWindowW(WINDOW_CLASS, None)
@@ -327,6 +375,7 @@ class _Tray:
         self.browsers: list[subprocess.Popen] = []
         self.icons: dict[str, int] = {}
         self.added = False
+        self.updating = False
         self.hwnd = None
         self._proc = win.WNDPROC(self._on_message)   # 必须留引用，否则回调会被回收
         self.taskbar_created = win.user32.RegisterWindowMessageW("TaskbarCreated")
@@ -403,7 +452,8 @@ class _Tray:
     def show_menu(self) -> None:
         u = self.win.user32
         sources = web_ui.build_sources_payload()
-        menu = self._make_menu(build_menu(web_ui.build_status_payload(), sources, autostart_enabled()))
+        menu = self._make_menu(build_menu(web_ui.build_status_payload(), sources, autostart_enabled(),
+                                          self.updating))
         point = self.win.w.POINT()
         u.GetCursorPos(self.win.ctypes.byref(point))
         u.SetForegroundWindow(self.hwnd)             # 不设的话点别处菜单不会收起
@@ -440,10 +490,38 @@ class _Tray:
             pause.resume()
         elif cmd == CMD_AUTOSTART:
             set_autostart(not autostart_enabled())
+        elif cmd == CMD_UPDATE:
+            if not self.updating:
+                self.updating = True
+                threading.Thread(target=self._update, daemon=True).start()      # 联网和重启核心要一会儿，别卡住菜单
         elif cmd == CMD_QUIT:
             self.win.user32.DestroyWindow(self.hwnd)
             return
         self.update_icon()
+
+    def _update(self) -> None:
+        """检查 → 用户确认 → 更新 → 换成新版托盘。"""
+        try:
+            by_git = git_update.applies()
+            res = git_update.check() if by_git else updater.check_for_updates()
+            text, can_update = update_prompt(res)
+            if not can_update or not by_git:
+                self.win.message(text, warn=res.get("status") != "up_to_date")
+                return
+            if not self.win.message(text, ask=True):
+                return
+            res = git_update.apply()
+            done = res.get("status") == "updated"
+            self.win.message(update_result(res), warn=not done)
+            if done:
+                subprocess.Popen([*launch_command(), "--restart"], cwd=str(paths.REPO), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.win.user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+        except Exception as e:
+            print(f"[tray] update {type(e).__name__}: {e}", flush=True)
+            self.win.message(f"更新时出错：{e}", warn=True)
+        finally:
+            self.updating = False
 
     def open_panel(self) -> None:
         """已经开着就提到最前面，否则在托盘旁边开一个。"""
@@ -480,13 +558,13 @@ def unsupported() -> int:
     return 0
 
 
-def run(open_now: bool = False) -> int:
+def run(open_now: bool = False, restart: bool = False) -> int:
     if sys.stdout is None:                           # pythonw.exe 没有控制台，输出改写到日志
         paths.ensure_dirs()
         sys.stdout = sys.stderr = open(paths.log_dir() / "tray.log", "a", encoding="utf-8", errors="replace",
                                        buffering=1)
     win = _Win32()
-    if not win.acquire_single_instance():
+    if not win.acquire_single_instance(wait=20.0 if restart else 0.0):
         win.signal_existing()
         print("托盘已经在运行，已请它打开控制台")
         return 0

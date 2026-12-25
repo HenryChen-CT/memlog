@@ -226,6 +226,7 @@ def main(argv=None) -> int:
     ui.add_argument("--window", action="store_true", help="用独立应用窗口打开（需要 Edge / Chrome 等，没有就用默认浏览器）")
     tr = sub.add_parser("tray", help="Windows 托盘：看状态、暂停、刷新、打开控制台（macOS 用原生菜单栏）")
     tr.add_argument("--open", action="store_true", help="启动后立即打开控制台窗口")
+    tr.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)      # 更新后由旧托盘启动，先等它退出
     trg = tr.add_mutually_exclusive_group()
     trg.add_argument("--install", action="store_true", help="登录时自动启动，并添加开始菜单快捷方式")
     trg.add_argument("--uninstall", action="store_true", help="取消自动启动、删除快捷方式并退出托盘")
@@ -462,7 +463,7 @@ def main(argv=None) -> int:
     elif args.cmd == "tray":
         from memlog import tray
         action = tray.install if args.install else tray.uninstall if args.uninstall else None
-        return tray.unsupported() or (action() if action else tray.run(open_now=args.open))
+        return tray.unsupported() or (action() if action else tray.run(open_now=args.open, restart=args.restart))
     elif args.cmd == "install-launchd":
         install_launchd(args.only)
     elif args.cmd == "uninstall-launchd":

@@ -141,7 +141,7 @@ Run `.venv/bin/memlog doctor` to verify "QQ database key" and "image text recogn
 ## 6. Official Release Updates & Safe Migration
 
 - **One-click updates (Release archives only)**: `memlog-<version>.tar.gz` from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) ships with `update-manifest.json`, enabling updates and rollbacks via the menu bar gear menu ("Check for Updates") or `.venv/bin/memlog update check / apply / rollback`.
-- **Git checkout boundary**: `git clone` directories are intentionally blocked from auto-updates (to avoid dirty working trees); update git checkouts with `git pull`.
+- **Git checkout boundary**: on macOS, `git clone` directories are intentionally blocked from auto-updates (to avoid dirty working trees); update git checkouts with `git pull`. On Windows, source installs can update from the tray ("检查更新") or with `memlog update check / apply`: it only fast-forwards to the official `main`, stops on local edits, local commits, another branch or changed dependencies, and reverts automatically if the new core does not start. `update rollback` is not available on Windows.
 - **Migrating from a legacy or git install (do not overwrite)**:
   1. Extract the latest `memlog-<version>.tar.gz` into a **new standalone directory** and copy any custom plugins (`plugins/<custom>/`) if needed.
   2. In the new directory, create `.venv`, run `zsh sensors/build.sh keychain menubar`, `.venv/bin/memlog install-launchd`, and `.venv/bin/memlog install` (your database and settings in `~/Library/Application Support/memlog` and `~/memlog-vault` are preserved automatically).

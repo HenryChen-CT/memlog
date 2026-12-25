@@ -7,6 +7,7 @@
 - **Windows 托盘（`memlog tray`）**：对应 macOS 的原生菜单栏，只用标准库，不加依赖：
   - 图标颜色表示运行、同步、休息、暂停、离线和来源出错；左键在托盘旁打开控制台窗口，右键可看各来源状态、立即刷新、暂停 / 恢复；
   - `memlog tray --install` 设置登录时自动启动并添加开始菜单快捷方式，`--uninstall` 撤销；都不需要管理员。
+- **Windows 一键更新**：托盘「检查更新…」和 `memlog update check / apply` 支持 git 源码安装：显示更新内容，确认后快进到官方 `main` 并重启核心，新核心没有正常启动就自动退回旧版；有本地改动、本地提交、不在 `main` 分支或依赖有变化时拦下并说明原因，不强行覆盖。macOS 的更新方式不变。
 - **独立窗口（`memlog ui --window`）**：macOS / Windows / Linux 上借用本机的 Edge、Chrome、Brave 或 Chromium 打开没有地址栏的窗口，没有时退回默认浏览器；可用环境变量 `MEMLOG_BROWSER` 指定浏览器。
 
 ## 0.4.0（2026-12-24）

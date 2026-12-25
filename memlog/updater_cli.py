@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from memlog import paths, updater
+from memlog import git_update, paths, updater
 
 
 def _print_blocks(blocks: list[dict]) -> None:
@@ -22,7 +22,7 @@ def run_update_cli(args) -> int:
     action = getattr(args, "action", "check")
 
     if action == "check":
-        res = updater.check_for_updates()
+        res = git_update.check() if git_update.applies() else updater.check_for_updates()
         if as_json:
             print(json.dumps(res, ensure_ascii=False))
         else:
@@ -33,7 +33,8 @@ def run_update_cli(args) -> int:
                 u = res["update"]
                 print(f"⬆️  发现新版本：v{res['current_version']} → v{u['version']}")
                 print(f"   发布说明：{u['release_notes_url']}")
-                print("   确认执行请运行：.venv/bin/memlog update apply")
+                cli = r".venv\Scripts\memlog" if sys.platform == "win32" else ".venv/bin/memlog"
+                print(f"   确认执行请运行：{cli} update apply")
             elif st == "blocked":
                 print(f"⚠️  当前版本 v{res.get('current_version')} 无法一键更新：")
                 _print_blocks(res.get("blocks") or [])
@@ -42,14 +43,16 @@ def run_update_cli(args) -> int:
         return 0 if res.get("status") in ("up_to_date", "available") else 1
 
     if action == "apply":
-        res = updater.apply_update()
+        res = git_update.apply() if git_update.applies() else updater.apply_update()
         if as_json:
             print(json.dumps(res, ensure_ascii=False))
         else:
             st = res.get("status")
             if st == "updated":
                 print(f"✅ 已更新：v{res['previous_version']} → v{res['new_version']}")
-                print(f"   旧版备份：{res['backup_path']}")
+                print(f"   {'数据库备份' if res.get('previous_commit') else '旧版备份'}：{res['backup_path']}")
+                if res.get("restart_needed"):
+                    print("   核心是在前台运行的，请重启 memlog run 才会用上新版")
             elif st == "up_to_date":
                 print(f"✅ {res.get('message')}")
             elif st == "blocked":
