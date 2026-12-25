@@ -4,6 +4,7 @@
 
 ## 未发布
 
+- **新增可选来源 Azure Pipelines（`azure-pipelines`）**：按环境（如 QA / UAT，由分支或标签决定）记录每次发布 pipeline 的结果、部署阶段和提交说明，按 ticket 号关联；默认不开启，令牌只需要 Build → Read。
 - **Windows 托盘（`memlog tray`）**：对应 macOS 的原生菜单栏，只用标准库，不加依赖：
   - 图标颜色表示运行、同步、休息、暂停、离线和来源出错；左键在托盘旁打开控制台窗口，右键可看各来源状态、立即刷新、暂停 / 恢复；
   - `memlog tray --install` 设置登录时自动启动并添加开始菜单快捷方式，`--uninstall` 撤销；都不需要管理员。

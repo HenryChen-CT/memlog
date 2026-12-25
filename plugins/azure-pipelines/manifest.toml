@@ -1,0 +1,10 @@
+name = "azure-pipelines"
+kind = "poll"
+command = ["{python}", "-I", "plugin.py"]
+interval = 300
+timeout = 300
+whitelist = "required"
+network = true
+stale_after = 1800
+quiet_interval = 1800
+retention_days = 90   # 发布记录是引用信息，过期后去 Azure DevOps 查

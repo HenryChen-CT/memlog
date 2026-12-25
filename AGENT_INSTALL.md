@@ -316,6 +316,40 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 - 失败时：401 是邮箱或 token 不对；404 是站点名不对。
 - 只想要 `get_ticket` 现查、不想采历史：配好 `[jira]` 但不跑 `source jira on`。
 
+## 可选：Azure Pipelines（发布记录，默认不采）
+
+用 Azure DevOps 发布测试环境的团队可以接：每次 pipeline 运行存一条，内容是环境、结果、部署阶段、提交说明和链接。提交说明里的 ticket 号会自动关联，可以直接问「PRJ-123 发 UAT 了吗」。
+
+**【问用户】** 组织名、项目名、pipeline 目录，以及哪些分支或标签发哪个环境（只看主干分支很容易漏掉临时分支和自动打的标签，最好在 Azure DevOps 里核对一下实际跑了哪个部署阶段）。
+
+写进 `$DATA/config.toml`（先按上一节收紧文件权限），**【用户操作】** 请用户自己填 `token`：在 `https://dev.azure.com/<组织>/_usersSettings/tokens` 新建，权限只勾 **Build → Read**。
+
+```toml
+[azure-pipelines]
+organization = "acme"
+project = "Shop"
+folder = '\backend'      # 可选，只看这个 pipeline 目录（含子目录）
+token = "..."
+me = "me@example.com"    # 可选，标记哪些运行是我触发的
+backfill_days = 14       # 可选，第一次放行某个环境时往回补多少天
+
+[azure-pipelines.environments]      # 环境 = 分支；支持通配符，标签写全 refs/tags/...
+QA = ["develop"]
+UAT = ["master", "refs/tags/uat-*"]
+```
+
+```bash
+cd "$REPO" && .venv/bin/memlog once azure-pipelines                 # 先列出环境
+.venv/bin/memlog whitelist azure-pipelines QA all
+.venv/bin/memlog whitelist azure-pipelines UAT all
+.venv/bin/memlog once azure-pipelines                               # 补历史，几百次运行要几分钟
+.venv/bin/memlog source azure-pipelines on
+```
+
+- 验证：第二次 `once` 输出 `'outcome': 'ok'` 且 `stored` 大于 0。`'partial'` 表示一轮没补完，再运行一次会接着补（后台也会自动续）。
+- 失败时：提示令牌无效或拒绝访问，就检查令牌是否过期、权限是不是 Build → Read；提示没有找到 pipeline，就检查 `project` 和 `folder`。
+- pipeline 成功不一定等于部署成功，以「阶段」一行为准。只保留 90 天。
+
 ## 可选：QQ（读本地加密库，风险自负）
 
 `plugins/qqdb` 读 QQ 桌面端在本机保存的加密聊天库，和 Slack 放一起搜。**先把下面的风险原原本本讲给用户，用户明确同意再做**，不要替他决定：
