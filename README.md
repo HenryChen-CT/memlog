@@ -25,11 +25,11 @@
 
 ---
 
-## 换一个 Agent，直接接着刚才的工作干
+## 写代码前，别再替 AI 搬运上下文
 
-你在 **Cursor** 里刚修完 `PRJ-104` 的令牌桶抖动；会里定了灰度节奏，Jira 挂上了压测通过，Slack 里刚报完 10% 灰度观测。晚一点你切到 **Claude Code** 或 **Codex** 准备继续推进发布——新开的 Agent 对这些一无所知，不用再翻聊天、翻会议纪要重新贴一遍。
+一个需求或发布节奏，往往散落在群聊、Slack、会议录音、Jira 和历史 AI 会话里。以前每次打开新的 **Claude Code**、**Cursor** 或 **Codex**，你都得人肉翻记录、一条条复制粘贴给它；装上 **memlog** 后你照常工作，提问时 Agent 会自己按原文去查。
 
-直接问当前正在用的 Agent（*以下为虚构示例，回答由你正在使用的 Agent 基于 memlog 返回的原文生成*）：
+比如你刚在 **Cursor** 里修完 `PRJ-104` 的令牌桶抖动；会里定了灰度节奏，Jira 挂上了压测通过，Slack 里刚报完 10% 灰度观测。晚一点切到另一个 Agent 继续推进发布，直接问就行（*以下为虚构示例，回答由你正在使用的 Agent 基于 memlog 返回的原文生成*）：
 
 > **你：** `PRJ-104 现在能全量了吗？给我依据。`
 >
@@ -39,12 +39,35 @@
 > - **16:37 · Jira · PRJ-104 · Nora** — 压测回归全部通过，800 RPS 降级阈值生效，允许进入灰度。
 > - **16:46 · Slack · #release-ops · 值班运维** — 10% 观察 15 分钟，5xx 稳定在 0.02%、P99 42ms，可切 50%。
 
-### 核心原则
+### 已经有 Agent Memory 和官方 MCP，为什么还需要 memlog？
+
+| 工具 | 擅长什么 | 缺什么 |
+|---|---|---|
+| **Agent Memory（内置记忆 / 偏好库）** | 记住你的偏好、约定和个人习惯 | 那天的评审会和群聊，Agent 并没有参加 |
+| **官方 MCP（Slack / Jira 等）** | 查最新状态、发消息、改工单 | 不负责把几周前分散在多渠道的讨论按人、按票串成时间线 |
+| **memlog** | 把分散在各渠道的真实工作记录归档到本机，按人、事、票、天给任意 Agent 按原文调档 | — |
+
+### 装完明天就能怎么用
+
+- **需求演变梳理**：只给一个票号，跨群聊、会议和工单捋清需求怎么一步步变的、还有哪些没敲定。
+- **核实背景起草回复**：同事找你确认旧事，先按人读完最近聊天和相关工单，核对事实再起草回复。
+- **理解需求拆解任务**：接手临时安排，自动补全相关上下文再出执行计划。
+- **按证据生成工作日志**：基于真实聊天、工单与 AI 会话记录整理日/周报，不靠回忆硬编。
+
+### 核心原则与设计取舍
 
 - **本地优先，后台零云端大模型**：采集、白名单过滤、SQLite 存储与本地混合检索全在你的本机运行。memlog 本身不调任何云端 LLM，没有后台总结和持续 token 账单。
 - **跨工具、不绑定单一 Agent**：同一份本地记忆同时服务 Claude Code、Cursor、Codex 以及任何支持 MCP 或 CLI 的客户端；换 Agent 不丢上下文。
 - **按人、事、票、天查原文，条条带出处**：返回带时间与来源的原始记录，而不是难以核对的二手摘要。
 - **开放可扩展**：输入侧遵循极简插件协议，输出侧提供 MCP 服务、结构化 JSON CLI 与零依赖本地 Web 控制台（`memlog ui`）。
+
+<details>
+<summary>为什么只存原文不做后台摘要？为什么做关键词 + 向量混合检索？</summary>
+
+- **不存二手摘要**：早期实测把自动摘要和原文混搜时，摘要高频占住首位并吃掉近四成返回篇幅，Agent 仍然要回看原文核对「谁提议 vs 谁拍板」；只存原文既零后台模型成本，也避免转述失真。
+- **关键词 + 本地向量混合检索**：精确票号、接口名、错误码靠关键词命中（纯向量容易漏），换了说法的口语讨论靠本地向量兜底（纯关键词搜不到）；两路并行取结果，即使本机向量模型排队或未开启，关键词结果依然秒回。
+
+</details>
 
 > **平台说明**：支持 **macOS & Windows**。
 > - **macOS**：完整支持（原生菜单栏、Apple Vision 图片 OCR、官方发行包一键更新、全部来源）。
@@ -54,51 +77,51 @@
 
 ## 快速安装
 
-### macOS
+### 一句话让 Agent 帮你装（推荐）
 
-#### 官方发行包（推荐，支持一键升级）
+不用手动下载代码或解压。直接打开你的 **Claude Code**、**Cursor** 或 **Codex**，复制下面这句话发给它：
+
+```text
+请帮我在这台电脑上从零安装 memlog（https://github.com/HenryChen-CT/memlog）：自动按当前系统下载并安装（macOS 下载最新官方 Release 并校验 SHA-256，Windows 用 git clone），读完仓库里的 AGENTS.md 和 AGENT_INSTALL.md 后按流程完成安装；默认装好本地向量模型（Ollama + bge-m3），列出当前平台可选的数据源插件让我选再配置，装插件遇到问题直接帮我排查解决。
+```
+
+你的 Agent 会自动完成以下工作（流程图见 [docs/diagrams/install.svg](docs/diagrams/install.svg)）：
+
+- **自动下载与安装**：按系统获取最新官方 Release（macOS，支持一键升级）或 `git clone`（Windows），完成依赖安装、后台服务与 MCP / Hook 接线（不手改 Agent 配置文件）。
+- **默认配好语义检索 + 插件按需选择**：默认检查并安装 Ollama + `bge-m3` 本地向量模型；默认仅开启本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`），再列出当前平台可选插件（macOS：Slack / Jira / Murmur / QQ；Windows：Slack / Jira）让你勾选。
+- **遇错主动排障，只在该你操作时停下**：安装或配置插件碰到报错、凭据、路径或权限问题时，Agent 会主动查状态、读日志并协助修复；只有在系统授权弹窗、登录/退出桌面端、填写 token 或勾选白名单等需要你本人操作时才会停下来指引。
+
+<details>
+<summary>手动安装（macOS / Windows）</summary>
+
+#### macOS（官方发行包，推荐，支持一键升级）
 
 从 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 下载最新发行包并校验 `SHA256SUMS.txt`，解压到**新的独立目录**（切勿覆盖已有目录）：
 
 ```bash
 VERSION=0.4.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
-```
-
-> 需要源码开发或尚未发布对应 Release 时，可用 `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`。**macOS 上 `git` 检出目录会被一键更新器主动拦截**，请直接用 `git pull` 更新。
-
-**让你的 Agent 自动安装（推荐）**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
-
-> https://github.com/HenryChen-CT/memlog 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
-
-Agent 会按 [AGENTS.md](AGENTS.md) 与 [AGENT_INSTALL.md](AGENT_INSTALL.md) 逐步安装并自检，通过 `memlog install` 自动接线（不手改配置文件），遇到钥匙串授权、选择白名单等需要你本人操作的步骤会停下来等你（流程图见 [docs/diagrams/install.svg](docs/diagrams/install.svg)）。
-
-**或手动安装（默认仅开启本地 AI 会话）**：
-
-```bash
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生菜单栏
+brew install ollama && brew services start ollama && ollama pull bge-m3  # 默认本地向量模型
 .venv/bin/memlog install-launchd             # 启动后台核心与菜单栏（或 memlog install-service）
 .venv/bin/memlog install                     # 接进本机 Claude Code / Cursor / Codex（MCP + Hook）
 .venv/bin/memlog ui                          # 可选：打开本地 Web 控制台（127.0.0.1:18421）
 .venv/bin/memlog doctor                      # 检查采集、检索与 Agent 接线
 ```
 
-### Windows（PowerShell）
+> 需要源码开发或尚未发布对应 Release 时，可用 `git clone https://github.com/HenryChen-CT/memlog.git && cd memlog`。**macOS 上 `git` 检出目录会被一键更新器主动拦截**，请直接用 `git pull` 更新。
 
-Windows 通过源码安装，用托盘「检查更新」、`memlog update apply` 或 `git pull` 升级，支持核心后台计划任务、MCP、CLI、本地 Web 控制台（`memlog ui`）以及 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源。
+#### Windows（PowerShell）
 
-**让你的 Agent 自动安装**：打开 **Claude Code**、**Cursor** 或 **Codex**，对它说：
-
-> https://github.com/HenryChen-CT/memlog 这个目录是 memlog。读一下 `AGENTS.md`，帮我把它装到这台电脑上。
-
-**或手动安装（PowerShell）**：
+Windows 通过源码安装，用托盘「检查更新」、`memlog update apply` 或 `git pull` 升级，支持核心后台计划任务、MCP、CLI、本地 Web 控制台（`memlog ui`）以及 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源：
 
 ```powershell
 git clone https://github.com/HenryChen-CT/memlog.git
 cd memlog
 py -3.12 -m venv .venv
 .venv\Scripts\pip install -e .
+winget install Ollama.Ollama; ollama pull bge-m3  # 默认本地向量模型（若尚未安装 Ollama）
 .venv\Scripts\memlog install-service         # 注册 Windows 计划任务（或直接运行 .venv\Scripts\memlog run）
 .venv\Scripts\memlog install                 # 接进本机 Claude Code / Cursor / Codex（MCP + Hook）
 .venv\Scripts\memlog ui                      # 打开本地 Web 控制台（127.0.0.1:18421）
@@ -107,6 +130,8 @@ py -3.12 -m venv .venv
 ```
 
 全新安装**不会自动开启** Slack、Jira、Murmur、QQ 等可选来源；需要时在菜单栏、本地 Web 控制台（`memlog ui`）或通过 `memlog source <名称> on` 自行开启并勾选白名单，详见 [docs/reference.md](docs/reference.md) 与 [AGENT_INSTALL.md](AGENT_INSTALL.md)。
+
+</details>
 
 <details>
 <summary>从旧版或 git 源码安全迁移到官方发行包（不覆盖旧目录）</summary>
@@ -153,9 +178,13 @@ plugins/<source-name>/
 - **最小可运行示例**：[`docs/examples/minimal-plugin/`](docs/examples/minimal-plugin/)
 - **给编程 Agent 用的 Skill**：[`docs/skills/memlog-plugin-author/SKILL.md`](docs/skills/memlog-plugin-author/SKILL.md)
 
-可以直接对你的编程 Agent 说：
+### 一句话让 Agent 帮你接入新数据源
 
-> 读一下 `docs/skills/memlog-plugin-author/SKILL.md` 和 `docs/plugin-author-guide.md`，帮我写一个 memlog 插件接入 `<你的数据源>`，并按验收勾选表完成隔离测试。
+不用从零手写协议。直接打开你的编程 Agent，复制下面这句话发给它：
+
+```text
+请在本机已安装的 memlog 目录中（仓库地址：https://github.com/HenryChen-CT/memlog），读一下 docs/skills/memlog-plugin-author/SKILL.md 和 docs/plugin-author-guide.md，帮我写一个 memlog 插件接入 <你的数据源>，并按验收勾选表完成隔离测试。
+```
 
 ---
 

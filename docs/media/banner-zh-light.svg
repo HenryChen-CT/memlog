@@ -18,7 +18,7 @@
   <circle cx="24" cy="17.5" r="4.5" fill="#e2e8f0"/>
   <circle cx="40" cy="17.5" r="4.5" fill="#e2e8f0"/>
   <circle cx="56" cy="17.5" r="4.5" fill="#e2e8f0"/>
-  <text x="74" y="21.5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#64748b">macOS 菜单栏 · 本地优先工作记忆基础设施</text>
+  <text x="74" y="21.5" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#64748b">macOS &amp; Windows · 本地优先工作记忆基础设施</text>
 
   <g transform="translate(812, 9)">
     <rect x="0" y="0" width="128" height="17" rx="8.5" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
@@ -35,26 +35,25 @@
   </g>
 
   <text x="118" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.5" fill="#0f172a">memlog</text>
-  <text x="232" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#2563eb">v0.3</text>
 
   <text x="118" y="121" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="20.5" font-weight="600" fill="#1e293b">你的工作，你的记忆，任何 Agent 都能接手。</text>
 
   <g transform="translate(42, 152)" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif" font-size="11.5" font-weight="600">
-    <rect x="0" y="0" width="126" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
-    <circle cx="14" cy="14" r="3.5" fill="#10b981"/>
-    <text x="25" y="18" fill="#334155">本机 SQLite 存储</text>
+    <rect x="0" y="0" width="134" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="15" cy="14" r="3.5" fill="#10b981"/>
+    <text x="26" y="18" fill="#334155">本机 SQLite 存储</text>
 
-    <rect x="136" y="0" width="144" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
-    <circle cx="150" cy="14" r="3.5" fill="#2563eb"/>
-    <text x="161" y="18" fill="#334155">后台零云端大模型</text>
+    <rect x="144" y="0" width="142" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="159" cy="14" r="3.5" fill="#2563eb"/>
+    <text x="170" y="18" fill="#334155">后台零云端大模型</text>
 
-    <rect x="290" y="0" width="126" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
-    <circle cx="304" cy="14" r="3.5" fill="#0ea5e9"/>
-    <text x="315" y="18" fill="#334155">MCP 与 JSON CLI</text>
+    <rect x="296" y="0" width="142" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="311" cy="14" r="3.5" fill="#0ea5e9"/>
+    <text x="322" y="18" fill="#334155">MCP 与 JSON CLI</text>
 
-    <rect x="426" y="0" width="108" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
-    <circle cx="440" cy="14" r="3.5" fill="#8b5cf6"/>
-    <text x="451" y="18" fill="#334155">开放插件协议</text>
+    <rect x="448" y="0" width="114" height="28" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="463" cy="14" r="3.5" fill="#8b5cf6"/>
+    <text x="474" y="18" fill="#334155">开放插件协议</text>
   </g>
 
   <g transform="translate(626, 52)">

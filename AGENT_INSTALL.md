@@ -31,7 +31,45 @@
 
   没赋值就运行，`cd "$REPO"` 不会报错，命令会跑在别的目录里。
 - `memlog` 命令没有装进 PATH：macOS 一律写 `"$REPO/.venv/bin/memlog"`（下文简写成 `.venv/bin/memlog`），Windows 一律写 `"$REPO\.venv\Scripts\memlog"`。
-- 仓库目录装好以后不要移动或删除：后台任务和 agent 里登记的都是这个目录下的绝对路径。移动了就在新位置重新运行第 5、6 步。
+- **插件排障原则（贯穿全程）**：
+  - 安装或配置任何插件遇到报错、缺凭据、路径异常、权限或环境问题时，**先主动排查并尝试修复**，不要只甩一句报错让用户自己折腾。
+  - 标准排查顺序：`.venv/bin/memlog doctor` → `$DATA/logs/<source>.log`（和 `$DATA/logs/daemon.log` 或 `core.log`）→ 检查 `$DATA/config.toml`、环境变量与本地桌面端路径/进程状态 → 查对应插件代码或依赖是否齐全 → 修复后重跑 `once <source>` 验证。
+  - **只在必须由用户本人操作时才停下来**：系统/钥匙串授权弹窗、登录或退出桌面端、扫码、填写 API token、选择白名单、在 Codex 确认 hook。停下来时说清「原因 + 要点什么/填什么 + 完成后告诉我继续」。
+- 仓库目录装好以后不要移动或删除：后台任务和 agent 里登记的都是这个目录下的绝对路径。移动了就在新位置重新运行后台服务和 `memlog install`。
+
+## 获取代码（Agent 自动完成，无需用户手动下载）
+
+如果用户是**从零开始**通过一句话唤起你，本机还没有 memlog 目录，**不要让用户自己去浏览器下载或解压**，直接按系统自动获取到一个新的独立目录（例如 `~/memlog` 或用户指定的位置）：
+
+### macOS（优先官方 Release 发行包，支持一键升级）
+
+1. 查询最新官方 Release 版本号与下载地址（`https://github.com/HenryChen-CT/memlog/releases/latest`）。
+2. 下载 `memlog-<ver>.tar.gz` 和 `SHA256SUMS.txt` 到临时目录，校验 SHA-256 通过后再解压到**新的独立目录**（切勿覆盖已有目录）：
+
+   ```bash
+   # 先用 GitHub API 或 releases/latest 获取实际 tag（去掉前缀 v 得到 VERSION）
+   curl -fsSL "https://api.github.com/repos/HenryChen-CT/memlog/releases/latest" -o /tmp/memlog-rel.json
+   VERSION=$(python3 -c 'import json; print(json.load(open("/tmp/memlog-rel.json"))["tag_name"].lstrip("v"))')
+   TMPDIR=$(mktemp -d)
+   curl -fL "https://github.com/HenryChen-CT/memlog/releases/download/v${VERSION}/memlog-${VERSION}.tar.gz" -o "$TMPDIR/memlog-${VERSION}.tar.gz"
+   curl -fL "https://github.com/HenryChen-CT/memlog/releases/download/v${VERSION}/SHA256SUMS.txt" -o "$TMPDIR/SHA256SUMS.txt"
+   (cd "$TMPDIR" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing)
+   tar -xzf "$TMPDIR/memlog-${VERSION}.tar.gz" -C "$HOME"
+   REPO="$HOME/memlog-${VERSION}"
+   rm -rf "$TMPDIR" /tmp/memlog-rel.json
+   ```
+
+3. 如果当前没有可用 Release、网络无法访问 Releases 或用户明确要求源码开发，改为 `git clone https://github.com/HenryChen-CT/memlog.git "$HOME/memlog"`（macOS 上 `git` 检出目录会被一键更新器主动拦截，后续用 `git pull` 更新）。
+
+### Windows（PowerShell，源码安装）
+
+```powershell
+$REPO = "$HOME\memlog"
+git clone https://github.com/HenryChen-CT/memlog.git $REPO
+```
+
+- 验证：`REPO` 目录存在且包含 `pyproject.toml`、`AGENTS.md` 和 `AGENT_INSTALL.md`。
+- 失败时：检查网络 / 代理 / `git` 是否安装；如果目标目录已存在且不是这次安装创建的，先问用户是否换一个目录名，切勿直接覆盖。
 
 ## 0. 前提检查
 
@@ -41,30 +79,24 @@
 sw_vers -productName                                    # 必须是 macOS
 python3.12 --version || python3.13 --version || python3.14 --version
 xcode-select -p                                         # Swift 编译器（Command Line Tools）
-ls "$HOME/Library/Application Support/Slack/Cookies"    # Slack 桌面端装过并登录过
 ```
 
-- 验证：第一条输出 `macOS`；第二条至少打印出一个 3.12 以上的版本号（前面几个报 command not found 没关系）；后两条打印出路径。
+- 验证：第一条输出 `macOS`；第二条至少打印出一个 3.12 以上的版本号（前面几个报 command not found 没关系）；第三条打印出路径。
 - 失败时：
   - 没有 Python 3.12 以上：`brew install python@3.12`（没有 Homebrew 就从 python.org 装）。
   - 没有 Command Line Tools：`xcode-select --install`，会弹窗，【用户操作】点「安装」。
-  - 没有 Slack 的 Cookies 文件：【用户操作】安装 Slack 桌面端并登录要采集的 workspace。要用 slack.com 下载的版本；App Store 版把数据放在别的位置，memlog 读不到。
 
 ### Windows（PowerShell）
 
 ```powershell
 py -3.12 --version                                      # 需 Python 3.12+
-Test-Path "$env:APPDATA\Slack\Network\Cookies"          # 如要采 Slack，检查桌面端是否装过并登录
 ```
 
 - Windows 支持核心后台、MCP、CLI、本地 Web UI（`memlog ui`）与 Slack（文字）/ Jira / Claude Code / Cursor / Copilot 来源（暂不含 QQ 本地库采集与图片 OCR）。
 - 直接跳过第 2 步（Swift 编译钥匙串和菜单栏仅 macOS 需要），第 5 步改用 `memlog install-service`（或直接运行 `memlog run`），安装完成后可用 `memlog ui` 打开本地网页控制台。
 - Windows 通过 `git clone` 安装（保持在 `main` 分支），后续用托盘「检查更新」或 `memlog update apply` 升级；提示依赖有变化时按提示手动 `git pull` 并重装依赖。
 
-**【问用户】** 把下面两点讲给用户，得到确认再继续：
-
-1. memlog 读的是 Slack 桌面端保存在本机的登录 cookie。这不是 Slack 官方支持的接入方式（见 README「关于 Slack 的登录方式」）。
-2. 数据默认只存在本机。
+说明给用户：**数据默认只存在本机**；全新安装默认只开启本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`），Slack / Jira / Murmur / QQ 等外部数据源会在后面的步骤让你自己决定开不开。
 
 ## 1. 安装 Python 包
 
@@ -96,21 +128,35 @@ cd "$REPO" && zsh sensors/build.sh keychain menubar
 - 验证：输出 `built bin/memlog-keychain` 和 `built bin/memlog-menubar`。中间夹着的 `replacing existing signature` 是正常的。
 - 失败时：`swiftc: command not found` 就回第 0 步装 Command Line Tools。没有签名证书时脚本自动用 ad-hoc 签名，这是正常的。
 
-## 3. 第一次读 Slack
+## 3. 默认安装本地向量模型（Ollama + `bge-m3`）
+
+这一步是**默认安装流程的一部分**（约占 1.2GB 磁盘），装完就具备「关键词 + 本地语义」混合检索。**只有在用户明确说不要、网络受限无法拉取模型，或硬件/磁盘条件不允许时才跳过**，并提醒用户以后随时可按下面命令补装。
+
+**macOS**：
 
 ```bash
-cd "$REPO" && .venv/bin/memlog source slack on && .venv/bin/memlog once slack
+# 已装过 Ollama 可跳过安装，只确认服务在跑并拉取 bge-m3
+command -v ollama >/dev/null 2>&1 || brew install ollama
+brew services start ollama || (nohup ollama serve >/tmp/ollama.log 2>&1 &)
+ollama pull bge-m3
 ```
 
-**【用户操作】** 这条命令会弹出钥匙串对话框：「memlog-keychain 想访问 Slack Safe Storage」。请用户输入 Mac 登录密码，点 **「始终允许」**（英文系统是 **Always Allow**）。点「拒绝」或只点「允许」，后台采集会一直失败或反复弹窗。
+**Windows（PowerShell）**：
 
-运行之前先告诉用户会弹窗。命令会一直等到用户点完才继续，第一次还要一两分钟取登录信息、列出全部会话，给它至少 5 分钟的超时。
+```powershell
+# 已装过 Ollama 可跳过安装
+if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
+    winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+}
+ollama pull bge-m3
+```
 
-- 验证：退出码 0，输出的字典里有 `'outcome': 'ok'`。这时 `stored` 是 0 属于正常：白名单还没生成，什么都不会存。
+- 验证：`.venv/bin/memlog doctor`（Windows：`.venv\Scripts\memlog doctor`）里「向量模型（Ollama）」是 ✅；或者 `ollama list` 能看到 `bge-m3`。
 - 失败时：
-  - 输出里有 `keychain`：用户点了拒绝，重新运行再点一次。
-  - 输出里有 `no d cookie`：Slack 桌面端没登录，【用户操作】登录后重试。
-  - 只想采部分 workspace：见「可选配置」。
+  - 先检查 `ollama serve` 是否在运行、本地端口 `11434` 是否通（`curl -s http://127.0.0.1:11434/api/tags`）。
+  - macOS 没有 Homebrew 时，从 `https://ollama.com/download` 下载安装后重试 `ollama pull bge-m3`。
+  - Windows `winget` 不可用或新装完命令未进 PATH 时，新开终端或用 `"$env:LOCALAPPDATA\Programs\Ollama\ollama.exe"` 执行 `pull bge-m3`。
+  - 确实因网络/磁盘/用户拒绝而跳过时，继续后续步骤，并在最终报告里注明当前仅启用关键词检索及补装命令。
 
 ## 4. 历史范围和 agent 会话
 
@@ -118,7 +164,7 @@ cd "$REPO" && .venv/bin/memlog source slack on && .venv/bin/memlog once slack
 
 **【问用户】** 两件事：
 
-1. **历史往前采多久**：近 3 个月（90 天）、近 1 个月（30 天），还是从现在起。Slack 和 agent 会话用同一个答案。
+1. **历史往前采多久**：近 3 个月（90 天）、近 1 个月（30 天），还是从现在起。agent 会话和后面你勾选的 Slack 等来源用同一个答案。
 2. **要不要采 Claude Code 的 agent 会话**（默认推荐采）。memlog 读本机的 `~/.claude/projects`，按工作目录分组，和聊天放在一起搜。不用 Claude Code 的用户跳过。
 
 要采 agent 会话就运行（`90` 换成用户选的天数；选「从现在起」就去掉 `MEMLOG_BACKFILL_DAYS=90`，那样只带上最近一天的）：
@@ -191,9 +237,47 @@ cd "$REPO" && .venv/bin/memlog install
 - 提醒用户：已经开着的 agent 会话要重开（Claude Code 里也可以运行 `/mcp` 重连）才能用上 memlog。你自己当前这个会话也一样，看不到刚注册的工具是正常的。
 - 说明：两个 hook 做同一件事：对话里（或当前目录名里）出现 ticket 号时，把相关的聊天原文加进上下文。ticket 号靠 `[refs] prefixes`（见「可选：ticket 前缀」）或 Jira 的项目清单识别，**两样都没配时 hook 什么都不做**。出任何错都静默退出，不会挡住对话。
 
-## 7. 选择要采集的 Slack 会话
+## 7. 选择并配置数据源插件（用户按需选择）
 
-白名单文件由后台进程生成，第 5 步装好后 1～2 分钟出现，里面列出用户能看到的全部 Slack 频道和私聊。检查它在不在：
+全新安装默认只开启本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`）。**不要替用户默认全开，也不要跳过询问**。
+
+**【问用户】** 先列出当前平台可选的数据源插件，让用户勾选/确认要开启哪些（可以多选，也可以一个都不选）：
+
+- **Slack**（macOS / Windows 文字）：采频道和私聊（⚠️ 通过桌面端本机登录 cookie 读取，非官方接入）。
+- **Jira**（macOS / Windows）：采和你相关的 ticket 状态变化与评论（近 30 天），或只配 `get_ticket` 现查。
+- **Murmur**（仅 macOS）：采本机会议录音的逐字稿和 AI 整理稿（需单独同意）。
+- **QQ**（仅 macOS，可选、风险自负）：读本机加密聊天库（非官方接入，需用户本人扫码取 key）。
+
+**只配置用户选中的插件，未选中的直接跳过。**
+
+### 插件排障原则（所有插件通用）
+
+安装或配置某个插件碰到任何问题时，**你必须主动接入排查并协助解决**，不要只贴一句报错让用户自己修：
+
+1. 先跑 `.venv/bin/memlog doctor`（Windows：`.venv\Scripts\memlog doctor`）看总体状态。
+2. 读取对应日志：`$DATA/logs/<source>.log`（以及 `daemon.log` / `core.log`）末尾 50 行，定位具体报错。
+3. 核对前置条件：`$DATA/config.toml` 格式与字段、环境变量、依赖包、桌面端是否安装/登录/正在运行、本地数据库路径与权限。
+4. 能自己修的（缺依赖、未启动服务、配置格式问题、路径不对、需要重启后台）直接修完并重跑 `once <source>` 验证。
+5. 确实需要用户本人介入的（系统/钥匙串弹窗、退出/登录桌面端、扫码、填写 token、选择白名单），用一句话说清「为什么停下来 + 你要做什么 + 做完告诉我继续」，用户完成后立刻接着跑完验证。
+
+### 若用户选择了 Slack
+
+**macOS**：
+
+1. 先告诉用户：memlog 读取的是 Slack 桌面端本机登录 cookie，非官方接入，数据默认留在本地。
+2. 检查桌面端是否已登录：`ls "$HOME/Library/Application Support/Slack/Cookies"`（没有则【用户操作】安装 slack.com 版桌面端并登录；App Store 版路径不同读不到）。
+3. 运行第一次读取（提前告诉用户会弹出钥匙串对话框「memlog-keychain 想访问 Slack Safe Storage」，请点 **「始终允许」/ Always Allow**；给命令至少 5 分钟超时）：
+
+   ```bash
+   cd "$REPO" && .venv/bin/memlog source slack on && .venv/bin/memlog once slack
+   ```
+
+   - 验证：退出码 0，输出字典里有 `'outcome': 'ok'`（`stored` 为 0 正常，白名单还没勾）。
+   - 失败时：输出含 `keychain` 则重新运行并请用户点「始终允许」；含 `no d cookie` 则请用户登录 Slack 桌面端后重试；其他错误按上面「插件排障原则」查 `$DATA/logs/slack.log`。
+
+**Windows**：见下文「Windows：Slack 凭据」小节完成首次取 cookie 与验证。
+
+**选择要采集的 Slack 会话**（首次 `once slack` 成功、后台生成白名单后，1～2 分钟出现）：
 
 ```bash
 ls "$HOME/memlog-vault/memlog/白名单.md"
@@ -224,22 +308,27 @@ ls "$HOME/memlog-vault/memlog/白名单.md"
 - 不补历史的：标 `[~]`（只采和我相关）的频道、没勾选的频道里 @我 的消息，这些从现在起采。
 - 想多补一些：把 `backfill_days` 调大，已经补过的会话会按新的天数再补一遍，重复的消息不会存两份。
 
+### 若用户选择了其他插件
+
+- **Jira**：按下方「可选：Jira」执行。
+- **Murmur**（仅 macOS）：按下方「可选：Murmur」执行。
+- **QQ**（仅 macOS）：按下方「可选：QQ」执行。
+
 ## 8. 最终检查
 
 ```bash
 cd "$REPO" && .venv/bin/memlog doctor
 ```
 
-- 验证：没有 ❌（退出码 0；有 ❌ 时退出码是 1）。这些 ⚠️ 是正常的：磁盘提示、没装 Ollama、用户选择不接的 agent、Codex 的 hook 还没确认、白名单还没生成或一个会话都没勾。
-- 向用户报告：装了哪些、跳过了哪些、`doctor` 的结果，以及怎么用：新开一个 agent 会话，直接问「XX 上次在 Slack 说了什么」「我有哪些没读的消息」。
+- 验证：没有 ❌（退出码 0；有 ❌ 时退出码是 1）。这些 ⚠️ 是正常的：磁盘提示、用户明确跳过的 Ollama、用户选择不接的 agent、Codex 的 hook 还没确认、未开启任何外部数据源或白名单一个会话都没勾。
+- 向用户报告：装了哪些（含 Ollama + `bge-m3` 状态与已启用插件）、跳过了哪些、`doctor` 的结果，以及怎么用：新开一个 agent 会话，直接问「XX 上次在 Slack 说了什么」「我有哪些没读的消息」。
 
-到这里核心功能就装好了。下面每一项都是可选的，**【问用户】** 要不要，不要就跳过。先把这几项一次性讲给用户，让他挑：
+到这里安装就完成了。下面还有两项小增强，**【问用户】** 要不要，不要就跳过：
 
 - **ticket 前缀**（让提到 ticket 号时自动带出聊天原文）
-- **Jira**（采 ticket 状态 / 评论历史，或只让 `get_ticket` 读当前状态）
-- **deja**（搜其他工具 Codex / Cursor 的会话历史）、**语义检索**（Ollama）
-- **QQ**（读本机的 QQ 加密聊天库，非官方、有风险，要用户自己拿到数据库密钥；见「可选：QQ」）
-- **Murmur**（Mac 录音、逐字稿和 AI 整理稿）：询问「安装并接入 / 已安装只接入 / 不需要」，不选就跳过。微信插件未包含。
+- **deja**（搜其他工具 Codex / Cursor 的会话历史）
+
+其余插件参考（仅在用户选择对应插件时执行）：**Murmur**、**Jira**、**QQ**、**Windows：Slack 凭据**、**只采部分 Slack workspace**。微信插件未包含。
 
 ## 可选：Murmur
 
@@ -281,17 +370,6 @@ deja --version
 
 - 验证：`deja --version` 输出形如 `deja 0.23.0`，并且 `deja --help` 的第一行是 `deja - persistent memory for coding agents`（另一个同名工具没有这一行）。memlog 第一次用到它时会在 `$DATA/deja-index/` 建自己的一份索引（约 80MB），不和用户自己用的 deja 抢锁。
 - 想让 deja 自己也接进 agent：`deja install --auto`，这是 deja 自己的功能，和 memlog 无关。
-
-## 可选：语义检索（Ollama）
-
-大约占 1.2GB 磁盘。不装就只有关键词检索。
-
-```bash
-brew install ollama && brew services start ollama
-ollama pull bge-m3
-```
-
-- 验证：`.venv/bin/memlog doctor` 里「向量模型（Ollama）」是 ✅。
 
 ## 可选：Jira（默认不采）
 
