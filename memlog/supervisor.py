@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from memlog import adaptive, local_watch, pause, paths, refresh, settings
 from memlog.bigram import sync as bigram_sync
 from memlog.agents import Sensors
+from memlog.fsutil import no_window
 from memlog.health import Health
 from memlog.retention import apply_retention
 from memlog.plugin import Handler, Manifest, discover, plugin_env, run_poll
@@ -70,7 +71,7 @@ class StreamProcess:
         self.started = self.clock()
         self.proc = subprocess.Popen(self.m.command, cwd=self.m.dir, env=plugin_env(self.m, None),
                                      stdout=subprocess.PIPE, stderr=log, text=True,
-                                     encoding="utf-8", errors="replace", bufsize=1)
+                                     encoding="utf-8", errors="replace", bufsize=1, **no_window())
 
         def pump():
             for line in self.proc.stdout:

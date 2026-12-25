@@ -23,6 +23,7 @@ _REPO = os.environ.get("MEMLOG_REPO") or str(Path(__file__).resolve().parents[2]
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
+from memlog.fsutil import replace_file  # noqa: E402
 from memlog.ocr import (  # noqa: E402
     MAX_CHARS,
     MIN_SIDE,
@@ -83,7 +84,7 @@ def save_index(root: Path, index: dict[str, dict]) -> None:
     try:
         os.write(fd, raw)
         os.close(fd)
-        os.replace(tmp, p)
+        replace_file(tmp, p)
     except Exception:
         try:
             os.close(fd)
@@ -168,7 +169,7 @@ def _write_atomic(dest: Path, data: bytes) -> None:
     try:
         os.write(fd, data)
         os.close(fd)
-        os.replace(tmp, dest)
+        replace_file(tmp, dest)
     except Exception:
         try:
             os.close(fd)

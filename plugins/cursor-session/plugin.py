@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from memlog.fsutil import normalize_cwd  # noqa: E402
 from memlog.filters import session_project_excluded as excluded  # noqa: E402  开发 memlog 的会话不进索引
 
 def default_user_dir() -> str:
@@ -292,9 +293,14 @@ def _extract_meta(composer_data: dict | None, header_val: dict | None,
                         branch = str(best["branchName"])
     if not title and header_val:
         title = str(header_val.get("name") or "").strip()
+    if not cwd and header_val:                     # 新版 Cursor 有的会话只在会话头里记工作目录
+        ws_ident = header_val.get("workspaceIdentifier")
+        uri = ws_ident.get("uri") if isinstance(ws_ident, dict) else None
+        if isinstance(uri, dict):
+            cwd = str(uri.get("fsPath") or "") or uri_to_path(str(uri.get("external") or ""))
     if not cwd and ws_id and ws_id in ws_folders:
         cwd = ws_folders[ws_id]
-    return cwd, branch, title
+    return normalize_cwd(cwd), branch, title
 
 
 def _open_readonly(path: Path) -> sqlite3.Connection:

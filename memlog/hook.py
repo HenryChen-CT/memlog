@@ -27,6 +27,7 @@ import time
 
 from memlog import config, paths
 from memlog.context import citation, local_time, source_summary
+from memlog.fsutil import long_path, no_window
 from memlog.judgements import wrong_targets
 from memlog.refs import KEY_RE, known_prefixes
 
@@ -65,7 +66,8 @@ def in_worktree(cwd: str) -> bool:
     """linked worktree 的 git-dir 和 common-dir 不同；主仓库的分支名常常和当前在做的事无关（10-28 评估）。"""
     try:
         r = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=0.5)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=0.5, **no_window())
         dirs = r.stdout.split()
         return r.returncode == 0 and len(dirs) == 2 and dirs[0] != dirs[1]
     except (OSError, subprocess.SubprocessError):
@@ -75,7 +77,7 @@ def in_worktree(cwd: str) -> bool:
 def session_started(payload: dict) -> str | None:
     """当前会话开始的时间（UTC ISO），取会话记录第一条带时间的条目；拿不到返回 None。"""
     try:
-        with open(payload.get("transcript_path") or "", encoding="utf-8") as f:
+        with open(long_path(payload.get("transcript_path") or ""), encoding="utf-8") as f:
             for _, line in zip(range(20), f):
                 ts = json.loads(line).get("timestamp")
                 if ts:
@@ -88,7 +90,8 @@ def session_started(payload: dict) -> str | None:
 def git_branch(cwd: str) -> str:
     try:
         r = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-                           capture_output=True, text=True, timeout=0.5)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=0.5, **no_window())
         return r.stdout.strip() if r.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -243,7 +246,11 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     event = argv[0] if argv else ""
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        # agent 收发的都是 UTF-8；Windows 上管道默认按系统代码页（中文系统是 GBK）解码，中文会变乱码
+        for stream in (sys.stdin, sys.stdout):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        payload = json.loads(sys.stdin.read().lstrip("\ufeff") or "{}")
         if event not in ("prompt", "session-start") or not isinstance(payload, dict):
             return 0
         text, keys = build(event, payload)

@@ -50,44 +50,105 @@ def uninstall_launchd() -> None:
 SERVICE_TASK_NAME = "memlog-core"
 
 
-def _win_launcher_path() -> Path:
-    return paths.state_dir() / "run-memlog.cmd"
+def _schtasks(*args: str) -> tuple[bool, str]:
+    r = subprocess.run(["schtasks", *args], check=False, capture_output=True)
+    raw = (r.stdout or b"") + (r.stderr or b"")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("mbcs" if os.name == "nt" else "latin-1", "replace")     # 按控制台代码页输出
+    return r.returncode == 0, text.strip()
 
 
-def install_service() -> None:
+def _win_task_xml() -> str:
+    """计划任务定义。
+
+    用 XML 而不是 ``/SC ONLOGON``：后者是「任何用户登录时」，普通用户会被拒绝（Access is denied）；只在自己
+    登录时触发就不需要管理员。默认设置还会在用电池时不启动、运行满 72 小时后结束任务，这里一并关掉。
+    用 pythonw.exe 直接启动：不弹控制台窗口，也不经过 cmd，路径里的空格和中文不用再转义。
+    """
+    from xml.sax.saxutils import escape
+    exe = Path(sys.executable)
+    pythonw = exe.with_name("pythonw.exe")
+    command = escape(str(pythonw if pythonw.exists() else exe))
+    arguments = escape(subprocess.list2cmdline(
+        ["-m", "memlog.cli", "run", "--log", str(paths.log_dir() / "core.log")]))
+    domain, name = os.environ.get("USERDOMAIN"), os.environ.get("USERNAME") or ""
+    user = escape(f"{domain}\\{name}" if domain else name)
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author">
+    <UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>
+  </Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+  </Settings>
+  <Actions Context="Author"><Exec>
+    <Command>{command}</Command><Arguments>{arguments}</Arguments>
+    <WorkingDirectory>{escape(str(paths.REPO))}</WorkingDirectory>
+  </Exec></Actions>
+</Task>
+"""
+
+
+def install_service() -> int:
     if sys.platform == "darwin":
         install_launchd()
-        return
+        return 0
     if sys.platform != "win32":
         print("install-service 目前仅支持 macOS / Windows；请直接运行 memlog run")
-        return
+        return 0
     paths.ensure_dirs()
-    launcher = _win_launcher_path()
-    py = str(Path(sys.executable))
-    log = str(paths.log_dir() / "core.log")
-    launcher.write_text(f'@echo off\r\nchcp 65001 >nul\r\n"{py}" -m memlog.cli run >> "{log}" 2>&1\r\n', encoding="utf-8")
-    subprocess.run(
-        ["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", SERVICE_TASK_NAME, "/TR", f'cmd /c "{launcher}"'],
-        check=False,
-    )
-    print(f"installed Windows scheduled task {SERVICE_TASK_NAME} -> {launcher}")
-    print("可立即前台运行 `memlog run`，或重新登录触发计划任务（也可用 schtasks /Run /TN memlog-core）")
+    xml_file = paths.state_dir() / "memlog-core.xml"
+    xml_file.write_text(_win_task_xml(), encoding="utf-16")
+    _schtasks("/End", "/TN", SERVICE_TASK_NAME)             # 重装：先停掉旧的，没装过时失败也没关系
+    ok, detail = _schtasks("/Create", "/F", "/TN", SERVICE_TASK_NAME, "/XML", str(xml_file))
+    xml_file.unlink(missing_ok=True)
+    if not ok:
+        print(f"注册计划任务 {SERVICE_TASK_NAME} 失败：{detail}")
+        print("也可以直接在前台运行 `memlog run`")
+        return 1
+    print(f"installed Windows scheduled task {SERVICE_TASK_NAME}（登录时自动启动）")
+    ok, detail = _schtasks("/Run", "/TN", SERVICE_TASK_NAME)
+    if not ok:
+        print(f"计划任务已注册，但没能立即启动：{detail}")
+        return 1
+    print(f"后台核心已启动，日志：{paths.log_dir() / 'core.log'}")
+    return 0
 
 
-def uninstall_service() -> None:
+def uninstall_service() -> int:
     if sys.platform == "darwin":
         uninstall_launchd()
-        return
+        return 0
     if sys.platform != "win32":
         print("uninstall-service 目前仅支持 macOS / Windows")
-        return
-    subprocess.run(["schtasks", "/Delete", "/F", "/TN", SERVICE_TASK_NAME], check=False, capture_output=True)
-    _win_launcher_path().unlink(missing_ok=True)
+        return 0
+    if not _schtasks("/Query", "/TN", SERVICE_TASK_NAME)[0]:
+        print(f"没有安装计划任务 {SERVICE_TASK_NAME}")
+        return 0
+    _schtasks("/End", "/TN", SERVICE_TASK_NAME)
+    ok, detail = _schtasks("/Delete", "/F", "/TN", SERVICE_TASK_NAME)
+    if not ok:
+        print(f"移除计划任务 {SERVICE_TASK_NAME} 失败：{detail}")
+        return 1
     print(f"removed Windows scheduled task {SERVICE_TASK_NAME}")
+    return 0
+
+
+def _log_to(path: str) -> None:
+    """输出改写到日志文件：pythonw.exe 没有控制台，sys.stdout / stderr 是 None。"""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    sys.stdout = sys.stderr = open(path, "a", encoding="utf-8", errors="replace", buffering=1)
 
 
 def main(argv=None) -> int:
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
                 stream.reconfigure(encoding="utf-8", errors="replace")
@@ -95,7 +156,8 @@ def main(argv=None) -> int:
                 pass
     p = argparse.ArgumentParser(prog="memlog")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("run", help="启动核心进程（launchd 调用）")
+    run = sub.add_parser("run", help="启动核心进程（launchd / Windows 计划任务调用）")
+    run.add_argument("--log", help="把输出追加到这个文件（Windows 计划任务用）")
     once = sub.add_parser("once", help="立即运行一次某个 poll 插件")
     once.add_argument("plugin")
     sub.add_parser("status", help="查看各源健康状态")
@@ -236,6 +298,8 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
 
     if args.cmd == "run":
+        if args.log:
+            _log_to(args.log)
         from memlog.supervisor import Supervisor
         Supervisor().run()
     elif args.cmd == "once":
@@ -458,9 +522,9 @@ def main(argv=None) -> int:
     elif args.cmd == "uninstall-launchd":
         uninstall_launchd()
     elif args.cmd == "install-service":
-        install_service()
+        return install_service()
     elif args.cmd == "uninstall-service":
-        uninstall_service()
+        return uninstall_service()
     elif args.cmd == "update":
         from memlog.updater_cli import run_update_cli
         return run_update_cli(args)

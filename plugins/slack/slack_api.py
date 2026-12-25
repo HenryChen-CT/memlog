@@ -8,6 +8,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
@@ -39,6 +40,75 @@ class AuthError(Exception):
     pass
 
 
+# Windows 上从 Slack 桌面端自动读取 d cookie（Chromium 的 DPAPI + AES-256-GCM），见 win_cookie.py。
+# Slack 正在运行时 Cookies 文件被独占锁、连只读都打不开；所以读到一次就用 DPAPI（当前用户）加密缓存到
+# state/slack/cookie.bin，之后 Slack 开着也能用。缓存的安全级别和 Slack 自己的 Cookies 文件相同
+# （都靠 DPAPI、只有当前用户能解），MEMLOG_STATE_DIR 没设（测试）时不缓存。
+def _win_cookie_cache() -> str | None:
+    state = os.environ.get("MEMLOG_STATE_DIR")
+    return os.path.join(state, "slack", "cookie.bin") if state else None
+
+
+def _win_read_cookie_cache(path, wc) -> str | None:
+    if not path:
+        return None
+    try:
+        blob = Path(path).read_bytes()
+    except OSError:
+        return None
+    try:
+        return wc.dpapi_unprotect(blob).decode("utf-8")
+    except Exception:
+        return None
+
+
+def _win_write_cookie_cache(path, cookie: str, wc) -> None:
+    if not path:
+        return
+    try:
+        from memlog.fsutil import replace_file
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        Path(tmp).write_bytes(wc.dpapi_protect(cookie.encode("utf-8")))
+        replace_file(tmp, path)
+    except Exception:
+        pass           # 缓存失败不影响本轮，下一轮还能再读
+
+
+def _win_d_cookie() -> str:
+    import importlib.util
+    import sys as _sys                       # 模块级 sys 在测试里会被替换；这里要真的 sys
+    wc = _sys.modules.get("win_cookie")
+    if wc is None:                           # 和 slack_api 同目录，按文件路径加载，不依赖 sys.path
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "win_cookie.py")
+        spec = importlib.util.spec_from_file_location("win_cookie", path)
+        wc = importlib.util.module_from_spec(spec)
+        _sys.modules["win_cookie"] = wc
+        spec.loader.exec_module(wc)
+
+    cache = _win_cookie_cache()
+    try:
+        cookie = wc.read_cookie(Path(SLACK_DIR))
+    except wc.CookieLocked:
+        cached = _win_read_cookie_cache(cache, wc)
+        if cached:
+            return cached
+        raise AuthError(
+            "Slack 正在运行，登录 cookie 文件被独占锁，读不了；请退出 Slack 桌面端后再采一次"
+            "（采到会本地缓存，之后可照常开着 Slack），或设置环境变量 MEMLOG_SLACK_COOKIE"
+        )
+    except wc.CookieMissing as e:
+        cached = _win_read_cookie_cache(cache, wc)
+        if cached:
+            return cached
+        raise AuthError(f"读不到 Slack 登录信息：{e}；或设置环境变量 MEMLOG_SLACK_COOKIE")
+    except wc.CookieError as e:
+        raise AuthError(f"读取 Slack cookie 失败：{e}")
+    if cache:
+        _win_write_cookie_cache(cache, cookie, wc)
+    return cookie
+
+
 def d_cookie() -> str:
     env_cookie = os.environ.get("MEMLOG_SLACK_COOKIE", "").strip()
     if env_cookie:
@@ -46,9 +116,11 @@ def d_cookie() -> str:
     cfg_cookie = str(_slack_config().get("cookie") or "").strip()
     if cfg_cookie:
         return cfg_cookie
+    if sys.platform == "win32":
+        return _win_d_cookie()
     if sys.platform != "darwin":
         raise AuthError(
-            "当前平台不支持 macOS Keychain 读取 Slack cookie；请设置环境变量 MEMLOG_SLACK_COOKIE "
+            "当前平台不支持自动读取 Slack cookie；请设置环境变量 MEMLOG_SLACK_COOKIE "
             "或在 config.toml 的 [slack] 下配置 cookie（以及 tokens / MEMLOG_SLACK_TOKENS）"
         )
     try:

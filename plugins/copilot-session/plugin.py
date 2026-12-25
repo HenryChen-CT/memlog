@@ -6,12 +6,11 @@
      与同目录 `workspace.yaml`（cwd、branch、name 元数据）
    - `session-store.db`（只读 `mode=ro`，仅补充未出现在 `session-state/<sid>/events.jsonl` 中的历史会话 `sessions` / `turns`，按 session_id 去重）
 2. VS Code Copilot Chat (`~/Library/Application Support/Code/User/`):
-   - `workspaceStorage/<ws_id>/chatSessions/*.json`（配合 `workspace.json` 的 folder URI 归属项目）
-   - `globalStorage/emptyWindowChatSessions/*.json`（无工作区目录的窗口聊天）
+   - `workspaceStorage/<ws_id>/chatSessions/*.json` 与 `*.jsonl`（新版 VS Code 的增量日志，见 load_vscode_session；配合 `workspace.json` 的 folder URI 归属项目）
+   - `globalStorage/emptyWindowChatSessions/*.json`、`*.jsonl`（无工作区目录的窗口聊天）
    - 仅采集属于 GitHub Copilot 的会话（`responderUsername == "GitHub Copilot"` 或请求 `agent` 属于 `GitHub.copilot-chat`），避免混入非 Copilot 扩展的聊天。
 
 未覆盖说明：
-- VS Code `emptyWindowChatSessions/*.jsonl` 增量补丁文件（本机实测仅含空初始化壳，无 requests 正文）
 - JetBrains Copilot (`~/.config/github-copilot/copilot-intellij.db` 本机 `state` 表 0 行，无已核实聊天格式，不猜测)
 """
 import hashlib
@@ -26,6 +25,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from memlog.fsutil import normalize_cwd, replace_file  # noqa: E402
 from memlog.filters import session_project_excluded as excluded  # noqa: E402  开发 memlog 的会话不进索引
 
 def default_vscode_user_dir() -> str:
@@ -335,7 +335,7 @@ def _collect_cli_events_jsonl(state_root: Path, files_state: dict, pending_state
         covered.add(sid)
 
         ws = parse_simple_yaml(entry / "workspace.yaml")
-        cwd = ws.get("cwd") or ws.get("git_root") or ""
+        cwd = normalize_cwd(ws.get("cwd") or ws.get("git_root") or "")
         branch = ws.get("branch") or ""
         title = ws.get("name") or ""
 
@@ -394,7 +394,7 @@ def _collect_cli_events_jsonl(state_root: Path, files_state: dict, pending_state
             if etype == "session.start":
                 ctx = d.get("context")
                 if isinstance(ctx, dict):
-                    cwd = cwd or str(ctx.get("cwd") or ctx.get("gitRoot") or "")
+                    cwd = cwd or normalize_cwd(str(ctx.get("cwd") or ctx.get("gitRoot") or ""))
                     branch = branch or str(ctx.get("branch") or "")
                     if cwd and excluded(cwd):
                         files_state[key] = start + end
@@ -491,7 +491,7 @@ def _collect_cli_store_db(db_file: Path, covered_sids: set[str], db_state: dict,
             sid = str(sid or "")
             if not sid or sid in covered_sids:
                 continue
-            cwd = str(cwd or "")
+            cwd = normalize_cwd(str(cwd or ""))
             branch = str(branch or "")
             title = str(summary or "").strip()
 
@@ -585,7 +585,7 @@ def load_vscode_workspace_folders(ws_root: Path) -> dict[str, str]:
             continue
         folder = data.get("folder")
         if isinstance(folder, str) and folder:
-            mapping[entry.name] = uri_to_path(folder)
+            mapping[entry.name] = normalize_cwd(uri_to_path(folder))
     return mapping
 
 
@@ -630,13 +630,75 @@ def _is_copilot_vscode_session(obj: dict) -> bool:
     return False
 
 
+def _apply_patch(root: dict, entry: dict) -> None:
+    """把一行增量改动应用到会话对象上：kind 1 = 设置，2 = 数组追加（有 i 时先截断到 i），3 = 删除。"""
+    keys = entry.get("k")
+    if not isinstance(keys, list) or not keys:
+        return
+    node = root
+    for key in keys[:-1]:
+        node = node[key]
+    last, kind = keys[-1], entry.get("kind")
+    if kind == 1:
+        if isinstance(node, list) and last == len(node):
+            node.append(entry.get("v"))
+        else:
+            node[last] = entry.get("v")
+    elif kind == 2:
+        items = node.get(last) if isinstance(node, dict) else node[last]
+        if not isinstance(items, list):
+            items = node[last] = []
+        if isinstance(entry.get("i"), int):
+            del items[entry["i"]:]
+        items.extend(entry.get("v") or [])
+    elif kind == 3:
+        if isinstance(node, dict):
+            node.pop(last, None)
+        else:
+            del node[last]
+
+
+def load_vscode_session(path: Path) -> dict | None:
+    """读一个 VS Code 会话文件。`.json` 是整份会话；`.jsonl` 首行（kind 0）是初始状态，之后每行一个改动，
+    按顺序重放得到当前会话。最后一行可能正写到一半：解析不了就停在那里，下一轮文件变大后再读。"""
+    text = path.read_text(encoding="utf-8")
+    if path.suffix != ".jsonl":
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    root = None
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            break
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") == 0:
+            root = entry.get("v") if isinstance(entry.get("v"), dict) else None
+        elif root is not None:
+            try:
+                _apply_patch(root, entry)
+            except (KeyError, IndexError, TypeError, AttributeError):
+                continue                       # 不认识的改动不影响其余内容
+    return root
+
+
+def _chat_files(folder: Path) -> list[Path]:
+    """目录里的会话文件；同一会话升级成 .jsonl 后旧的 .json 可能还在，只取 .jsonl。"""
+    files = {p.stem: p for p in sorted(folder.glob("*.json")) if p.is_file()}
+    files.update({p.stem: p for p in sorted(folder.glob("*.jsonl")) if p.is_file()})
+    return [files[stem] for stem in sorted(files)]
+
+
 def _session_id_of_vscode_file(path: Path, prev: dict | None) -> str:
     """尽量获取真实的 sessionId（优先缓存的 prev['sid']，其次轻读 JSON 的 sessionId，最后退回文件名 stem）。"""
     if prev and prev.get("sid"):
         return str(prev["sid"])
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(obj, dict) and obj.get("sessionId"):
+        obj = load_vscode_session(path)
+        if obj and obj.get("sessionId"):
             return str(obj["sessionId"])
     except (OSError, ValueError):
         pass
@@ -712,14 +774,10 @@ def _iter_vscode_chat_files(vsc_user: Path) -> list[tuple[Path, str]]:
             if not cs.is_dir():
                 continue
             cwd = ws_folders.get(ws_dir.name, "")
-            for p in sorted(cs.glob("*.json")):
-                if p.is_file():
-                    out.append((p, cwd))
+            out += [(p, cwd) for p in _chat_files(cs)]
     empty_cs = vsc_user / "globalStorage" / "emptyWindowChatSessions"
     if empty_cs.is_dir():
-        for p in sorted(empty_cs.glob("*.json")):
-            if p.is_file():
-                out.append((p, ""))
+        out += [(p, "") for p in _chat_files(empty_cs)]
     return out
 
 
@@ -769,10 +827,10 @@ def _collect_vscode_chats(vsc_user: Path, vsc_state: dict, cutoff: float, report
             continue
 
         try:
-            obj = json.loads(path.read_text(encoding="utf-8"))
+            obj = load_vscode_session(path)
         except (OSError, ValueError):
             continue
-        if not isinstance(obj, dict) or not _is_copilot_vscode_session(obj):
+        if obj is None or not _is_copilot_vscode_session(obj):
             vsc_state[key] = {"mtime": mtime, "size": size, "seen": {}}
             continue
 
@@ -920,7 +978,7 @@ def _save_cursor(state: dict, prev_state_file: str | None = None) -> dict:
         if not target.is_file():
             tmp = sdir / f".{COPILOT_STATE_PREFIX}{digest}.{os.getpid()}.tmp"
             tmp.write_bytes(encoded)
-            tmp.replace(target)
+            replace_file(tmp, target)
         keep = {target}
         if prev_state_file:
             keep.add(Path(prev_state_file))

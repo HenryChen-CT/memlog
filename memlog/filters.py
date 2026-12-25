@@ -104,5 +104,8 @@ def extra_excluded() -> list[str]:
 
 
 def session_project_excluded(project: str) -> bool:
-    name = (project or "").replace("/", "-")
-    return any(p.replace("/", "-") in name for p in (*SESSION_EXCLUDED_PROJECTS, *extra_excluded()))
+    def flat(text: str) -> str:
+        return text.replace("\\", "-").replace("/", "-")      # Windows 的工作目录用反斜杠
+
+    name = flat(project or "")
+    return any(flat(p) in name for p in (*SESSION_EXCLUDED_PROJECTS, *extra_excluded()))

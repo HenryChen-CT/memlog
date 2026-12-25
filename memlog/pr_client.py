@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from memlog import config, paths
+from memlog.fsutil import replace_file
 
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_CACHE_TTL = 120
@@ -280,7 +281,7 @@ def _write_cache(entries: dict[str, dict]) -> None:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(f)
+        replace_file(tmp, f)
     except OSError:
         pass
 

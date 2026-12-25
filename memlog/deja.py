@@ -9,6 +9,7 @@ from datetime import datetime
 
 from memlog import paths
 from memlog.deja_bridge import query_bridge
+from memlog.fsutil import no_window
 from memlog.filters import dev_project, extra_excluded, session_project_excluded
 
 
@@ -45,7 +46,7 @@ def _run(args: list[str], timeout: float):
     try:
         p = subprocess.run([binary(), *args], capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, env=deja_env())
+                           stdin=subprocess.DEVNULL, env=deja_env(), **no_window())
     except subprocess.TimeoutExpired:
         _log(f"timeout after {timeout}s: deja {' '.join(args[:2])}")
         return None
