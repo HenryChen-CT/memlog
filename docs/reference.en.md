@@ -15,7 +15,8 @@ This reference covers memlog's CLI commands, structured JSON feed, MCP tools, op
 | `memlog doctor` | Check collection, search, agent wiring (MCP / hooks), and environment health |
 | `memlog install` / `memlog uninstall` | Wire memlog into / out of installed Claude Code, Cursor, and Codex |
 | `memlog install-service` / `memlog uninstall-service` | Install or remove the background auto-start service (macOS LaunchAgent / Windows Scheduled Task) |
-| `memlog ui [--port 18421] [--no-open]` | Start the zero-dependency local Web console (binds to `127.0.0.1:18421` by default, auto-increments if busy) |
+| `memlog ui [--port 18421] [--no-open] [--window]` | Start the zero-dependency local Web console (binds to `127.0.0.1:18421` by default, auto-increments if busy); `--window` opens it as a standalone app window |
+| `memlog tray [--open]` / `memlog tray --install` / `memlog tray --uninstall` | Windows tray icon: status, refresh, pause, open the console; enable or remove start at sign-in (macOS uses the native menu bar) |
 | `memlog status` | Show last success / failure and health status per source |
 | `memlog source <name> on\|off` | Enable or disable a source plugin |
 | `memlog once <name>` | Run one immediate collection cycle for a source (e.g. `memlog once slack`) |

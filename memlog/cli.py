@@ -223,6 +223,12 @@ def main(argv=None) -> int:
     ui = sub.add_parser("ui", help="启动本地网页控制台（默认仅监听 127.0.0.1）")
     ui.add_argument("--port", type=int, default=18421, help="监听端口（被占用时自动顺延，默认 18421）")
     ui.add_argument("--no-open", action="store_true", help="启动时不自动打开浏览器")
+    ui.add_argument("--window", action="store_true", help="用独立应用窗口打开（需要 Edge / Chrome 等，没有就用默认浏览器）")
+    tr = sub.add_parser("tray", help="Windows 托盘：看状态、暂停、刷新、打开控制台（macOS 用原生菜单栏）")
+    tr.add_argument("--open", action="store_true", help="启动后立即打开控制台窗口")
+    trg = tr.add_mutually_exclusive_group()
+    trg.add_argument("--install", action="store_true", help="登录时自动启动，并添加开始菜单快捷方式")
+    trg.add_argument("--uninstall", action="store_true", help="取消自动启动、删除快捷方式并退出托盘")
     inst = sub.add_parser("install-launchd", help="安装并启动核心与传感器的 LaunchAgent")
     inst.add_argument("--only", nargs="+", help="只安装这些（如 com.memlog.daemon）")
     sub.add_parser("uninstall-launchd", help="停止并移除所有 LaunchAgent")
@@ -452,7 +458,11 @@ def main(argv=None) -> int:
         return 1 if any(line.startswith("❌") for line in lines) else 0
     elif args.cmd == "ui":
         from memlog.web_ui import serve
-        return serve(port=args.port, open_browser=not args.no_open)
+        return serve(port=args.port, open_browser=not args.no_open, window=args.window)
+    elif args.cmd == "tray":
+        from memlog import tray
+        action = tray.install if args.install else tray.uninstall if args.uninstall else None
+        return tray.unsupported() or (action() if action else tray.run(open_now=args.open))
     elif args.cmd == "install-launchd":
         install_launchd(args.only)
     elif args.cmd == "uninstall-launchd":

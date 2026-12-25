@@ -24,7 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from memlog import adaptive, paths, pause, refresh, settings
+from memlog import adaptive, app_window, paths, pause, refresh, settings
 from memlog._menubar_bridge import fetch_event_context, run_search
 from memlog.plugin import discover
 from memlog.related import is_dm
@@ -732,7 +732,8 @@ def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *,
     raise last_err
 
 
-def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, open_browser: bool = True) -> int:
+def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, open_browser: bool = True,
+          window: bool = False) -> int:
     server = create_server(host=host, port=port, auto_port=True)
     bound_host, bound_port = server.server_address[:2]
     url = f"http://{bound_host}:{bound_port}"
@@ -754,7 +755,8 @@ def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, *, open_browser: b
 
     browser_timer = None
     if open_browser:
-        browser_timer = threading.Timer(0.25, lambda: webbrowser.open(url))
+        opener = app_window.open_window if window else webbrowser.open
+        browser_timer = threading.Timer(0.25, lambda: opener(url))
         browser_timer.start()
 
     try:
@@ -775,6 +777,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="memlog-token" content="__CSRF_TOKEN__">
 <title>memlog 控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%231a9c5b'/%3E%3Cpath d='M28 27h44v9H28zM28 45.5h44v9H28zM28 64h28v9H28z' fill='%23fff'/%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #f5f5f7;

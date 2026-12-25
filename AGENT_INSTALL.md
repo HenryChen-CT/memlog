@@ -158,6 +158,7 @@ cd "$REPO" && .venv/bin/memlog install-launchd
 cd "$REPO"
 .venv\Scripts\memlog install-service   # 注册 Windows 计划任务（或直接运行 .venv\Scripts\memlog run）
 .venv\Scripts\memlog ui                # 可选：打开本地 Web 控制台（默认 127.0.0.1:18421）
+.venv\Scripts\memlog tray --install    # 可选：常驻托盘，登录时自动启动；撤销用 memlog tray --uninstall
 ```
 
 - `memlog install-service` 在 macOS 上等价于配置 LaunchAgent，在 Windows 上配置计划任务。

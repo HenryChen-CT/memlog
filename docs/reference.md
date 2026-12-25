@@ -15,7 +15,8 @@
 | `memlog doctor` | 一次检查采集、检索、各 Agent 接线（MCP / hook）与环境健康 |
 | `memlog install` / `memlog uninstall` | 为本机已安装的 Claude Code、Cursor、Codex 自动注册或移除 MCP 与 hook |
 | `memlog install-service` / `memlog uninstall-service` | 安装或移除后台自启服务（macOS LaunchAgent / Windows 计划任务） |
-| `memlog ui [--port 18421] [--no-open]` | 启动零依赖跨平台本地 Web 控制台（默认仅监听 `127.0.0.1:18421`，被占用时自动顺延） |
+| `memlog ui [--port 18421] [--no-open] [--window]` | 启动零依赖跨平台本地 Web 控制台（默认仅监听 `127.0.0.1:18421`，被占用时自动顺延）；`--window` 用独立应用窗口打开 |
+| `memlog tray [--open]` / `memlog tray --install` / `memlog tray --uninstall` | Windows 托盘：看状态、刷新、暂停、打开控制台；设置或取消登录时自动启动（macOS 用原生菜单栏） |
 | `memlog status` | 查看各数据源最近一次成功 / 失败与健康状态 |
 | `memlog source <name> on\|off` | 启用或停用某个数据源插件 |
 | `memlog once <name>` | 立刻采集一轮指定来源（如 `memlog once slack`） |

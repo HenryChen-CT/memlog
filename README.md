@@ -102,6 +102,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\memlog install-service         # 注册 Windows 计划任务（或直接运行 .venv\Scripts\memlog run）
 .venv\Scripts\memlog install                 # 接进本机 Claude Code / Cursor / Codex（MCP + Hook）
 .venv\Scripts\memlog ui                      # 打开本地 Web 控制台（127.0.0.1:18421）
+.venv\Scripts\memlog tray --install          # 可选：常驻托盘，登录时自动启动
 .venv\Scripts\memlog doctor                  # 检查采集、检索与 Agent 接线
 ```
 

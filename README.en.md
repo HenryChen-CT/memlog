@@ -102,6 +102,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\memlog install-service         # register Windows Scheduled Task (or run .venv\Scripts\memlog run)
 .venv\Scripts\memlog install                 # wire Claude Code / Cursor / Codex (MCP + hooks)
 .venv\Scripts\memlog ui                      # open local Web console (127.0.0.1:18421)
+.venv\Scripts\memlog tray --install          # optional: tray icon, starts at sign-in
 .venv\Scripts\memlog doctor                  # verify collection, search, and agent wiring
 ```
 
