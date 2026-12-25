@@ -94,6 +94,9 @@ To limit collection to specific workspaces, set `[slack] workspaces = ["name or 
 ### Jira (Optional)
 Add `[jira]` credentials in `~/Library/Application Support/memlog/config.toml` to collect the last 30 days of ticket status changes and comments, and enable live `get_ticket` lookups (or skip it if you already use a Jira MCP). See [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选jira默认不采).
 
+### Azure Pipelines (Optional — Release Records)
+Configure `[azure-pipelines]` in `config.toml` (the token only needs Build → Read) to record each pipeline run per environment (e.g. QA / UAT) with its result, deployment stages, and commit messages, linked by ticket key and kept for 90 days. Environments are mapped from branches or tags. See [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选azure-pipelines发布记录默认不采).
+
 ### Murmur (Optional — Meeting Recording & Local Transcription)
 [Murmur](https://github.com/HenryChen-CT/murmur) is a standalone macOS menu bar recorder with local transcription. **With participant consent**, enable the `murmur` plugin per [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选murmur) to search transcripts and meeting notes alongside chats. Murmur can also call `memlog glossary` for local ASR term correction.
 

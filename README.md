@@ -123,7 +123,7 @@ py -3.12 -m venv .venv
 
 | 层次 | 已交付（开箱可用） | 可基于 memlog 构建的上层应用 |
 |---|---|---|
-| **数据源（输入）** | 默认开启 `claude-session`、`cursor-session`、`copilot-session`；按需开启 `slack`、`jira`（近 30 天）、`murmur`（会议录音）、`qqdb`（可选、风险自负）。 | 用插件协议接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
+| **数据源（输入）** | 默认开启 `claude-session`、`cursor-session`、`copilot-session`；按需开启 `slack`、`jira`（近 30 天）、`azure-pipelines`（发布记录）、`murmur`（会议录音）、`qqdb`（可选、风险自负）。 | 用插件协议接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
 | **记忆核心** | 本机 SQLite 存储、逐会话白名单、关键词 + 可选本地语义混合检索、定时轮询与自适应局部刷新、休息时间降频、macOS 原生菜单栏、跨平台本地 Web UI（`memlog ui`）与一键更新。 | — |
 | **消费接口（输出）** | stdio **MCP 服务**、提到票号自动注入上下文的 **Prompt Hook**、只读结构化 **JSON CLI**。 | 每日/每周工作复盘、跨渠道未读与待回复分诊台、会议转写术语纠错（如 Murmur 调用 `memlog glossary`）、自定义个人助手或桌面 UI。 |
 

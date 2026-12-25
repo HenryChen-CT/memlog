@@ -123,7 +123,7 @@ Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ)
 
 | Layer | Shipped Today (Ready to Use) | Build on Top of memlog |
 |---|---|---|
-| **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `slack`, `jira` (30-day window), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
+| **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `slack`, `jira` (30-day window), `azure-pipelines` (release records), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
 | **Memory Core** | Local SQLite store, per-conversation whitelist, hybrid keyword + optional local semantic search, scheduled polling with adaptive partial refresh, quiet hours throttling, macOS native menu bar, cross-platform local Web UI (`memlog ui`), and one-click updater. | — |
 | **Interfaces (Out)** | stdio **MCP server**, **Prompt Hooks** (auto-inject ticket context), and read-only structured **JSON CLI**. | Daily/weekly work digests, cross-channel unread & reply triage, meeting ASR glossary correction (e.g. Murmur calling `memlog glossary`), personal assistant scripts, or custom desktop UIs. |
 

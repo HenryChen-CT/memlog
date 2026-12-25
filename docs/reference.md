@@ -94,6 +94,9 @@ Slack 插件通过钥匙串解密本机 Slack 桌面端的登录 cookie 换取�
 ### Jira（可选）
 在 `~/Library/Application Support/memlog/config.toml` 配置 `[jira]` 凭据后，采集最近 30 天与你相关的 ticket 状态变化与评论，并支持 `get_ticket` 实时查询；也可跳过，继续使用独立 Jira MCP。详细步骤见 [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选jira默认不采)。
 
+### Azure Pipelines（可选，发布记录）
+在 `config.toml` 配置 `[azure-pipelines]`（令牌只需 Build → Read）后，按环境（如 QA / UAT）记录每次 pipeline 运行的结果、部署阶段和提交说明，并按 ticket 号关联，保留 90 天。环境由分支或标签决定，可自行配置。详细步骤见 [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选azure-pipelines发布记录默认不采)。
+
 ### Murmur（可选，会议录音与本地转写）
 [Murmur](https://github.com/HenryChen-CT/murmur) 是独立的 macOS 菜单栏录音与本地转写 App。**请先征得会议参与者同意**，再按 [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选murmur) 启用 `murmur` 插件，将逐字稿和整理稿纳入统一检索。Murmur 也可调用 `memlog glossary` 获取本地术语表以提升转写准确率。
 
