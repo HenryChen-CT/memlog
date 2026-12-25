@@ -334,8 +334,10 @@ def test_vector_rebuild_when_other_process_maps_old_files(monkeypatch, tmp_path)
     index.refresh()
     real = vi.replace_file
 
+    old_files = {index.vec_path, index.ids_path}
+
     def mapped(tmp, path, *a):
-        if str(path).endswith((".vec", ".ids")):
+        if path in old_files:
             raise PermissionError(13, "mapped")
         real(tmp, path)
 

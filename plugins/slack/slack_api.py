@@ -95,15 +95,22 @@ def _win_d_cookie() -> str:
             return cached
         raise AuthError(
             "Slack 正在运行，登录 cookie 文件被独占锁，读不了；请退出 Slack 桌面端后再采一次"
-            "（采到会本地缓存，之后可照常开着 Slack），或设置环境变量 MEMLOG_SLACK_COOKIE"
+            "（采到会本地缓存，之后可照常开着 Slack），或设置环境变量 MEMLOG_SLACK_COOKIE "
+            "或在 config.toml 的 [slack] 下配置 cookie（以及 tokens / MEMLOG_SLACK_TOKENS）"
         )
     except wc.CookieMissing as e:
         cached = _win_read_cookie_cache(cache, wc)
         if cached:
             return cached
-        raise AuthError(f"读不到 Slack 登录信息：{e}；或设置环境变量 MEMLOG_SLACK_COOKIE")
+        raise AuthError(
+            f"读不到 Slack 登录信息：{e}；请设置环境变量 MEMLOG_SLACK_COOKIE "
+            "或在 config.toml 的 [slack] 下配置 cookie（以及 tokens / MEMLOG_SLACK_TOKENS）"
+        )
     except wc.CookieError as e:
-        raise AuthError(f"读取 Slack cookie 失败：{e}")
+        raise AuthError(
+            f"读取 Slack cookie 失败：{e}；请设置环境变量 MEMLOG_SLACK_COOKIE "
+            "或在 config.toml 的 [slack] 下配置 cookie（以及 tokens / MEMLOG_SLACK_TOKENS）"
+        )
     if cache:
         _win_write_cookie_cache(cache, cookie, wc)
     return cookie

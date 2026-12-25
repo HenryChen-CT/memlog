@@ -61,7 +61,7 @@ def _git(repo: Path, *args: str, timeout: float = GIT_TIMEOUT) -> str:
 
 def _official_remote(repo: Path) -> str | None:
     for name in _git(repo, "remote").splitlines():
-        if _REMOTE_RE.match(_git(repo, "remote", "get-url", name)):
+        if _REMOTE_RE.match(_git(repo, "remote", "get-url", "--", name)):
             return name
     return None
 

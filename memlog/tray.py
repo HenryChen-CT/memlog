@@ -16,7 +16,12 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from memlog import app_window, git_update, paths, pause, refresh, updater, web_ui
+from memlog import app_window, paths, pause, refresh, web_ui
+
+try:
+    from memlog import git_update, updater
+except ImportError:                                  # 私有版不包含 OSS 一键更新模块
+    git_update = updater = None  # type: ignore[assignment]
 
 APP_NAME = "memlog"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -88,8 +93,10 @@ def build_menu(status: dict, sources: list[dict], autostart: bool, updating: boo
     else:
         menu.append(([(CMD_PAUSE_15, "15 分钟", False), (CMD_PAUSE_60, "1 小时", False),
                       (CMD_PAUSE_FOREVER, "直到手动恢复", False)], "暂停采集", False))
-    menu += [None, (0, "正在检查或安装更新…", False) if updating else (CMD_UPDATE, "检查更新…", False),
-             (CMD_AUTOSTART, "登录时自动启动", autostart), (CMD_QUIT, "退出托盘（采集不受影响）", False)]
+    menu += [None]
+    if git_update is not None or updater is not None:
+        menu.append((0, "正在检查或安装更新…", False) if updating else (CMD_UPDATE, "检查更新…", False))
+    menu += [(CMD_AUTOSTART, "登录时自动启动", autostart), (CMD_QUIT, "退出托盘（采集不受影响）", False)]
     return menu
 
 
@@ -501,8 +508,12 @@ class _Tray:
 
     def _update(self) -> None:
         """检查 → 用户确认 → 更新 → 换成新版托盘。"""
+        if git_update is None and updater is None:
+            self.win.message("当前版本不支持一键更新，请手动拉取更新。", warn=False)
+            self.updating = False
+            return
         try:
-            by_git = git_update.applies()
+            by_git = git_update is not None and git_update.applies()
             res = git_update.check() if by_git else updater.check_for_updates()
             text, can_update = update_prompt(res)
             if not can_update or not by_git:

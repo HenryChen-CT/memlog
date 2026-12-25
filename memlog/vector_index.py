@@ -203,12 +203,14 @@ class VectorIndex:
             if sys.platform != "win32":
                 raise
             # 别的进程（MCP 服务）映射着旧文件时一直替换不了，重试也没用：换个名字，读的一方按 .json 找新文件
-            meta["gen"] = f"g{uuid.uuid4().hex[:8]}"
-            self._use_files(meta)
-            self.vec_path.write_bytes(vec)
-            self.ids_path.write_bytes(ids)
             for tmp in tmps:
                 tmp.unlink(missing_ok=True)
+            meta["gen"] = f"g{uuid.uuid4().hex[:8]}"
+            self._use_files(meta)
+            for path, data in ((self.vec_path, vec), (self.ids_path, ids)):
+                tmp = path.with_suffix(path.suffix + ".tmp")
+                tmp.write_bytes(data)
+                replace_file(tmp, path)
         self._write_meta(meta)
         if sys.platform == "win32":
             self._drop_old_files()
