@@ -1,6 +1,9 @@
 import json
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 from memlog import doctor
 from memlog.health import active_error
@@ -106,6 +109,7 @@ def test_doctor_run_checks_succeeds_under_active_write_lock(memlog_env, monkeypa
         holder.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS-only POSIX executable bit check")
 def test_check_slack_tools_missing_and_present(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, "REPO", tmp_path)
     (tmp_path / "bin").mkdir()
@@ -148,6 +152,7 @@ def test_check_slack_tools_missing_and_present(tmp_path, monkeypatch):
     assert got_ok["图片文字识别"].status == doctor.OK
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="macOS-only POSIX executable bit check")
 def test_check_qq_tools_ocr_missing_and_present(tmp_path, monkeypatch):
     import subprocess as _sp
     monkeypatch.setattr(doctor, "REPO", tmp_path)
