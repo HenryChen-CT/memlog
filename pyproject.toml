@@ -1,6 +1,6 @@
 [project]
 name = "memlog"
-version = "0.5.0"
+version = "0.6.0"
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=2",
@@ -8,7 +8,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# 只有读加密本地库的 QQ 插件（plugins/qqdb）才需要，默认不装。构建需要 libsqlcipher：
+# 只有读加密本地库的 QQ 蓝图（recipes/qqdb，装入 plugins/qqdb/ 后启用）才需要，默认不装。构建需要 libsqlcipher：
 #   brew install sqlcipher
 #   PKG_CONFIG_PATH=/opt/homebrew/opt/sqlcipher/lib/pkgconfig pip install -e '.[sqlcipher]'
 sqlcipher = ["sqlcipher3>=0.6"]
@@ -20,6 +20,6 @@ memlog = "memlog.cli:main"
 packages = ["memlog"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "plugins"]
+testpaths = ["tests", "plugins", "recipes"]
 addopts = "--import-mode=importlib"   # 各插件目录都有 test_plugin.py，默认导入方式会撞名
 markers = ["fresh_install: 按全新安装来测（来源还没被用户打开）"]

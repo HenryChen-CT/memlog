@@ -243,6 +243,17 @@ let updateStageDefs: [(key: String, title: String)] = [
     ("verifying_health", "验证新版本与健康心跳"),
 ]
 
+let activeTaskBlockCodes: Set<String> = [
+    "pending_refresh_requests",
+    "active_poll_tasks",
+    "active_housekeeping",
+]
+
+func isOnlyActiveTaskBlocked(_ blocks: [UpdateBlock]?) -> Bool {
+    guard let blocks, !blocks.isEmpty else { return false }
+    return blocks.allSatisfy { activeTaskBlockCodes.contains($0.code) }
+}
+
 func isProcessAlive(_ pid: Int32) -> Bool {
     guard pid > 0 else { return false }
     if kill(pid, 0) == 0 { return true }
@@ -1113,10 +1124,23 @@ final class Model: ObservableObject {
     }
 
     /// 独立更新面板内的单次明确确认入口：点击后直接后台执行更新，不再二次弹窗确认。
-    func confirmAndApplyUpdate() {
-        guard !updateApplying && !updateChecking,
-              let check = updateCheck, check.status == "available",
-              let info = check.update else { return }
+    /// pauseToUpdate 为 true 时传递 --pause-to-update，允许在仅被活跃采集拦截时临时暂停采集、等在途任务结束后更新并自动恢复。
+    func confirmAndApplyUpdate(pauseToUpdate: Bool = false) {
+        guard !updateApplying && !updateChecking else { return }
+        let targetVer: String
+        if let check = updateCheck, check.status == "available", let info = check.update {
+            targetVer = info.version
+        } else if pauseToUpdate {
+            if let check = updateCheck, check.status == "blocked", isOnlyActiveTaskBlocked(check.blocks) {
+                targetVer = check.latest_version ?? check.update?.version ?? ""
+            } else if let st = updateState, st.status == "blocked", isOnlyActiveTaskBlocked(st.blocks) {
+                targetVer = st.target_version ?? ""
+            } else {
+                return
+            }
+        } else {
+            return
+        }
 
         let cur = currentRepoVersion()
         updateApplying = true
@@ -1125,10 +1149,10 @@ final class Model: ObservableObject {
             run_id: nil,
             status: "running",
             stage: "checking",
-            stage_label: "正在启动更新程序…",
+            stage_label: pauseToUpdate ? "正在临时暂停新采集并等待在途任务结束…" : "正在启动更新程序…",
             completed_stages: [],
             current_version: cur,
-            target_version: info.version,
+            target_version: targetVer.isEmpty ? nil : targetVer,
             previous_version: cur,
             new_version: nil,
             code: nil,
@@ -1153,7 +1177,12 @@ final class Model: ObservableObject {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-        p.arguments = [memlogCLI, "update", "apply", "--json"]
+        var cliArgs = [memlogCLI, "update", "apply"]
+        if pauseToUpdate {
+            cliArgs.append("--pause-to-update")
+        }
+        cliArgs.append("--json")
+        p.arguments = cliArgs
         p.standardOutput = logHandle ?? FileHandle.nullDevice
         p.standardError = logHandle ?? FileHandle.nullDevice
         p.terminationHandler = { [weak self] proc in
@@ -1181,7 +1210,7 @@ final class Model: ObservableObject {
                                 stage_label: self.updateState?.stage_label,
                                 completed_stages: self.updateState?.completed_stages,
                                 current_version: cur,
-                                target_version: info.version,
+                                target_version: targetVer.isEmpty ? nil : targetVer,
                                 previous_version: cur,
                                 new_version: nil,
                                 code: obj["code"] as? String,
@@ -1200,7 +1229,7 @@ final class Model: ObservableObject {
                                 run_id: nil, status: "failed",
                                 stage: self.updateState?.stage, stage_label: self.updateState?.stage_label,
                                 completed_stages: self.updateState?.completed_stages,
-                                current_version: cur, target_version: info.version,
+                                current_version: cur, target_version: targetVer.isEmpty ? nil : targetVer,
                                 previous_version: cur, new_version: nil,
                                 code: "process_exited",
                                 message: String(trimmed.suffix(320)),
@@ -1214,7 +1243,7 @@ final class Model: ObservableObject {
                         run_id: nil, status: "failed",
                         stage: self.updateState?.stage, stage_label: self.updateState?.stage_label,
                         completed_stages: self.updateState?.completed_stages,
-                        current_version: cur, target_version: info.version,
+                        current_version: cur, target_version: targetVer.isEmpty ? nil : targetVer,
                         previous_version: cur, new_version: nil,
                         code: "process_exited",
                         message: "更新程序意外退出（退出码 \(proc.terminationStatus)），未完成升级，请重试。",
@@ -1237,7 +1266,7 @@ final class Model: ObservableObject {
             stopUpdatePolling()
             updateState = UpdateStateFile(
                 run_id: nil, status: "failed", stage: "checking", stage_label: "启动更新程序失败",
-                completed_stages: [], current_version: cur, target_version: info.version,
+                completed_stages: [], current_version: cur, target_version: targetVer.isEmpty ? nil : targetVer,
                 previous_version: cur, new_version: nil, code: "launch_failed",
                 message: "无法启动更新程序：\(error.localizedDescription)",
                 blocks: nil, rolled_back: false, backup_path: nil, rebuilt_binaries: nil,
@@ -3316,18 +3345,38 @@ struct UpdateWindowView: View {
                 .disabled(model.updateApplying || model.updateChecking)
             }
         } else if chk.status == "blocked" {
+            let canPause = isOnlyActiveTaskBlocked(chk.blocks)
             blocksCard(
-                title: "已拦截一键更新",
+                title: canPause ? "当前正在采集，可暂停后更新" : "已拦截一键更新",
                 subtitle: chk.latest_version.map { "当前 v\(cur) → 目标 v\($0)" } ?? "当前版本 v\(cur)",
                 message: chk.message,
                 blocks: chk.blocks ?? []
             )
+            if canPause {
+                Text("确认后将临时暂停新采集、等待当前在途任务结束（最多 30 秒）再继续更新；更新完成或失败回滚后都会自动恢复采集。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
-                Spacer()
-                Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                if canPause {
+                    Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                    Spacer()
+                    if let onClose {
+                        Button("取消") { onClose() }
+                    }
+                    Button("暂停采集并更新") {
+                        model.confirmAndApplyUpdate(pauseToUpdate: true)
+                    }
                     .buttonStyle(.borderedProminent)
-                if let onClose {
-                    Button("关闭") { onClose() }
+                    .disabled(model.updateApplying || model.updateChecking)
+                } else {
+                    Spacer()
+                    Button("重新检查") { model.checkForUpdates(openWindow: false) }
+                        .buttonStyle(.borderedProminent)
+                    if let onClose {
+                        Button("关闭") { onClose() }
+                    }
                 }
             }
         } else {
@@ -3394,17 +3443,33 @@ struct UpdateWindowView: View {
                 .buttonStyle(.borderedProminent)
             }
         } else if state.status == "blocked" {
+            let canPause = isOnlyActiveTaskBlocked(state.blocks)
             blocksCard(
-                title: "本次更新已被安全预检拦截",
+                title: canPause ? "当前正在采集，可暂停后更新" : "本次更新已被安全预检拦截",
                 subtitle: state.target_version.map { "当前 v\(model.currentRepoVersion()) → 目标 v\($0)" } ?? "未修改任何文件",
                 message: state.message,
                 blocks: state.blocks ?? []
             )
+            if canPause {
+                Text("确认后将临时暂停新采集、等待当前在途任务结束（最多 30 秒）再继续更新；更新完成或失败回滚后都会自动恢复采集。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("关闭提示") { model.dismissPostUpdateNotice() }
                 Spacer()
-                Button("重新检查") { model.retryUpdateCheck() }
+                if canPause {
+                    Button("重新检查") { model.retryUpdateCheck() }
+                    Button("暂停采集并更新") {
+                        model.confirmAndApplyUpdate(pauseToUpdate: true)
+                    }
                     .buttonStyle(.borderedProminent)
+                    .disabled(model.updateApplying || model.updateChecking)
+                } else {
+                    Button("重新检查") { model.retryUpdateCheck() }
+                        .buttonStyle(.borderedProminent)
+                }
             }
         } else {
             let isRb = state.rolled_back == true

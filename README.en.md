@@ -88,8 +88,8 @@ Install memlog on this machine from scratch (https://github.com/HenryChen-CT/mem
 Your agent handles the entire setup (flow diagram: [docs/diagrams/install.en.svg](docs/diagrams/install.en.svg)):
 
 - **Auto-download & setup**: fetches the latest official Release on macOS (supporting one-click updates) or runs `git clone` on Windows, sets up dependencies, the background service, and MCP/Hook wiring without hand-editing agent config files.
-- **Local semantic search by default + opt-in plugins**: installs Ollama + `bge-m3` by default; enables only local AI sessions (`claude-session`, `cursor-session`, `copilot-session`) out of the box, then asks which optional plugins to enable (macOS: Slack / Jira / Murmur / QQ; Windows: Slack / Jira).
-- **Proactive troubleshooting**: if any plugin hits an error, missing credential, path, or permission issue, your agent reads logs, diagnoses the root cause, and fixes it directly — pausing only when you must act in person (OS prompts, signing in/out, entering tokens, or choosing whitelists).
+- **Local semantic search by default + two-tier opt-in plugins**: installs Ollama + `bge-m3` by default; enables only L1 built-in local AI sessions (`claude-session`, `cursor-session`, `copilot-session`) out of the box, then lets you choose optional L1 built-ins (`jira`, `murmur`) and L2 community recipes (`recipes/`: `slack`, `qqdb`, `markdown-notes`, etc.). For any L2 recipe you pick, your agent adapts and installs it into `plugins/<name>/` per `recipes/<name>/RECIPE.md` (ignored by `.gitignore` and preserved across core updates).
+- **Proactive troubleshooting**: if any plugin hits an error, missing helper binary (e.g. `bin/memlog-keychain` on macOS), credential, path, or permission issue, your agent runs `memlog doctor`, reads logs, and fixes it directly — pausing only when you must act in person (OS prompts, signing in/out, entering tokens, or choosing whitelists).
 
 <details>
 <summary>Manual install (macOS / Windows)</summary>
@@ -99,7 +99,7 @@ Your agent handles the entire setup (flow diagram: [docs/diagrams/install.en.svg
 Download the latest release archive from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases), verify against `SHA256SUMS.txt`, and extract into a **new standalone directory** (do not overwrite an existing install):
 
 ```bash
-VERSION=0.5.0
+VERSION=0.6.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # build Keychain reader and native menu bar app
@@ -148,7 +148,7 @@ Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ)
 
 | Layer | Shipped Today (Ready to Use) | Build on Top of memlog |
 |---|---|---|
-| **Data Sources (In)** | Default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `slack`, `jira` (30-day window), `murmur` (meetings), `qqdb` (optional, at your own risk). | Minimal plugins for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
+| **Data Sources (In)** | **L1 Built-in Core (`plugins/`)**: default-on `claude-session`, `cursor-session`, `copilot-session`; opt-in `jira` (30-day window), `murmur` (meetings).<br>**L2 Community Recipes (`recipes/`)**: `slack`, `qqdb` (optional, at your own risk), `markdown-notes`, etc., installed into `plugins/` and troubleshot by your agent. | Minimal plugins or community recipes for email, Obsidian/Notion notes, Linear, internal IMs, or support queues. |
 | **Memory Core** | Local SQLite store, per-conversation whitelist, hybrid keyword + optional local semantic search, scheduled polling with adaptive partial refresh, quiet hours throttling, macOS native menu bar, cross-platform local Web UI (`memlog ui`), and one-click updater. | — |
 | **Interfaces (Out)** | stdio **MCP server**, **Prompt Hooks** (auto-inject ticket context), and read-only structured **JSON CLI**. | Daily/weekly work digests, cross-channel unread & reply triage, meeting ASR glossary correction (e.g. Murmur calling `memlog glossary`), personal assistant scripts, or custom desktop UIs. |
 
@@ -166,12 +166,19 @@ Fresh installs **do not auto-enable** optional sources (Slack, Jira, Murmur, QQ)
   </picture>
 </p>
 
-Every built-in and third-party source uses the same plugin contract — no core changes required:
+Every built-in and third-party source uses the same plugin contract — no core changes required — organized into a **two-tier plugin architecture**:
+
+- **L1 Built-in Core (`plugins/`)**: `claude-session`, `cursor-session`, `copilot-session`, `jira`, `murmur` — stable interfaces, ready out of the box, updated with core.
+- **L2 Community Recipes (`recipes/`)**: `slack`, `qqdb`, `markdown-notes`, and other environment-sensitive or long-tail sources. Each recipe shares the integration approach, reference code, pitfalls, and acceptance criteria so your agent can install it into `plugins/<name>/` for your machine and troubleshoot it (protected by `.gitignore` and the updater — preserved automatically across core updates).
 
 ```text
-plugins/<source-name>/
-├── manifest.toml   # declares name, poll interval, whitelist mode, optional adaptive config
-└── plugin.py       # any executable script printing JSON lines to stdout
+plugins/<source-name>/       # L1 built-ins + local plugins installed from recipes/
+├── manifest.toml            # declares name, poll interval, whitelist mode, optional adaptive config
+└── plugin.py                # any executable script printing JSON lines to stdout
+
+recipes/<recipe-name>/       # L2 community recipes (installed & adapted by your agent)
+├── RECIPE.md                # approach, prerequisites, pitfalls, and acceptance checklist
+└── ...                      # sanitized reference code (manifest.toml / plugin.py, etc.)
 ```
 
 - **Canonical Plugin Author Guide**: [`docs/plugin-author-guide.md`](docs/plugin-author-guide.md)
@@ -180,11 +187,15 @@ plugins/<source-name>/
 
 ### Add a new data source with one prompt
 
-No need to implement the protocol from scratch. Open your coding agent, copy the prompt below, and paste it in:
+No need to implement the protocol from scratch. Open your coding agent, copy the prompt below, and paste it in (works for installing an existing `recipes/` blueprint or building a brand-new plugin):
 
 ```text
 In my local memlog directory (repo: https://github.com/HenryChen-CT/memlog), read docs/skills/memlog-plugin-author/SKILL.md and docs/plugin-author-guide.md, write a memlog plugin for <your data source>, and verify it against the acceptance checklist with isolated tests.
 ```
+
+### Contribute a Recipe PR
+
+You do not need to write a universal cross-platform plugin. Once a new source works on your machine, strip personal paths, real names/channels/tickets, and credentials, then open a PR with `recipes/<name>/RECIPE.md` (plus reference code, pitfalls, and verification commands) so other users' agents can adapt it to their own setups.
 
 ---
 

@@ -86,6 +86,7 @@ MANAGED_TOP_FILES = frozenset({
 MANAGED_TOP_DIRS = frozenset({
     "memlog",
     "plugins",
+    "recipes",
     "sensors",
     "launchd",
     "scripts",
@@ -93,6 +94,13 @@ MANAGED_TOP_DIRS = frozenset({
     "docs",
     ".github",
 })
+ACTIVE_TASK_BLOCK_CODES = frozenset({
+    "pending_refresh_requests",
+    "active_poll_tasks",
+    "active_housekeeping",
+})
+PAUSE_WAIT_TIMEOUT = 30.0
+TEMP_PAUSE_MINUTES = 15
 # Swift 二进制名 → (传感源文件基名, 是否依赖 common.swift)
 SWIFT_BINARIES: dict[str, tuple[str, bool]] = {
     "memlog-keychain": ("keychain", False),
@@ -520,8 +528,144 @@ def _is_official_managed_path(rel: Path, builtin_plugins: set[str]) -> bool:
     return parts[0] in MANAGED_TOP_DIRS
 
 
-def diff_managed_files(repo: Path, manifest: dict[str, Any]) -> list[str]:
-    """比对磁盘上受管目录与 update-manifest.json，返回所有改动/缺失/新增受管文件说明。"""
+def _manifest_dir_names(manifest: dict[str, Any], top_dir: str) -> set[str]:
+    names: set[str] = set()
+    for rel in (manifest.get("files") or {}):
+        parts = Path(rel).parts
+        if len(parts) >= 2 and parts[0] == top_dir:
+            names.add(parts[1])
+    return names
+
+
+def migrated_recipe_plugins(old_manifest: dict[str, Any], new_manifest: dict[str, Any]) -> set[str]:
+    """返回从旧清单 plugins/<name>/ 迁出到新清单 recipes/<name>/ 的官方插件名集合。"""
+    old_plugins = _manifest_dir_names(old_manifest, "plugins") | set(old_manifest.get("builtin_plugins") or [])
+    new_plugins = _manifest_dir_names(new_manifest, "plugins") | set(new_manifest.get("builtin_plugins") or [])
+    new_recipes = _manifest_dir_names(new_manifest, "recipes")
+    return (old_plugins - new_plugins) & new_recipes
+
+
+def _is_source_enabled(home: Path, name: str) -> bool:
+    """判断来源在 <home>/settings.json 中是否处于启用状态（缺文件时沿用 settings.DEFAULTS）。"""
+    default_disabled = {"jira"}
+    sf = home / "settings.json"
+    if sf.is_file():
+        try:
+            data = json.loads(sf.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("disabled_sources"), list):
+                return name not in set(data["disabled_sources"])
+        except (OSError, ValueError):
+            pass
+    return name not in default_disabled
+
+
+def _is_plugin_diff_only(diffs: list[str]) -> bool:
+    """判断所有本地受管文件差异是否全部落在 plugins/<name>/... 下（可能是待迁出到 recipes/ 的插件微调）。"""
+    if not diffs:
+        return False
+    for d in diffs:
+        if "：" not in d:
+            return False
+        rel = d.split("：", 1)[1].strip()
+        parts = Path(rel).parts
+        if len(parts) < 2 or parts[0] != "plugins":
+            return False
+    return True
+
+
+def is_only_active_task_blocked(blocks: list[BlockReason] | list[dict[str, Any]]) -> bool:
+    """仅因活跃采集/整理/待认领刷新被拦，且不存在任何其他硬拦截。"""
+    if not blocks:
+        return False
+    codes = {
+        b.code if isinstance(b, BlockReason) else str(b.get("code") or "")
+        for b in blocks
+    }
+    return bool(codes) and codes.issubset(ACTIVE_TASK_BLOCK_CODES)
+
+
+def _pause_file(home: Path) -> Path:
+    return home / "state" / "pause.json"
+
+
+def _is_updater_pause(home: Path) -> bool:
+    """当前是否存在由更新器创建的未过期临时暂停（含上次崩溃遗留）。"""
+    p = _pause_file(home)
+    if not p.is_file():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("by") != "updater":
+        return False
+    until = data.get("until")
+    if until:
+        try:
+            if datetime.fromisoformat(str(until)) <= datetime.now(timezone.utc):
+                p.unlink(missing_ok=True)
+                return False
+        except ValueError:
+            pass
+    return True
+
+
+def _is_collection_paused(home: Path) -> bool:
+    p = _pause_file(home)
+    if not p.is_file():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    until = data.get("until")
+    if until:
+        try:
+            if datetime.fromisoformat(str(until)) <= datetime.now(timezone.utc):
+                p.unlink(missing_ok=True)
+                return False
+        except ValueError:
+            pass
+    return True
+
+
+def _start_updater_pause(home: Path, minutes: int = TEMP_PAUSE_MINUTES) -> None:
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    payload = {
+        "since": now.isoformat(),
+        "until": (now + timedelta(minutes=minutes)).isoformat(),
+        "by": "updater",
+    }
+    _atomic_write_json(_pause_file(home), payload)
+
+
+def _resume_updater_pause(home: Path) -> bool:
+    """仅解除由更新器创建的临时暂停（不碰用户手动设置的暂停）。"""
+    p = _pause_file(home)
+    if not p.is_file():
+        return False
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if isinstance(data, dict) and data.get("by") == "updater":
+        p.unlink(missing_ok=True)
+        return True
+    return False
+
+
+def diff_managed_files(
+    repo: Path,
+    manifest: dict[str, Any],
+    *,
+    ignore_plugins: set[str] | None = None,
+) -> list[str]:
+    """比对磁盘上受管目录与 update-manifest.json，返回所有改动/缺失/新增受管文件说明。
+    ignore_plugins：即将迁出到 recipes/ 的官方插件名集合，其本地改动不阻塞升级。"""
+    ignored = set(ignore_plugins or ())
     expected: dict[str, str] = manifest.get("files") or {}
     builtin_plugins = set(manifest.get("builtin_plugins") or [])
     if not builtin_plugins:
@@ -530,19 +674,30 @@ def diff_managed_files(repo: Path, manifest: dict[str, Any]) -> list[str]:
             if len(parts) >= 2 and parts[0] == "plugins":
                 builtin_plugins.add(parts[1])
 
+    def _is_ignored_plugin_rel(rel_str: str) -> bool:
+        if not ignored:
+            return False
+        parts = Path(rel_str).parts
+        return len(parts) >= 2 and parts[0] == "plugins" and parts[1] in ignored
+
     actual: dict[str, str] = {}
     root = repo.resolve()
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root)
         if not _is_official_managed_path(rel, builtin_plugins):
             continue
+        rel_str = rel.as_posix()
+        if _is_ignored_plugin_rel(rel_str):
+            continue
         if path.is_symlink():
-            actual[rel.as_posix()] = "<symlink>"
+            actual[rel_str] = "<symlink>"
         elif path.is_file():
-            actual[rel.as_posix()] = file_sha256(path)
+            actual[rel_str] = file_sha256(path)
 
     diffs: list[str] = []
     for key in sorted(set(expected) | set(actual)):
+        if _is_ignored_plugin_rel(key):
+            continue
         exp = expected.get(key)
         act = actual.get(key)
         if exp is None:
@@ -677,6 +832,8 @@ def run_preflight(
     home: Path | None = None,
     *,
     target_meta: UpdateMeta | None = None,
+    new_manifest: dict[str, Any] | None = None,
+    ignore_plugins: set[str] | None = None,
     agents_dir: Path | None = None,
     macos_version: str | None = None,
     python_version: str | None = None,
@@ -735,7 +892,10 @@ def run_preflight(
                 "unknown_local_version",
                 f"本地版本号无法识别（{local_manifest.get('version')!r}），已拦截更新。",
             ))
-        diffs = diff_managed_files(root, local_manifest)
+        eff_ignore = set(ignore_plugins or ())
+        if new_manifest is not None:
+            eff_ignore |= migrated_recipe_plugins(local_manifest, new_manifest)
+        diffs = diff_managed_files(root, local_manifest, ignore_plugins=eff_ignore)
         if diffs:
             blocks.append(BlockReason(
                 "local_modifications",
@@ -1373,6 +1533,7 @@ def _write_update_state(
     rolled_back: bool | None = None,
     backup_path: str | None = None,
     rebuilt_binaries: list[str] | None = None,
+    preserved_plugins: list[str] | None = None,
     started_at: str | None = None,
     pid: int | None = None,
 ) -> dict[str, Any]:
@@ -1412,6 +1573,8 @@ def _write_update_state(
         payload["backup_path"] = backup_path
     if rebuilt_binaries is not None:
         payload["rebuilt_binaries"] = list(rebuilt_binaries)
+    if preserved_plugins:
+        payload["preserved_plugins"] = list(preserved_plugins)
     _atomic_write_json(update_state_path(home), payload)
     return payload
 
@@ -1468,6 +1631,7 @@ def read_update_state(
                 except OSError:
                     pass
             if not lock_held:
+                _resume_updater_pause(h)
                 stage_label = str(data.get("stage_label") or data.get("stage") or "更新")
                 journal = _read_journal(h)
                 hint = ""
@@ -1505,10 +1669,29 @@ def dismiss_update_state(home: Path | None = None) -> None:
         spath.unlink(missing_ok=True)
 
 
-def _swap_managed_files(repo: Path, extracted_root: Path, old_manifest: dict[str, Any], new_manifest: dict[str, Any], staging_dir: Path) -> None:
-    """在同卷内将新受管文件逐个原子替换进 repo，并移除仅属于旧清单的废弃受管文件。"""
+def _swap_managed_files(
+    repo: Path,
+    extracted_root: Path,
+    old_manifest: dict[str, Any],
+    new_manifest: dict[str, Any],
+    staging_dir: Path,
+    *,
+    home: Path | None = None,
+) -> list[str]:
+    """在同卷内将新受管文件逐个原子替换进 repo，并移除仅属于旧清单的废弃受管文件。
+
+    若某旧官方插件 plugins/<name>/ 在新清单中迁出为 recipes/<name>/，且本机目录存在并处于启用状态，
+    跳过删除该目录，将其平滑保留为普通用户插件，返回保留的插件名列表。"""
     old_files = set(old_manifest.get("files") or {})
     new_files = set(new_manifest.get("files") or {})
+    h = (home or paths.home()).resolve()
+
+    migrated = migrated_recipe_plugins(old_manifest, new_manifest)
+    preserved_plugins = sorted(
+        pname for pname in migrated
+        if (repo / "plugins" / pname).is_dir() and _is_source_enabled(h, pname)
+    )
+    preserved_set = set(preserved_plugins)
 
     swap_root = staging_dir / "swap"
     for rel in sorted(new_files):
@@ -1521,6 +1704,9 @@ def _swap_managed_files(repo: Path, extracted_root: Path, old_manifest: dict[str
         os.replace(tmp_dst, final_dst)
 
     for rel in sorted(old_files - new_files):
+        parts = Path(rel).parts
+        if len(parts) >= 2 and parts[0] == "plugins" and parts[1] in preserved_set:
+            continue
         obsolete = repo / rel
         if obsolete.is_file() or obsolete.is_symlink():
             obsolete.unlink(missing_ok=True)
@@ -1535,6 +1721,7 @@ def _swap_managed_files(repo: Path, extracted_root: Path, old_manifest: dict[str
     new_m_tmp = staging_dir / "new-update-manifest.json"
     shutil.copy2(extracted_root / "update-manifest.json", new_m_tmp)
     os.replace(new_m_tmp, repo / "update-manifest.json")
+    return preserved_plugins
 
 
 def _read_journal(home: Path) -> dict[str, Any] | None:
@@ -1773,6 +1960,10 @@ def apply_update(
     signature_inspector: Callable[[Path], tuple[bool, str]] = inspect_binary_signature,
     before_swap_hook: Callable[[], None] | None = None,
     after_swap_hook: Callable[[], None] | None = None,
+    pause_to_update: bool = False,
+    pause_wait_timeout: float = PAUSE_WAIT_TIMEOUT,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    mono_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """执行完整的一键更新：加锁 → 检查与预检 → 同卷下载校验解压 → 依赖/重名复核 → TOCTOU 二次复检 → 备份 → 记录运行态并逐项停服 → 替换/重编 → 启服验活 → 写成功标记与清理恢复日志（失败自动回滚）。"""
     root = (repo or paths.REPO).resolve()
@@ -1830,6 +2021,7 @@ def apply_update(
         previous_version: str | None = None,
         new_version: str | None = None,
         rebuilt_binaries: list[str] | None = None,
+        preserved_plugins: list[str] | None = None,
     ) -> None:
         _write_update_state(
             h,
@@ -1848,6 +2040,7 @@ def apply_update(
             rolled_back=rolled_back,
             backup_path=backup_path_val,
             rebuilt_binaries=rebuilt_binaries,
+            preserved_plugins=preserved_plugins,
             started_at=started_iso,
         )
 
@@ -1856,6 +2049,32 @@ def apply_update(
     swapped = False
     stopped_labels: list[str] = []
     prior_states: dict[str, ServiceState] = {}
+    paused_by_updater = False
+    preserved_plugins: list[str] = []
+
+    def _pause_and_wait_active_tasks(target_ver: str | None = None) -> None:
+        nonlocal paused_by_updater
+        if not paused_by_updater:
+            if _is_updater_pause(h):
+                # 接管上次更新器意外中断遗留的临时暂停，刷新过期时间并在本次退出时负责恢复
+                _start_updater_pause(h)
+                paused_by_updater = True
+            elif not _is_collection_paused(h):
+                _start_updater_pause(h)
+                paused_by_updater = True
+        mark_stage("checking", "已临时暂停新采集，等待在途采集任务结束…", target_ver=target_ver)
+        deadline = mono_fn() + pause_wait_timeout
+        while True:
+            active_now = check_active_tasks(h)
+            if not active_now:
+                return
+            if mono_fn() >= deadline:
+                raise UpdateError(
+                    "pause_wait_timeout",
+                    f"已等待 {int(pause_wait_timeout)} 秒，后台采集任务仍未结束，已自动恢复采集并取消本次更新。",
+                    [b.message for b in active_now],
+                )
+            sleep_fn(0.25)
 
     try:
         # 开始新一次更新前先写 checking 阶段，并清除旧的成功通知（防旧通知冒充本次成功）
@@ -1871,7 +2090,45 @@ def apply_update(
             python_version=python_version,
             signature_inspector=signature_inspector,
         )
-        if check["status"] != "available":
+        # 若 check 被拦但原因仅包含活跃任务或仅 plugins/<name>/ 本地微调（可能是即将迁出到 recipes/ 的插件），
+        # 允许继续下载并解压新版清单做精确复检；非上述情形立刻拦截，绝不放宽硬安全边界。
+        deferred_plugin_check = False
+        if check["status"] == "blocked" and check.get("update"):
+            blk_list = check.get("blocks") or []
+            blk_codes = {str(b.get("code") or "") for b in blk_list}
+            only_active = is_only_active_task_blocked(blk_list)
+            only_plugin_mod = (
+                blk_codes == {"local_modifications"}
+                and _is_plugin_diff_only(list(blk_list[0].get("details") or []))
+            )
+            active_and_plugin_mod = (
+                pause_to_update
+                and blk_codes.issubset(ACTIVE_TASK_BLOCK_CODES | {"local_modifications"})
+                and "local_modifications" in blk_codes
+                and all(
+                    _is_plugin_diff_only(list(b.get("details") or []))
+                    for b in blk_list if b.get("code") == "local_modifications"
+                )
+            )
+            if pause_to_update and (only_active or active_and_plugin_mod):
+                _pause_and_wait_active_tasks(target_ver=str(check.get("latest_version") or ""))
+                if active_and_plugin_mod:
+                    deferred_plugin_check = True
+                else:
+                    # 重新预检：确认没有其他硬拦截
+                    check = check_for_updates(
+                        root,
+                        h,
+                        fetcher=fetcher,
+                        agents_dir=agents_dir,
+                        macos_version=macos_version,
+                        python_version=python_version,
+                        signature_inspector=signature_inspector,
+                    )
+            elif only_plugin_mod:
+                deferred_plugin_check = True
+
+        if check["status"] != "available" and not deferred_plugin_check:
             if check.get("latest_version"):
                 target_version_seen = str(check["latest_version"])
             if check["status"] == "up_to_date":
@@ -1914,6 +2171,7 @@ def apply_update(
         extracted_root, new_manifest = _safe_extract_tarball(
             archive_path, staging_dir / "unpacked", meta.version, EXPECTED_REPO
         )
+        migrated_plugins = migrated_recipe_plugins(old_manifest, new_manifest)
 
         # 首版不可靠回滚的依赖/运行环境或 schema 变化一律拦截，不原地修改用户 .venv
         if int(new_manifest.get("runtime_version", 1)) != int(old_manifest.get("runtime_version", 1)):
@@ -1980,11 +2238,26 @@ def apply_update(
             root,
             h,
             target_meta=meta,
+            new_manifest=new_manifest,
+            ignore_plugins=migrated_plugins,
             agents_dir=agents_dir,
             macos_version=macos_version,
             python_version=python_version,
             signature_inspector=signature_inspector,
         )
+        if live_blocks and pause_to_update and is_only_active_task_blocked(live_blocks):
+            _pause_and_wait_active_tasks(target_ver=meta.version)
+            live_blocks = run_preflight(
+                root,
+                h,
+                target_meta=meta,
+                new_manifest=new_manifest,
+                ignore_plugins=migrated_plugins,
+                agents_dir=agents_dir,
+                macos_version=macos_version,
+                python_version=python_version,
+                signature_inspector=signature_inspector,
+            )
         if live_blocks:
             blocks = [b.to_dict() for b in live_blocks]
             write_terminal("blocked", code=blocks[0]["code"], message=blocks[0]["message"], blocks=blocks)
@@ -2029,9 +2302,9 @@ def apply_update(
         if post_stop_blocks:
             raise UpdateError("active_task_after_stop", post_stop_blocks[0].message, post_stop_blocks[0].details)
 
-        # 同卷原子替换受管文件
+        # 同卷原子替换受管文件（平滑保留迁出到 recipes/ 的已启用插件）
         swapped = True
-        _swap_managed_files(root, extracted_root, old_manifest, new_manifest, staging_dir)
+        preserved_plugins = _swap_managed_files(root, extracted_root, old_manifest, new_manifest, staging_dir, home=h)
 
         # 仅按需在同卷暂存目录编译、签名并原子替换发生变化的 Swift 二进制
         if bins_to_rebuild:
@@ -2062,22 +2335,31 @@ def apply_update(
         # 全部验收通过后才写成功标记、终态状态并删除恢复日志
         if current_stage not in completed_stages:
             completed_stages.append(current_stage)
+        # 若本次更新由更新器临时暂停了采集，先恢复采集再写终态，保证核心恢复正常采集
+        if paused_by_updater:
+            _resume_updater_pause(h)
+            paused_by_updater = False
         notice = {
             "previous_version": old_version,
             "new_version": meta.version,
             "backup_path": str(backup_dir),
             "rebuilt_binaries": bins_to_rebuild,
+            "preserved_plugins": preserved_plugins,
             "updated_at": datetime.now(timezone.utc).isoformat(),
             "run_id": run_id,
         }
         _atomic_write_json(h / "last-update.json", notice)
+        success_msg = f"已成功从 v{old_version} 更新至 v{meta.version}。"
+        if preserved_plugins:
+            success_msg += f" 已平滑保留已启用插件：{', '.join(preserved_plugins)}。"
         write_terminal(
             "updated",
-            message=f"已成功从 v{old_version} 更新至 v{meta.version}。",
+            message=success_msg,
             backup_path_val=str(backup_dir),
             previous_version=old_version,
             new_version=meta.version,
             rebuilt_binaries=bins_to_rebuild,
+            preserved_plugins=preserved_plugins,
         )
         (h / "state" / "update-journal.json").unlink(missing_ok=True)
 
@@ -2164,6 +2446,8 @@ def apply_update(
             "backup_path": str(backup_dir) if backup_dir else None,
         }
     finally:
+        if paused_by_updater:
+            _resume_updater_pause(h)
         if staging_dir is not None:
             shutil.rmtree(staging_dir, ignore_errors=True)
         lock.release()

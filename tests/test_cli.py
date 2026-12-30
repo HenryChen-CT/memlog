@@ -84,8 +84,8 @@ def test_whitelist_three_states_and_purge(memlog_env, capsys):
 
 def test_source_and_setting_commands(memlog_env):
     from memlog import settings
-    assert main(["source", "slack", "off"]) == 0 and settings.source_enabled("slack") is False
-    assert main(["source", "slack", "on"]) == 0 and settings.source_enabled("slack") is True
+    assert main(["source", "jira", "off"]) == 0 and settings.source_enabled("jira") is False
+    assert main(["source", "jira", "on"]) == 0 and settings.source_enabled("jira") is True
     assert main(["source", "no-such-source", "on"]) == 1
     assert main(["setting", "notifications", "off"]) == 0 and settings.load()["notifications"] is False
     assert main(["setting", "notifications", "maybe"]) == 1

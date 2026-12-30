@@ -89,7 +89,8 @@ def test_doctor_run_checks_succeeds_under_active_write_lock(memlog_env, monkeypa
     # 隔离本机环境检查（launchctl / keychain / ollama / agent config）
     monkeypatch.setattr(doctor, "check_core", lambda: doctor.Check(doctor.OK, "核心进程", "运行中"))
     monkeypatch.setattr(doctor, "check_agents", lambda: [])
-    monkeypatch.setattr(doctor, "check_qq_tools", lambda: [])
+    monkeypatch.setattr(doctor, "check_qq_tools", lambda **kw: [])
+    monkeypatch.setattr(doctor, "check_slack_tools", lambda **kw: [])
     monkeypatch.setattr("memlog.vector.embed", lambda texts, timeout=3: [[1.0, 0.0]])
 
     holder = sqlite3.connect(paths.db_path(), timeout=1)
@@ -103,4 +104,65 @@ def test_doctor_run_checks_succeeds_under_active_write_lock(memlog_env, monkeypa
     finally:
         holder.rollback()
         holder.close()
+
+
+def test_check_slack_tools_missing_and_present(tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "REPO", tmp_path)
+    (tmp_path / "bin").mkdir()
+
+    # 1) 缺 bin/memlog-keychain 且无手工凭据 -> FAIL 并给出精确编译命令；缺 OCR -> WARN + build.sh image_ocr
+    got = {c.name: c for c in doctor.check_slack_tools(env={}, cfg={})}
+    assert got["Slack 钥匙串读取器"].status == doctor.FAIL
+    assert "zsh sensors/build.sh keychain" in got["Slack 钥匙串读取器"].detail
+    assert got["图片文字识别"].status == doctor.WARN
+    assert "zsh sensors/build.sh image_ocr" in got["图片文字识别"].detail
+
+    # 2) 有手工环境变量凭据或 config.toml [slack] 凭据时，缺 memlog-keychain 降级为 WARN
+    got_env = {c.name: c for c in doctor.check_slack_tools(env={"MEMLOG_SLACK_COOKIE": "xoxd-demo"}, cfg={})}
+    assert got_env["Slack 钥匙串读取器"].status == doctor.WARN
+    assert "zsh sensors/build.sh keychain" in got_env["Slack 钥匙串读取器"].detail
+
+    got_tok = {c.name: c for c in doctor.check_slack_tools(env={"MEMLOG_SLACK_TOKENS": "xoxc-demo"}, cfg={})}
+    assert got_tok["Slack 钥匙串读取器"].status == doctor.WARN
+
+    got_cfg = {c.name: c for c in doctor.check_slack_tools(env={}, cfg={"slack": {"cookie": "xoxd-cfg"}})}
+    assert got_cfg["Slack 钥匙串读取器"].status == doctor.WARN
+
+    got_cfg_tok = {c.name: c for c in doctor.check_slack_tools(env={}, cfg={"slack": {"tokens": ["xoxc-cfg"]}})}
+    assert got_cfg_tok["Slack 钥匙串读取器"].status == doctor.WARN
+
+    # 3) 存在但不可执行仍视为缺失
+    kc = tmp_path / "bin" / "memlog-keychain"
+    kc.write_bytes(b"#!/bin/sh\n")
+    kc.chmod(0o644)
+    got_nonexec = {c.name: c for c in doctor.check_slack_tools(env={}, cfg={})}
+    assert got_nonexec["Slack 钥匙串读取器"].status == doctor.FAIL
+
+    # 4) 两个二进制都存在且可执行 -> OK
+    kc.chmod(0o755)
+    ocr = tmp_path / "bin" / "memlog-image-ocr"
+    ocr.write_bytes(b"#!/bin/sh\n")
+    ocr.chmod(0o755)
+    got_ok = {c.name: c for c in doctor.check_slack_tools(env={}, cfg={})}
+    assert got_ok["Slack 钥匙串读取器"].status == doctor.OK
+    assert got_ok["图片文字识别"].status == doctor.OK
+
+
+def test_check_qq_tools_ocr_missing_and_present(tmp_path, monkeypatch):
+    import subprocess as _sp
+    monkeypatch.setattr(doctor, "REPO", tmp_path)
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setattr(doctor.subprocess, "run", lambda *a, **kw: _sp.CompletedProcess(a[0], 0, stdout="", stderr=""))
+
+    got_missing = {c.name: c for c in doctor.check_qq_tools()}
+    assert got_missing["图片文字识别"].status == doctor.WARN
+    assert "zsh sensors/build.sh image_ocr" in got_missing["图片文字识别"].detail
+    assert got_missing["QQ 数据库 key"].status == doctor.OK
+
+    ocr = tmp_path / "bin" / "memlog-image-ocr"
+    ocr.write_bytes(b"#!/bin/sh\n")
+    ocr.chmod(0o755)
+    got_present = {c.name: c for c in doctor.check_qq_tools()}
+    assert got_present["图片文字识别"].status == doctor.OK
+
 

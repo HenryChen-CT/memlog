@@ -1032,3 +1032,323 @@ printf '%s %s' "$TAG" "$VERSION"
     )
     assert bad_inject.returncode != 0
 
+
+def _build_migrated_release_fixture(tmp_path: Path, version: str = "0.6.0", *, migrated_plugins=("slack", "qqdb")):
+    """构造新版发行包：官方清单将指定插件从 plugins/<name>/ 迁到 recipes/<name>/，并移除一个废弃核心模块。"""
+    import gzip
+    import io
+    import tarfile
+
+    src = _make_fake_oss_install(
+        tmp_path / f"src-mig-{version}",
+        version=version,
+        extra_py="VALUE = 'v-migrated'\n",
+        with_manifest=False,
+        with_venv=False,
+    )
+    # 移除 plugins/slack 等迁出插件，改为 recipes/<name>/
+    for pname in migrated_plugins:
+        pdir = src / "plugins" / pname
+        if pdir.exists():
+            import shutil as _sh
+            _sh.rmtree(pdir)
+        rdir = src / "recipes" / pname
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / "recipe.md").write_text(f"# {pname} recipe\n", encoding="utf-8")
+
+    # 收集受管文件（含 recipes/）
+    files: dict[str, str] = {}
+    for p in sorted(src.rglob("*")):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rel = p.relative_to(src)
+        if updater._is_official_managed_path(rel, set()):
+            files[rel.as_posix()] = updater.file_sha256(p)
+
+    manifest = {
+        "format_version": updater.MANIFEST_FORMAT_VERSION,
+        "repo": updater.EXPECTED_REPO,
+        "version": version,
+        "runtime_version": 1,
+        "schema_version": 1,
+        "min_python": "3.12",
+        "min_macos": "14.0",
+        "builtin_plugins": [],
+        "files": files,
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    dist = tmp_path / f"dist-mig-{version}"
+    dist.mkdir(parents=True, exist_ok=True)
+    asset_name = f"memlog-{version}.tar.gz"
+    archive_path = dist / asset_name
+    top_prefix = f"memlog-{version}"
+    with archive_path.open("wb") as raw_f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=0, compresslevel=9) as gz_f:
+            with tarfile.open(fileobj=gz_f, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for rel in sorted(files):
+                    data = (src / rel).read_bytes()
+                    info = tarfile.TarInfo(name=f"{top_prefix}/{rel}")
+                    info.size = len(data)
+                    info.mode = 0o644
+                    tf.addfile(info, io.BytesIO(data))
+                m_info = tarfile.TarInfo(name=f"{top_prefix}/update-manifest.json")
+                m_info.size = len(manifest_bytes)
+                m_info.mode = 0o644
+                tf.addfile(m_info, io.BytesIO(manifest_bytes))
+
+    sha = updater.file_sha256(archive_path)
+    base_url = f"https://github.com/{updater.EXPECTED_REPO}/releases/download/v{version}"
+    meta = {
+        "format_version": updater.MANIFEST_FORMAT_VERSION,
+        "repo": updater.EXPECTED_REPO,
+        "version": version,
+        "min_python": "3.12",
+        "min_macos": "14.0",
+        "runtime_version": 1,
+        "schema_version": 1,
+        "asset_name": asset_name,
+        "sha256": sha,
+        "release_notes_url": f"https://github.com/{updater.EXPECTED_REPO}/releases/tag/v{version}",
+    }
+    release_json = {
+        "tag_name": f"v{version}",
+        "html_url": meta["release_notes_url"],
+        "body": "Migrate L2 plugins to recipes/",
+        "assets": [
+            {"name": "update-meta.json", "browser_download_url": f"{base_url}/update-meta.json"},
+            {"name": "SHA256SUMS.txt", "browser_download_url": f"{base_url}/SHA256SUMS.txt"},
+            {"name": asset_name, "browser_download_url": f"{base_url}/{asset_name}"},
+        ],
+    }
+    url_map = {
+        updater.latest_release_api_url(): json.dumps(release_json).encode("utf-8"),
+        f"{base_url}/update-meta.json": json.dumps(meta).encode("utf-8"),
+        f"{base_url}/SHA256SUMS.txt": f"{sha}  {asset_name}\n".encode("utf-8"),
+    }
+
+    def fake_fetch(url: str, timeout: float = 20.0) -> bytes:
+        updater.validate_trusted_url(url)
+        return url_map[url]
+
+    def fake_dl(url: str, dest: Path, timeout: float = 300.0) -> Path:
+        updater.validate_trusted_url(url)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(archive_path.read_bytes())
+        return dest
+
+    return fake_fetch, fake_dl
+
+
+def test_migrated_recipe_plugin_preserved_with_local_tweaks_and_obsolete_cleaned(tmp_path):
+    """旧清单有 plugins/slack 与 plugins/qqdb、新清单迁到 recipes/：
+    - 已启用的 slack 即使有本地微调也不被 preflight 拦截，升级后完整保留；
+    - 未启用的 qqdb 及普通废弃受管文件仍按原语义清理。"""
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    # 启用 slack，停用 qqdb
+    (home / "settings.json").write_text(
+        json.dumps({"disabled_sources": ["jira", "qqdb"]}), encoding="utf-8"
+    )
+
+    repo = _make_fake_oss_install(tmp_path, version="0.5.0", with_manifest=False)
+    (repo / "plugins" / "qqdb").mkdir(parents=True, exist_ok=True)
+    (repo / "plugins" / "qqdb" / "manifest.toml").write_text('name = "qqdb"\nkind = "poll"\n', encoding="utf-8")
+    (repo / "memlog" / "obsolete_mod.py").write_text("# old module\n", encoding="utf-8")
+
+    mm = _load_script(Path(__file__).resolve().parents[1], "scripts/make-manifest.py", "mm_mig_test")
+    old_manifest = mm.build_manifest(repo, "0.5.0")
+    (repo / "update-manifest.json").write_text(json.dumps(old_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    # 模拟用户的 Agent 曾现场微调过 plugins/slack/
+    (repo / "plugins" / "slack" / "manifest.toml").write_text('name = "slack"\nkind = "poll"\n# user tweak\n', encoding="utf-8")
+    (repo / "plugins" / "slack" / "local_helper.py").write_text("CUSTOM = True\n", encoding="utf-8")
+
+    agents_dir = tmp_path / "LA"
+    _setup_launchd_plists(agents_dir, repo)
+    fake_fetch, fake_dl = _build_migrated_release_fixture(tmp_path, version="0.6.0", migrated_plugins=("slack", "qqdb"))
+
+    sim = SimulatedLaunchd(home)
+    svc = sim.controller(agents_dir)
+    res = updater.apply_update(
+        repo, home, fetcher=fake_fetch, downloader=fake_dl,
+        service_controller=svc, binary_builder=_fake_builder([]),
+        agents_dir=agents_dir, macos_version="15.0", python_version="3.12.5",
+        signature_inspector=_fake_adhoc_sig,
+    )
+    assert res["status"] == "updated"
+    assert res["new_version"] == "0.6.0"
+    assert res["preserved_plugins"] == ["slack"]
+    # 已启用的 slack 完整保留（含用户微调与本地新增文件）
+    assert "# user tweak" in (repo / "plugins" / "slack" / "manifest.toml").read_text(encoding="utf-8")
+    assert (repo / "plugins" / "slack" / "local_helper.py").is_file()
+    # 新清单里的 recipes/ 已写入
+    assert (repo / "recipes" / "slack" / "recipe.md").is_file()
+    # 未启用的 qqdb 与普通废弃受管文件已清理
+    assert not (repo / "plugins" / "qqdb").exists()
+    assert not (repo / "memlog" / "obsolete_mod.py").exists()
+
+
+def test_pause_to_update_waits_updates_and_auto_resumes_on_success_and_rollback(tmp_path, memlog_env, monkeypatch, capsys):
+    """覆盖「暂停采集并更新」全场景：
+    1) 原本未暂停 + 活跃采集：确认暂停后等待在途结束、升级成功并自动恢复；
+    2) 更新失败自动回滚：同样自动恢复临时暂停；
+    3) 原本已手动暂停：更新完保持用户手动暂停，不误恢复；
+    4) 同时存在硬拦截（本地改动）：绝不绕过硬拦截，也不写入暂停。"""
+    home, _vault = memlog_env
+    home.mkdir(parents=True, exist_ok=True)
+    rdir = home / "state" / "refresh"
+    rdir.mkdir(parents=True, exist_ok=True)
+
+    # 1) 原本未暂停 + 正在采集 -> pause_to_update 暂停、等待、更新成功并自动恢复
+    repo = _make_fake_oss_install(tmp_path / "case1", version="0.2.0")
+    agents_dir = tmp_path / "LA1"
+    _setup_launchd_plists(agents_dir, repo)
+    _rel, ff, fd = _build_release_fixture(tmp_path / "rel1", version="0.3.0")
+
+    sim = SimulatedLaunchd(home)
+    svc = sim.controller(agents_dir)
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+    seen_pause_during_wait = []
+    sleeps = {"n": 0}
+
+    def fake_sleep(_dt: float) -> None:
+        sleeps["n"] += 1
+        pfile = home / "state" / "pause.json"
+        if pfile.is_file():
+            seen_pause_during_wait.append(json.loads(pfile.read_text(encoding="utf-8")))
+        if sleeps["n"] >= 2:
+            # 模拟在途采集结束
+            (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    res_ok = updater.apply_update(
+        repo, home, fetcher=ff, downloader=fd, service_controller=svc,
+        binary_builder=_fake_builder([]), agents_dir=agents_dir,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=10.0, sleep_fn=fake_sleep,
+    )
+    assert res_ok["status"] == "updated" and res_ok["new_version"] == "0.3.0"
+    assert seen_pause_during_wait and seen_pause_during_wait[0].get("by") == "updater"
+    assert not (home / "state" / "pause.json").exists()
+
+    # 2) 更新失败并回滚 -> 同样自动恢复临时暂停
+    repo2 = _make_fake_oss_install(tmp_path / "case2", version="0.2.0")
+    agents_dir2 = tmp_path / "LA2"
+    _setup_launchd_plists(agents_dir2, repo2)
+    sim2 = SimulatedLaunchd(home, menubar_runs_on_bootstrap=False)
+    orig_run2 = sim2.run
+
+    def restore_old_mb(args, timeout):
+        if args[0] == "bootstrap" and "menubar" in args[2] and updater.read_local_version(repo2) == "0.2.0":
+            sim2.menubar_runs_on_bootstrap = True
+        return orig_run2(args, timeout)
+
+    sim2.run = restore_old_mb
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+    sleeps2 = {"n": 0}
+
+    def fake_sleep2(_dt: float) -> None:
+        sleeps2["n"] += 1
+        if sleeps2["n"] >= 1:
+            (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    res_rb = updater.apply_update(
+        repo2, home, fetcher=ff, downloader=fd, service_controller=sim2.controller(agents_dir2),
+        binary_builder=_fake_builder([]), agents_dir=agents_dir2,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=10.0, sleep_fn=fake_sleep2,
+    )
+    assert res_rb["status"] == "failed" and res_rb["rolled_back"] is True
+    assert not (home / "state" / "pause.json").exists()
+
+    # 3) 更新前用户已手动暂停 -> 更新完成后保持用户原有的暂停状态不误恢复
+    repo3 = _make_fake_oss_install(tmp_path / "case3", version="0.2.0")
+    agents_dir3 = tmp_path / "LA3"
+    _setup_launchd_plists(agents_dir3, repo3)
+    sim3 = SimulatedLaunchd(home)
+    manual_pause = {"since": "2026-12-30T00:00:00+00:00", "until": None}
+    (home / "state" / "pause.json").write_text(json.dumps(manual_pause), encoding="utf-8")
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+    sleeps3 = {"n": 0}
+
+    def fake_sleep3(_dt: float) -> None:
+        sleeps3["n"] += 1
+        if sleeps3["n"] >= 1:
+            (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    res_keep = updater.apply_update(
+        repo3, home, fetcher=ff, downloader=fd, service_controller=sim3.controller(agents_dir3),
+        binary_builder=_fake_builder([]), agents_dir=agents_dir3,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=10.0, sleep_fn=fake_sleep3,
+    )
+    assert res_keep["status"] == "updated"
+    assert json.loads((home / "state" / "pause.json").read_text(encoding="utf-8")) == manual_pause
+    (home / "state" / "pause.json").unlink()
+
+    # 4) 同时存在其他硬拦截（核心文件本地改动）-> 不绕过硬拦截，也不写入暂停
+    repo4 = _make_fake_oss_install(tmp_path / "case4", version="0.2.0")
+    agents_dir4 = tmp_path / "LA4"
+    _setup_launchd_plists(agents_dir4, repo4)
+    (repo4 / "memlog" / "__init__.py").write_text("# local hack\n", encoding="utf-8")
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+    res_hard = updater.apply_update(
+        repo4, home, fetcher=ff, downloader=fd, agents_dir=agents_dir4,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=5.0,
+    )
+    assert res_hard["status"] == "blocked"
+    assert any(b["code"] == "local_modifications" for b in res_hard["blocks"])
+    assert not (home / "state" / "pause.json").exists()
+
+    # 5) 等待超时 -> 报错 pause_wait_timeout 且自动恢复采集
+    repo5 = _make_fake_oss_install(tmp_path / "case5", version="0.2.0")
+    agents_dir5 = tmp_path / "LA5"
+    _setup_launchd_plists(agents_dir5, repo5)
+    now_t = {"v": 0.0}
+
+    def fake_mono() -> float:
+        now_t["v"] += 1.0
+        return now_t["v"]
+
+    res_to = updater.apply_update(
+        repo5, home, fetcher=ff, downloader=fd, agents_dir=agents_dir5,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=2.0, sleep_fn=lambda _s: None, mono_fn=fake_mono,
+    )
+    assert res_to["status"] == "failed" and res_to["code"] == "pause_wait_timeout"
+    assert not (home / "state" / "pause.json").exists()
+
+    # 5b) 上次更新器意外中断遗留的临时暂停（by=="updater"）-> 本次重跑接管并在结束后自动恢复
+    repo5b = _make_fake_oss_install(tmp_path / "case5b", version="0.2.0")
+    agents_dir5b = tmp_path / "LA5b"
+    _setup_launchd_plists(agents_dir5b, repo5b)
+    sim5b = SimulatedLaunchd(home)
+    updater._start_updater_pause(home)
+    (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": ["slack"], "pid": os.getpid(), "housekeeping": False}))
+    sleeps5b = {"n": 0}
+
+    def fake_sleep5b(_dt: float) -> None:
+        sleeps5b["n"] += 1
+        if sleeps5b["n"] >= 1:
+            (rdir / "core.heartbeat").write_text(json.dumps({"at": time.time(), "running": [], "pid": os.getpid(), "housekeeping": False}))
+
+    res_takeover = updater.apply_update(
+        repo5b, home, fetcher=ff, downloader=fd, service_controller=sim5b.controller(agents_dir5b),
+        binary_builder=_fake_builder([]), agents_dir=agents_dir5b,
+        macos_version="15.0", python_version="3.12.5", signature_inspector=_fake_adhoc_sig,
+        pause_to_update=True, pause_wait_timeout=10.0, sleep_fn=fake_sleep5b,
+    )
+    assert res_takeover["status"] == "updated"
+    assert not (home / "state" / "pause.json").exists()
+
+    # 6) CLI --pause-to-update 参数透传 + 菜单栏契约检查
+    captured_kw = {}
+    monkeypatch.setattr(updater, "apply_update", lambda **kw: captured_kw.update(kw) or {"status": "up_to_date", "message": "ok"})
+    assert cli_main(["update", "apply", "--pause-to-update", "--json"]) == 0
+    assert captured_kw.get("pause_to_update") is True
+    capsys.readouterr()
+
+    mb_src = (Path(__file__).resolve().parents[1] / "sensors" / "menubar.swift").read_text(encoding="utf-8")
+    assert "暂停采集并更新" in mb_src and "--pause-to-update" in mb_src
+
+

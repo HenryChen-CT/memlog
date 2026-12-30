@@ -26,7 +26,15 @@ from memlog.store import Store
 from memlog.wake import WakeWatch
 from memlog.whitelist import Whitelist
 
-SLACK_DIR = Path(__file__).resolve().parents[1] / "plugins" / "slack"
+_REPO = Path(__file__).resolve().parents[1]
+
+
+def _plugin_or_recipe(name: str) -> Path:
+    p = _REPO / "plugins" / name
+    return p if (p / "manifest.toml").is_file() else _REPO / "recipes" / name
+
+
+SLACK_DIR = _plugin_or_recipe("slack")
 spec = importlib.util.spec_from_file_location("slack_plugin_probe_e2e", SLACK_DIR / "plugin.py")
 sp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sp)
@@ -64,8 +72,8 @@ def _skip_adopt(monkeypatch):
 
 def test_periodic_probe_default_off_and_only_slack_opts_in():
     slack_m = load_manifest(SLACK_DIR)
-    qqdb_m = load_manifest(Path(__file__).resolve().parents[1] / "plugins" / "qqdb")
-    jira_m = load_manifest(Path(__file__).resolve().parents[1] / "plugins" / "jira")
+    qqdb_m = load_manifest(_plugin_or_recipe("qqdb"))
+    jira_m = load_manifest(_REPO / "plugins" / "jira")
 
     s_spec = adaptive.probe_spec_for(slack_m)
     assert s_spec is not None and s_spec.enabled is True

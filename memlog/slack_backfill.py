@@ -20,8 +20,16 @@ from memlog.store import Store, open_readonly
 IMG_MARK_RE = re.compile(r"\[图片(?: ×(\d+))?\]")
 
 
+def _resolve_slack_dir() -> Path:
+    """优先使用用户已安装到 plugins/slack 的版本，未安装时退回 recipes/slack 蓝图目录。"""
+    installed = paths.REPO / "plugins" / "slack"
+    if (installed / "plugin.py").is_file():
+        return installed
+    return paths.REPO / "recipes" / "slack"
+
+
 def _load_slack_modules():
-    slack_dir = paths.REPO / "plugins" / "slack"
+    slack_dir = _resolve_slack_dir()
     if str(slack_dir) not in sys.path:
         sys.path.insert(0, str(slack_dir))
     plugin_spec = importlib.util.spec_from_file_location("_memlog_slack_plugin", slack_dir / "plugin.py")

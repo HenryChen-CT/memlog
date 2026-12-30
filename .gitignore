@@ -6,3 +6,11 @@ out/
 bin/
 .pytest_cache/
 .DS_Store
+
+# L2 / 用户自定义插件装在 plugins/ 下，不纳入 git 跟踪（保留 L1 内置插件）
+plugins/*/
+!plugins/claude-session/
+!plugins/cursor-session/
+!plugins/copilot-session/
+!plugins/jira/
+!plugins/murmur/

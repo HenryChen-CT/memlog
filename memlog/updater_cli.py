@@ -43,7 +43,26 @@ def run_update_cli(args) -> int:
         return 0 if res.get("status") in ("up_to_date", "available") else 1
 
     if action == "apply":
-        res = git_update.apply() if git_update.applies() else updater.apply_update()
+        pause_to_update = bool(getattr(args, "pause_to_update", False))
+        if git_update.applies():
+            res = git_update.apply()
+        else:
+            res = updater.apply_update(pause_to_update=pause_to_update)
+            if (
+                not pause_to_update
+                and not as_json
+                and res.get("status") == "blocked"
+                and updater.is_only_active_task_blocked(res.get("blocks") or [])
+                and sys.stdin.isatty()
+            ):
+                print("⚠️  后台当前有活跃采集/整理任务，已暂时拦截更新：")
+                _print_blocks(res.get("blocks") or [])
+                try:
+                    ans = input("是否临时暂停新采集、等待当前任务结束后继续更新（完成后自动恢复）？[y/N] ").strip().lower()
+                except EOFError:
+                    ans = ""
+                if ans in ("y", "yes"):
+                    res = updater.apply_update(pause_to_update=True)
         if as_json:
             print(json.dumps(res, ensure_ascii=False))
         else:
@@ -51,6 +70,8 @@ def run_update_cli(args) -> int:
             if st == "updated":
                 print(f"✅ 已更新：v{res['previous_version']} → v{res['new_version']}")
                 print(f"   {'数据库备份' if res.get('previous_commit') else '旧版备份'}：{res['backup_path']}")
+                if res.get("preserved_plugins"):
+                    print(f"   已平滑保留已启用插件：{', '.join(res['preserved_plugins'])}")
                 if res.get("restart_needed"):
                     print("   核心是在前台运行的，请重启 memlog run 才会用上新版")
             elif st == "up_to_date":
@@ -59,6 +80,9 @@ def run_update_cli(args) -> int:
                 print("⚠️  已拦截更新（未修改任何文件）：")
                 if res.get("blocks"):
                     _print_blocks(res["blocks"])
+                    if updater.is_only_active_task_blocked(res["blocks"]):
+                        cli = r".venv\Scripts\memlog" if sys.platform == "win32" else ".venv/bin/memlog"
+                        print(f"   提示：可运行 `{cli} update apply --pause-to-update` 自动暂停采集并在更新后恢复。")
                 elif res.get("message"):
                     print(f"❌ {res['message']}")
             else:

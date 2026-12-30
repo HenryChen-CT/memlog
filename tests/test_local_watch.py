@@ -27,7 +27,10 @@ from memlog.store import Store
 from memlog.wake import WakeWatch
 from memlog.whitelist import Whitelist
 
-QQDB_DIR = Path(__file__).resolve().parents[1] / "plugins" / "qqdb"
+_REPO = Path(__file__).resolve().parents[1]
+QQDB_DIR = _REPO / "plugins" / "qqdb"
+if not (QQDB_DIR / "plugin.py").is_file():
+    QQDB_DIR = _REPO / "recipes" / "qqdb"
 if str(QQDB_DIR) not in sys.path:
     sys.path.insert(0, str(QQDB_DIR))
 

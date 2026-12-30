@@ -88,8 +88,8 @@
 你的 Agent 会自动完成以下工作（流程图见 [docs/diagrams/install.svg](docs/diagrams/install.svg)）：
 
 - **自动下载与安装**：按系统获取最新官方 Release（macOS，支持一键升级）或 `git clone`（Windows），完成依赖安装、后台服务与 MCP / Hook 接线（不手改 Agent 配置文件）。
-- **默认配好语义检索 + 插件按需选择**：默认检查并安装 Ollama + `bge-m3` 本地向量模型；默认仅开启本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`），再列出当前平台可选插件（macOS：Slack / Jira / Murmur / QQ；Windows：Slack / Jira）让你勾选。
-- **遇错主动排障，只在该你操作时停下**：安装或配置插件碰到报错、凭据、路径或权限问题时，Agent 会主动查状态、读日志并协助修复；只有在系统授权弹窗、登录/退出桌面端、填写 token 或勾选白名单等需要你本人操作时才会停下来指引。
+- **默认配好语义检索 + 两层插件按需启用**：默认检查并安装 Ollama + `bge-m3` 本地向量模型；默认仅开启 L1 内置本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`），再列出当前平台可选插件——L1 内置（`jira`、`murmur`）与 L2 社区蓝图（`recipes/` 下的 `slack`、`qqdb`、`markdown-notes` 等）——让你勾选；选中 L2 蓝图后，Agent 会按 `recipes/<name>/RECIPE.md` 适配安装到 `plugins/<name>/`（受 `.gitignore` 与更新器保护，升级核心不覆盖）。
+- **遇错主动排障，只在该你操作时停下**：安装或配置插件碰到报错、缺二进制（如 macOS 缺 `bin/memlog-keychain`）、凭据、路径或权限问题时，Agent 会主动查 `memlog doctor`、读日志并协助修复；只有在系统授权弹窗、登录/退出桌面端、填写 token 或勾选白名单等需要你本人操作时才会停下来指引。
 
 <details>
 <summary>手动安装（macOS / Windows）</summary>
@@ -99,7 +99,7 @@
 从 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 下载最新发行包并校验 `SHA256SUMS.txt`，解压到**新的独立目录**（切勿覆盖已有目录）：
 
 ```bash
-VERSION=0.5.0
+VERSION=0.6.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生菜单栏
@@ -148,7 +148,7 @@ winget install Ollama.Ollama; ollama pull bge-m3  # 默认本地向量模型（�
 
 | 层次 | 已交付（开箱可用） | 可基于 memlog 构建的上层应用 |
 |---|---|---|
-| **数据源（输入）** | 默认开启 `claude-session`、`cursor-session`、`copilot-session`；按需开启 `slack`、`jira`（近 30 天）、`murmur`（会议录音）、`qqdb`（可选、风险自负）。 | 用插件协议接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
+| **数据源（输入）** | **L1 内置核心（`plugins/`）**：默认开启 `claude-session`、`cursor-session`、`copilot-session`，按需开启 `jira`（近 30 天）、`murmur`（会议录音）；<br>**L2 社区蓝图（`recipes/`）**：`slack`、`qqdb`（可选、风险自负）、`markdown-notes` 等，由你的 Agent 按本机环境装到 `plugins/` 并排障。 | 用插件协议或社区蓝图接入邮件、Obsidian/Notion 笔记、Linear、内部 IM 或客服系统。 |
 | **记忆核心** | 本机 SQLite 存储、逐会话白名单、关键词 + 可选本地语义混合检索、定时轮询与自适应局部刷新、休息时间降频、macOS 原生菜单栏、跨平台本地 Web UI（`memlog ui`）与一键更新。 | — |
 | **消费接口（输出）** | stdio **MCP 服务**、提到票号自动注入上下文的 **Prompt Hook**、只读结构化 **JSON CLI**。 | 每日/每周工作复盘、跨渠道未读与待回复分诊台、会议转写术语纠错（如 Murmur 调用 `memlog glossary`）、自定义个人助手或桌面 UI。 |
 
@@ -166,12 +166,19 @@ winget install Ollama.Ollama; ollama pull bge-m3  # 默认本地向量模型（�
   </picture>
 </p>
 
-每个数据源都遵循同一套插件契约——不改核心代码即可接入新来源：
+每个数据源都遵循同一套插件契约——不改核心代码即可接入新来源，采用**两层插件结构**：
+
+- **L1 内置核心（`plugins/`）**：`claude-session`、`cursor-session`、`copilot-session`、`jira`、`murmur`。接口稳定、开箱即用、随核心一起更新。
+- **L2 社区蓝图（`recipes/`）**：`slack`、`qqdb`、`markdown-notes` 等强环境或长尾来源。蓝图分享接入思路、参考代码、避坑清单与验收标准，由你的 Agent 按本机环境装到 `plugins/<name>/` 并负责排障（受 `.gitignore` 与更新器保护，核心升级自动保留，不覆盖）。
 
 ```text
-plugins/<source-name>/
-├── manifest.toml   # 声明名称、轮询间隔、白名单策略与可选自适应能力
-└── plugin.py       # 任意可执行脚本，向 stdout 输出 JSON 行
+plugins/<source-name>/       # L1 内置插件 + Agent 从 recipes/ 装入的本机插件
+├── manifest.toml            # 声明名称、轮询间隔、白名单策略与可选自适应能力
+└── plugin.py                # 任意可执行脚本，向 stdout 输出 JSON 行
+
+recipes/<recipe-name>/       # L2 社区蓝图（供 Agent 按本机环境安装适配）
+├── RECIPE.md                # 接入思路、前置条件、避坑清单与验收标准
+└── ...                      # 脱敏参考代码（manifest.toml / plugin.py 等）
 ```
 
 - **插件作者权威指南**：[`docs/plugin-author-guide.md`](docs/plugin-author-guide.md)
@@ -180,11 +187,15 @@ plugins/<source-name>/
 
 ### 一句话让 Agent 帮你接入新数据源
 
-不用从零手写协议。直接打开你的编程 Agent，复制下面这句话发给它：
+不用从零手写协议。直接打开你的编程 Agent，复制下面这句话发给它（既可按已有 `recipes/` 蓝图安装，也可从零写新插件）：
 
 ```text
 请在本机已安装的 memlog 目录中（仓库地址：https://github.com/HenryChen-CT/memlog），读一下 docs/skills/memlog-plugin-author/SKILL.md 和 docs/plugin-author-guide.md，帮我写一个 memlog 插件接入 <你的数据源>，并按验收勾选表完成隔离测试。
 ```
+
+### 贡献蓝图 PR
+
+不需要写跨全平台的万能插件。如果你在自己电脑上跑通了一个新数据源，把个人路径、真实人名/频道/票号和凭据脱敏后，提一份 `recipes/<name>/RECIPE.md`（附参考代码、避坑清单和验收命令）的 PR，就能让其他用户的 Agent 直接按各自环境装起来。
 
 ---
 

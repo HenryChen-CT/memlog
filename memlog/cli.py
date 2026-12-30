@@ -301,6 +301,7 @@ def main(argv=None) -> int:
     up.add_argument("action", nargs="?", default="check", choices=["check", "apply", "rollback", "notice"])
     up.add_argument("--backup", help="rollback：指定备份目录路径（默认最近一份）")
     up.add_argument("--dismiss", action="store_true", help="notice：关闭已读的更新完成提示")
+    up.add_argument("--pause-to-update", action="store_true", help="apply：遇到活跃采集时临时暂停新采集、等在途任务结束后更新并自动恢复")
     up.add_argument("--json", action="store_true", help="以 JSON 输出结构化结果")
     args = p.parse_args(argv)
 

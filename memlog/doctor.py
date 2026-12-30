@@ -4,6 +4,7 @@
 这里每项给一个结论：✅ 正常 / ⚠️ 要留意 / ❌ 坏了，并说明怎么处理。只读，不改任何东西。
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -141,10 +142,70 @@ def check_whitelist(manifests=None) -> list[Check]:
     return out
 
 
-def check_qq_tools() -> list[Check]:
+def _bin_executable(path: Path) -> bool:
+    return path.is_file() and bool(path.stat().st_mode & 0o111)
+
+
+def _has_manual_slack_creds(env: dict[str, str] | None = None, cfg: dict | None = None) -> bool:
+    env_map = os.environ if env is None else env
+    if (env_map.get("MEMLOG_SLACK_COOKIE") or "").strip():
+        return True
+    if (env_map.get("MEMLOG_SLACK_TOKENS") or env_map.get("MEMLOG_SLACK_TOKEN") or "").strip():
+        return True
+    if cfg is None:
+        try:
+            from memlog import config
+            cfg = config.load()
+        except Exception:
+            cfg = {}
+    slack_cfg = (cfg or {}).get("slack") or {}
+    if not isinstance(slack_cfg, dict):
+        return False
+    if str(slack_cfg.get("cookie") or "").strip():
+        return True
+    tokens = slack_cfg.get("tokens")
+    if isinstance(tokens, list) and any(str(t).strip() for t in tokens):
+        return True
+    if isinstance(tokens, str) and tokens.strip():
+        return True
+    return False
+
+
+def check_image_ocr(sources: list[str] | None = None) -> Check:
     ocr = REPO / "bin" / "memlog-image-ocr"
-    out = [Check(OK, "图片文字识别", "bin/memlog-image-ocr 可用") if ocr.is_file() and ocr.stat().st_mode & 0o111
-           else Check(WARN, "图片文字识别", "缺 bin/memlog-image-ocr，QQ 图片只记 [图片]：sensors/build.sh image_ocr")]
+    if _bin_executable(ocr):
+        return Check(OK, "图片文字识别", "bin/memlog-image-ocr 可用")
+    labels = []
+    for src in (sources or ["qq"]):
+        if src in ("qq", "qqdb") and "QQ" not in labels:
+            labels.append("QQ")
+        elif src == "slack" and "Slack" not in labels:
+            labels.append("Slack")
+    who = " / ".join(labels) if labels else "QQ"
+    return Check(WARN, "图片文字识别",
+                 f"缺 bin/memlog-image-ocr，{who} 图片只记 [图片]：运行 zsh sensors/build.sh image_ocr")
+
+
+def check_slack_tools(*, env: dict[str, str] | None = None, cfg: dict | None = None,
+                      include_ocr: bool = True) -> list[Check]:
+    kc = REPO / "bin" / "memlog-keychain"
+    if _bin_executable(kc):
+        out = [Check(OK, "Slack 钥匙串读取器", "bin/memlog-keychain 可用")]
+    elif _has_manual_slack_creds(env=env, cfg=cfg):
+        out = [Check(WARN, "Slack 钥匙串读取器",
+                     "缺 bin/memlog-keychain（已配置手工 Slack 凭据，不影响当前采集；"
+                     "如需自动读取桌面端登录态，运行 zsh sensors/build.sh keychain）")]
+    else:
+        out = [Check(FAIL, "Slack 钥匙串读取器",
+                     "缺 bin/memlog-keychain 且未配置手工 Slack 凭据，无法自动读取桌面端 cookie："
+                     "运行 zsh sensors/build.sh keychain")]
+    if include_ocr:
+        out.append(check_image_ocr(["slack"]))
+    return out
+
+
+def check_qq_tools(*, include_ocr: bool = True, ocr_sources: list[str] | None = None) -> list[Check]:
+    out = [check_image_ocr(ocr_sources or ["qq"])] if include_ocr else []
     r = subprocess.run(["security", "find-generic-password", "-s", "memlog-qq-db-key", "-a", "qq"],
                        capture_output=True, text=True)     # 不带 -w，不会输出 key 本身
     out.append(Check(OK, "QQ 数据库 key", "钥匙串里有") if r.returncode == 0 else
@@ -204,9 +265,15 @@ def run_checks() -> list[Check]:
         checks += check_sources(store, manifests)
         checks += check_agents()
         checks += check_whitelist(manifests)
-        if (sys.platform == "darwin"
-                and any(m.name in ("qq", "qqdb") and settings.source_enabled(m.name) for m in manifests)):   # 没打开 QQ 或非 macOS 就不查
-            checks += check_qq_tools()
+        if sys.platform == "darwin":
+            enabled_names = {m.name for m in manifests if settings.source_enabled(m.name)}
+            qq_on = bool(enabled_names & {"qq", "qqdb"})
+            slack_on = "slack" in enabled_names
+            if slack_on:
+                checks += check_slack_tools(include_ocr=not qq_on)
+            if qq_on:
+                ocr_sources = ["qq", "slack"] if slack_on else ["qq"]
+                checks += check_qq_tools(ocr_sources=ocr_sources)
         checks += check_vectors(store)
         checks.append(check_people(store))
         checks.append(check_disk())

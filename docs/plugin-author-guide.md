@@ -4,7 +4,11 @@
 - **版本适用与兼容基线**：
   - **`v0.2.0` / `v0.2.x`（已发布基线）**：核心插件协议、白名单三档、游标、分块续采（`exit 75`）、快速轮（`MEMLOG_QUICK=1`）、休眠感知与 OSS 更新器保护。
   - **`v0.3.0`（待发布扩展）**：自适应调度第一阶段——休息时间降频（`quiet_interval` / `quiet_hours_*`）、变化提示（`hint`）、局部轮（`capabilities = ["partial_refresh"]` + `MEMLOG_RUN_MODE=partial` + `MEMLOG_TARGETS`）、`[adaptive]` 策略参数与熔断兜底。文中所有 `v0.3.0` 能力均已明确标注，**旧插件零改动即可兼容**。
-- **适用对象**：希望为 memlog 编写第三方数据源插件的开发者，以及在项目中协助实现插件的编程 Agent
+- **适用对象**：希望按 `recipes/` 蓝图安装适配、排查插件故障，或从零编写新插件并贡献脱敏蓝图的开发者与编程 Agent
+- **两层插件结构索引**：
+  - **L1 内置核心（`plugins/`）**：`claude-session`、`cursor-session`、`copilot-session`、`jira`、`murmur`，接口稳定、开箱即用、随核心更新（切勿直接修改内置目录）。
+  - **L2 社区蓝图（`recipes/`）**：`slack`、`qqdb`、`markdown-notes` 等强环境或长尾数据源蓝图（含 `RECIPE.md` 与参考代码），由用户 Agent 按本机环境装到 `plugins/<name>/` 并排障（受 `.gitignore` 与更新器保护，核心升级自动保留）。
+  - **Agent 实操工作流 Skill**：[`docs/skills/memlog-plugin-author/SKILL.md`](skills/memlog-plugin-author/SKILL.md)（含「按蓝图安装适配」「已装插件排障自愈」「从零开发与贡献脱敏蓝图」3 种模式）。
 
 ---
 
@@ -445,8 +449,11 @@ require_cursor = true   # 默认 true：冷启动尚无游标时不触发探测
   - **`v0.2.x` 旧插件运行在 `v0.3.0` 核心上**：无需任何修改。未声明 `capabilities = ["partial_refresh"]` 时，核心照常按完整轮调度，并在收到提示时安全跳过（`unsupported_partial`）；旧插件可忽略新增的 `MEMLOG_PROTOCOL_VERSION` / `MEMLOG_RUN_MODE` / `MEMLOG_QUIET_HOURS` 等环境变量。
   - **带 `v0.3.0` 可选字段的新插件运行在 `v0.2.x` 核心上**：`v0.2.x` 的 `load_manifest()` 会忽略未知键（`quiet_interval`、`capabilities`、`[adaptive]`）；插件代码只要将缺失的 `MEMLOG_RUN_MODE` 默认按 `"full"`（或看 `MEMLOG_QUICK=1`）处理，即可无缝兼容已发布的 `v0.2.x` 核心。
 - **游标向前兼容**：建议在游标对象中带上 `"version": 1` 字段，升级插件时若遇到旧格式游标能安全迁移或降级，避免崩溃或重复全量拉取。
-- **参考内置实现**：
-  - 本地数据库增量 + 删除撤回 + 统一单元：`plugins/murmur/`
-  - 联网 API + 限流 + 分块 `exit 75` + `MEMLOG_QUICK` + `context_of`：`plugins/slack/`
-  - 项目级单元 + `identity` + `meta` + `retention_days`：`plugins/jira/`
-  - 本地文件偏移增量：`plugins/claude-session/`
+- **参考实现（L1 内置 + L2 社区蓝图）**：
+  - 本地数据库增量 + 删除撤回 + 统一单元：`plugins/murmur/`（L1 内置）
+  - 项目级单元 + `identity` + `meta` + `retention_days`：`plugins/jira/`（L1 内置）
+  - 本地文件偏移增量：`plugins/claude-session/`（L1 内置）
+  - 联网 API + 限流 + 分块 `exit 75` + `MEMLOG_QUICK` + `context_of`：`recipes/slack/`（L2 社区蓝图）
+  - 本地加密库 + `[adaptive.watch]` WAL 监听：`recipes/qqdb/`（L2 社区蓝图）
+  - 轻量本地 Markdown 笔记采集：`recipes/markdown-notes/`（L2 社区蓝图）
+- **贡献新蓝图到 `recipes/`**：不必写跨全平台的万能插件。只要把跑通的插件脱敏（去掉真实人名、频道、工作区 ID、本机路径与凭据），整理成 `recipes/<name>/RECIPE.md`（写清适用平台、接入思路、参考代码、避坑清单与 `once` / `doctor` 验收步骤）提交 PR，就能让其他用户的 Agent 直接按本机环境安装适配。

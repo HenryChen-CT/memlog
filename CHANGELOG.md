@@ -2,6 +2,20 @@
 
 按日期倒序记录面向使用者的主要变动、跨仓库联动关系与升级方式。
 
+## 0.6.0（2026-12-30）
+
+- **插件两层架构改造（L1 内置核心 + L2 社区蓝图）**：
+  - **L1 内置核心（`plugins/`）**：保留接口稳定、开箱即用的内置来源（`claude-session`、`cursor-session`、`copilot-session`、`jira`、`murmur`），随核心一起更新；
+  - **L2 社区蓝图（`recipes/`）**：将强环境或长尾来源（`slack`、`qqdb`、`markdown-notes` 等）沉淀为带 `RECIPE.md` 与参考代码的社区蓝图，由用户的编程 Agent 按本机环境安装适配到 `plugins/<name>/` 并负责排障（受 `.gitignore` 与更新器保护）；
+  - **`memlog doctor` 精准提示**：对缺失的本机辅助二进制（如 macOS 缺少 `bin/memlog-keychain`、`bin/memlog-image-ocr`）给出明确编译修复命令，并在已配置手工 Slack 凭据时不误报失败；
+  - **更新器平滑保留迁出插件**：官方更新器自动识别并保留用户已启用且已安装的 L2 插件目录（含本地微调），不再被核心更新覆盖或拦截；
+  - **暂停采集并更新（`--pause-to-update`）**：当更新仅被后台活跃采集/整理任务拦截时，支持在菜单栏更新面板一键点击「暂停采集并更新」或通过 `memlog update apply --pause-to-update` 临时暂停新采集、等待在途任务结束后继续更新，无论成功、超时还是失败回滚均自动恢复采集（且绝不误解除用户原本手动设置的暂停）；
+  - **文档与 Skill 同步升级**：升级 `docs/skills/memlog-plugin-author/SKILL.md`（支持按蓝图安装、故障自愈、从零开发与贡献脱敏蓝图 3 种模式）及中英文文档。
+
+> **升级提示（请留意）**：
+> - **macOS 官方发行包一键升级用户**：已启用的 `plugins/slack/`、`plugins/qqdb/` 会**自动保留不断采**，无需手动迁移。
+> - **Windows `git pull` 用户**：拉取本次切换提交后，只需**一次性**将 `recipes/slack/` 拷回 `plugins/slack/`（或让你的 Agent 按 `recipes/slack/RECIPE.md` 装回）；之后 `.gitignore` 会永久忽略 `plugins/slack/`，后续 `git pull` 不再受影响。
+
 ## 0.5.0（2026-12-30）
 
 - **查询性能与内存优化**：

@@ -35,6 +35,8 @@ def _backup(store) -> str:
 def _cleanup_slack_images(now: datetime) -> dict[str, int]:
     mod_path = paths.REPO / "plugins" / "slack" / "images.py"
     if not mod_path.is_file():
+        mod_path = paths.REPO / "recipes" / "slack" / "images.py"
+    if not mod_path.is_file():
         return {"deleted_files": 0, "freed_bytes": 0}
     spec = importlib.util.spec_from_file_location("_memlog_slack_images", mod_path)
     if spec is None or spec.loader is None:

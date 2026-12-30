@@ -116,21 +116,21 @@ def test_sources_list_and_toggle(ui_server):
     code, data, _ = _req(f"{base}/api/sources")
     assert code == 200
     names = {s["name"] for s in data["sources"]}
-    assert "slack" in names
+    assert "jira" in names
 
-    # 停用 slack
+    # 停用 jira
     code, data, _ = _req(f"{base}/api/sources", method="POST",
-                         body={"name": "slack", "enabled": False},
+                         body={"name": "jira", "enabled": False},
                          headers={"X-Memlog-Token": token})
     assert code == 200 and data["ok"] is True
-    assert settings.source_enabled("slack") is False
+    assert settings.source_enabled("jira") is False
 
-    # 重新启用 slack
+    # 重新启用 jira
     code, data, _ = _req(f"{base}/api/sources", method="POST",
-                         body={"name": "slack", "enabled": True},
+                         body={"name": "jira", "enabled": True},
                          headers={"X-Memlog-Token": token})
     assert code == 200 and data["ok"] is True
-    assert settings.source_enabled("slack") is True
+    assert settings.source_enabled("jira") is True
 
     # 未知来源 -> 404
     code, _, _ = _req(f"{base}/api/sources", method="POST",
@@ -307,9 +307,9 @@ def test_search_and_context_db_error_returns_503(ui_server, monkeypatch):
 def test_refresh_endpoint_requests_poll_sources(ui_server):
     base, token = ui_server
     code, data, _ = _req(f"{base}/api/refresh", method="POST",
-                         body={"source": "slack"}, headers={"X-Memlog-Token": token})
+                         body={"source": "claude-session"}, headers={"X-Memlog-Token": token})
     assert code == 200 and data["ok"] is True
-    assert (paths.state_dir() / "refresh" / "slack.request").exists()
+    assert (paths.state_dir() / "refresh" / "claude-session.request").exists()
 
 
 def test_cli_ui_dispatches(memlog_env, monkeypatch):

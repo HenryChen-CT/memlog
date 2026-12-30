@@ -10,7 +10,10 @@ from memlog.store import Store
 
 
 def _load_slack_images():
-    spec = importlib.util.spec_from_file_location("_test_slack_images", paths.REPO / "plugins" / "slack" / "images.py")
+    img_path = paths.REPO / "plugins" / "slack" / "images.py"
+    if not img_path.is_file():
+        img_path = paths.REPO / "recipes" / "slack" / "images.py"
+    spec = importlib.util.spec_from_file_location("_test_slack_images", img_path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

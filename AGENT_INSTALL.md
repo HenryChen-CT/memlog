@@ -237,18 +237,24 @@ cd "$REPO" && .venv/bin/memlog install
 - 提醒用户：已经开着的 agent 会话要重开（Claude Code 里也可以运行 `/mcp` 重连）才能用上 memlog。你自己当前这个会话也一样，看不到刚注册的工具是正常的。
 - 说明：两个 hook 做同一件事：对话里（或当前目录名里）出现 ticket 号时，把相关的聊天原文加进上下文。ticket 号靠 `[refs] prefixes`（见「可选：ticket 前缀」）或 Jira 的项目清单识别，**两样都没配时 hook 什么都不做**。出任何错都静默退出，不会挡住对话。
 
-## 7. 选择并配置数据源插件（用户按需选择）
+## 7. 选择并配置数据源插件（两层结构，用户按需选择）
 
-全新安装默认只开启本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`）。**不要替用户默认全开，也不要跳过询问**。
+全新安装默认只开启 L1 内置的本地 AI 会话（`claude-session`、`cursor-session`、`copilot-session`）。**不要替用户默认全开，也不要跳过询问**。
+
+数据源插件分两层：
+
+- **L1 内置核心（`plugins/`，开箱已有）**：`claude-session`、`cursor-session`、`copilot-session`（默认开），以及可选的 `jira`、`murmur`（仅 macOS）。
+- **L2 社区蓝图（`recipes/`，按需由你安装适配到 `plugins/<name>/`）**：`slack`、`qqdb`（仅 macOS）、`markdown-notes` 等。未安装前不在 `plugins/` 目录里；用户选中后，先读 `recipes/<name>/RECIPE.md`（并参照 `docs/skills/memlog-plugin-author/SKILL.md`），把参考代码拷贝并按本机环境适配进 `plugins/<name>/`（受 `.gitignore` 与更新器保护，核心升级自动保留），再启用并验证。
 
 **【问用户】** 先列出当前平台可选的数据源插件，让用户勾选/确认要开启哪些（可以多选，也可以一个都不选）：
 
-- **Slack**（macOS / Windows 文字）：采频道和私聊（⚠️ 通过桌面端本机登录 cookie 读取，非官方接入）。
-- **Jira**（macOS / Windows）：采和你相关的 ticket 状态变化与评论（近 30 天），或只配 `get_ticket` 现查。
-- **Murmur**（仅 macOS）：采本机会议录音的逐字稿和 AI 整理稿（需单独同意）。
-- **QQ**（仅 macOS，可选、风险自负）：读本机加密聊天库（非官方接入，需用户本人扫码取 key）。
+- **Jira**（L1 内置，macOS / Windows）：采和你相关的 ticket 状态变化与评论（近 30 天），或只配 `get_ticket` 现查。
+- **Murmur**（L1 内置，仅 macOS）：采本机会议录音的逐字稿和 AI 整理稿（需单独同意）。
+- **Slack**（L2 蓝图 `recipes/slack/`，macOS / Windows 文字）：采频道和私聊（⚠️ 通过桌面端本机登录 cookie 读取，非官方接入）。
+- **QQ**（L2 蓝图 `recipes/qqdb/`，仅 macOS，可选、风险自负）：读本机加密聊天库（非官方接入，需用户本人扫码取 key）。
+- **Markdown 笔记**（L2 蓝图 `recipes/markdown-notes/`，macOS / Windows）：采指定本地 Markdown 目录的笔记。
 
-**只配置用户选中的插件，未选中的直接跳过。**
+**只配置用户选中的插件，未选中的直接跳过。** 新装完 L2 蓝图到 `plugins/<name>/` 后，如后台守护进程已在运行，记得重载后台服务（macOS 跑 `install-launchd` 或 `launchctl kickstart -k gui/$(id -u)/com.memlog.daemon`；Windows 跑 `install-service`），让核心 `discover()` 识别新插件。
 
 ### 插件排障原则（所有插件通用）
 
@@ -260,20 +266,28 @@ cd "$REPO" && .venv/bin/memlog install
 4. 能自己修的（缺依赖、未启动服务、配置格式问题、路径不对、需要重启后台）直接修完并重跑 `once <source>` 验证。
 5. 确实需要用户本人介入的（系统/钥匙串弹窗、退出/登录桌面端、扫码、填写 token、选择白名单），用一句话说清「为什么停下来 + 你要做什么 + 做完告诉我继续」，用户完成后立刻接着跑完验证。
 
-### 若用户选择了 Slack
+### 若用户选择了 Slack（L2 蓝图 `recipes/slack/`）
+
+0. **先按蓝图装进 `plugins/slack/`**：读取 `recipes/slack/RECIPE.md`，若 `plugins/slack/manifest.toml` 尚不存在，将 `recipes/slack/` 中的参考代码拷贝并按本机环境适配到 `plugins/slack/`（已存在则保留）。
 
 **macOS**：
 
-1. 先告诉用户：memlog 读取的是 Slack 桌面端本机登录 cookie，非官方接入，数据默认留在本地。
-2. 检查桌面端是否已登录：`ls "$HOME/Library/Application Support/Slack/Cookies"`（没有则【用户操作】安装 slack.com 版桌面端并登录；App Store 版路径不同读不到）。
-3. 运行第一次读取（提前告诉用户会弹出钥匙串对话框「memlog-keychain 想访问 Slack Safe Storage」，请点 **「始终允许」/ Always Allow**；给命令至少 5 分钟超时）：
+1. **必须先编译并验证 `bin/memlog-keychain`**（没有它无法读 Slack 桌面端钥匙串 cookie）：
+   ```bash
+   cd "$REPO" && test -x bin/memlog-keychain || zsh sensors/build.sh keychain
+   ls -l "$REPO/bin/memlog-keychain"
+   ```
+   验证输出 `built bin/memlog-keychain` 或可执行文件存在；如遇 `swiftc: command not found`，先按第 0 步安装 Command Line Tools。
+2. 先告诉用户：memlog 读取的是 Slack 桌面端本机登录 cookie，非官方接入，数据默认留在本地。
+3. 检查桌面端是否已登录：`ls "$HOME/Library/Application Support/Slack/Cookies"`（没有则【用户操作】安装 slack.com 版桌面端并登录；App Store 版路径不同读不到）。
+4. 运行第一次读取（提前告诉用户会弹出钥匙串对话框「memlog-keychain 想访问 Slack Safe Storage」，请点 **「始终允许」/ Always Allow**；给命令至少 5 分钟超时）：
 
    ```bash
    cd "$REPO" && .venv/bin/memlog source slack on && .venv/bin/memlog once slack
    ```
 
-   - 验证：退出码 0，输出字典里有 `'outcome': 'ok'`（`stored` 为 0 正常，白名单还没勾）。
-   - 失败时：输出含 `keychain` 则重新运行并请用户点「始终允许」；含 `no d cookie` 则请用户登录 Slack 桌面端后重试；其他错误按上面「插件排障原则」查 `$DATA/logs/slack.log`。
+   - 验证：退出码 0，输出字典里有 `'outcome': 'ok'`（`stored` 为 0 正常，白名单还没勾）；再跑一次 `.venv/bin/memlog once slack` 确认幂等，并重载后台服务使 `discover()` 生效。
+   - 失败时：输出含 `memlog-keychain` 缺失则执行 `zsh sensors/build.sh keychain`；含 `keychain` 拒权则重新运行并请用户点「始终允许」；含 `no d cookie` 则请用户登录 Slack 桌面端后重试；其他错误按上面「插件排障原则」查 `$DATA/logs/slack.log`。
 
 **Windows**：见下文「Windows：Slack 凭据」小节完成首次取 cookie 与验证。
 
@@ -310,9 +324,10 @@ ls "$HOME/memlog-vault/memlog/白名单.md"
 
 ### 若用户选择了其他插件
 
-- **Jira**：按下方「可选：Jira」执行。
-- **Murmur**（仅 macOS）：按下方「可选：Murmur」执行。
-- **QQ**（仅 macOS）：按下方「可选：QQ」执行。
+- **Jira**（L1 内置）：按下方「可选：Jira」执行。
+- **Murmur**（L1 内置，仅 macOS）：按下方「可选：Murmur」执行。
+- **QQ**（L2 蓝图 `recipes/qqdb/`，仅 macOS）：先按 `recipes/qqdb/RECIPE.md` 装进 `plugins/qqdb/`，再按下方「可选：QQ」执行。
+- **Markdown 笔记**（L2 蓝图 `recipes/markdown-notes/`）：按 `recipes/markdown-notes/RECIPE.md` 装进 `plugins/markdown-notes/`，跑 `once`、二次幂等与 `doctor` 验证。
 
 ## 8. 最终检查
 
@@ -379,9 +394,9 @@ cd "$REPO" && .venv/bin/memlog source jira on && .venv/bin/memlog once jira
 - 失败时：401 是邮箱或 token 不对；404 是站点名不对。
 - 只想要 `get_ticket` 现查、不想采历史：配好 `[jira]` 但不跑 `source jira on`。
 
-## 可选：QQ（读本地加密库，风险自负）
+## 可选：QQ（L2 蓝图 `recipes/qqdb/`，读本地加密库，风险自负）
 
-`plugins/qqdb` 读 QQ 桌面端在本机保存的加密聊天库，和 Slack 放一起搜。**先把下面的风险原原本本讲给用户，用户明确同意再做**，不要替他决定：
+先按 `recipes/qqdb/RECIPE.md` 将蓝图拷贝适配到 `plugins/qqdb/`（若尚不存在）。`plugins/qqdb` 读 QQ 桌面端在本机保存的加密聊天库，和 Slack 放一起搜。**先把下面的风险原原本本讲给用户，用户明确同意再做**，不要替他决定：
 
 - 非官方做法，**可能违反 QQ 的服务条款**；QQ 一升级，库的位置 / 解密参数 / 取 key 的方法都可能变，让它失效。风险由用户自己承担。
 - 解密参数写死在 `plugins/qqdb/db.py`，按作者的 QQ 版本来（7.0.2 / 53644）；用户的版本不一样就打不开，要他自己对着库调。

@@ -152,8 +152,13 @@ def test_cursor_and_copilot_windows_paths(monkeypatch, tmp_path):
     assert claude.session_name(r"C:\work\demo-app\.claude\worktrees\DEMO-1", "feat/DEMO-1", "proj") == "demo-app · DEMO-1"
 
 
+def _slack_dir() -> Path:
+    installed = paths.REPO / "plugins" / "slack"
+    return installed if (installed / "plugin.py").is_file() else paths.REPO / "recipes" / "slack"
+
+
 def test_slack_api_windows_env_credentials(monkeypatch, tmp_path):
-    slack_api = _load_plugin("plugins/slack/slack_api.py", "slack_api_win_test")
+    slack_api = _load_plugin(str(_slack_dir().relative_to(paths.REPO) / "slack_api.py"), "slack_api_win_test")
     monkeypatch.setenv("MEMLOG_HOME", str(tmp_path))
     monkeypatch.setattr(slack_api, "sys", _win_sys())
     monkeypatch.setattr(slack_api, "SLACK_DIR", str(tmp_path / "no-slack"))   # 没有 Slack 桌面端文件
@@ -383,8 +388,9 @@ def test_cursor_cwd_falls_back_to_header_and_is_normalized():
 
 
 def test_slack_expired_token_is_reported(monkeypatch, capsys):
-    monkeypatch.syspath_prepend(str(paths.REPO / "plugins/slack"))
-    slack = _load_plugin("plugins/slack/plugin.py", "slack_expired_test")
+    sdir = _slack_dir()
+    monkeypatch.syspath_prepend(str(sdir))
+    slack = _load_plugin(str(sdir.relative_to(paths.REPO) / "plugin.py"), "slack_expired_test")
 
     def fail(message):
         def run():
@@ -401,7 +407,7 @@ def test_slack_expired_token_is_reported(monkeypatch, capsys):
 
 
 def _load_win_cookie():
-    return _load_plugin("plugins/slack/win_cookie.py", "win_cookie_test")
+    return _load_plugin(str(_slack_dir().relative_to(paths.REPO) / "win_cookie.py"), "win_cookie_test")
 
 
 def test_win_cookie_decode_formats():
@@ -451,7 +457,7 @@ def test_win_cookie_reads_a_synthetic_slack_profile(monkeypatch, tmp_path):
     with pytest.raises(wc.CookieError):
         wc.aesgcm_decrypt(key, nonce, bytes(broken[15:]))
 
-    slack_api = _load_plugin("plugins/slack/slack_api.py", "slack_api_cookie_test")
+    slack_api = _load_plugin(str(_slack_dir().relative_to(paths.REPO) / "slack_api.py"), "slack_api_cookie_test")
     # _win_d_cookie 按名字 import win_cookie：固定成同一个模块对象，下面才能替换 read_cookie
     monkeypatch.setitem(sys.modules, "win_cookie", wc)
     monkeypatch.setattr(slack_api, "SLACK_DIR", str(slack))
