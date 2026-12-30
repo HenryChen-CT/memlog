@@ -2,21 +2,22 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-zh-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/media/banner-zh-light.svg">
-    <img alt="memlog — 你的工作，你的记忆，任何 Agent 都能接手。" src="docs/media/banner-zh-light.svg" width="960">
+    <img alt="memlog — 你的电脑，你的记忆，任何 Agent 都能接手。" src="docs/media/banner-zh-light.svg" width="960">
   </picture>
 </p>
 
 <p align="center">
   <a href="README.en.md">English</a> · <strong>中文</strong> ·
   <a href="#快速安装">快速安装</a> ·
+  <a href="#核心层为你做了什么">核心层</a> ·
   <a href="#开放架构与插件扩展">架构与插件</a> ·
   <a href="docs/reference.md">命令与参考</a> ·
   <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 <p align="center">
-  <strong>memlog</strong> 是一个开源、本地优先的个人工作记忆基础设施（macOS &amp; Windows）。<br>
-  把聊天、会议录音、工单和 AI 开发会话沉淀到本机 SQLite，通过 MCP、Hook、JSON CLI 和本地 Web 控制台（<code>memlog ui</code>）交给任意 Agent 或上层应用按原文追溯。
+  <strong>memlog</strong> 是一个开源、本地优先的个人记忆基础设施（macOS &amp; Windows）。<br>
+  把你电脑上的聊天、笔记、会议录音、工单和 AI 会话沉淀到本机 SQLite，通过 MCP、Hook、JSON CLI 和本地 Web 控制台（<code>memlog ui</code>）交给任意 Agent 或上层应用按原文追溯。
 </p>
 
 <p align="center">
@@ -25,11 +26,11 @@
 
 ---
 
-## 写代码前，别再替 AI 搬运上下文
+## 别再替 AI 手动搬运上下文
 
-一个需求或发布节奏，往往散落在群聊、Slack、会议录音、Jira 和历史 AI 会话里。以前每次打开新的 **Claude Code**、**Cursor** 或 **Codex**，你都得人肉翻记录、一条条复制粘贴给它；装上 **memlog** 后你照常工作，提问时 Agent 会自己按原文去查。
+一个想法、需求或发布节奏，往往散落在聊天、本地笔记、会议录音、工单和历史 AI 会话里。以前每次打开新的 **Claude Code**、**Cursor** 或 **Codex**，你都得人肉翻记录、一条条复制粘贴给它；装上 **memlog** 后你照常使用电脑，提问时 Agent 会自己按原文去查。
 
-比如你刚在 **Cursor** 里修完 `PRJ-104` 的令牌桶抖动；会里定了灰度节奏，Jira 挂上了压测通过，Slack 里刚报完 10% 灰度观测。晚一点切到另一个 Agent 继续推进发布，直接问就行（*以下为虚构示例，回答由你正在使用的 Agent 基于 memlog 返回的原文生成*）：
+以研发发布为例：你刚在 **Cursor** 里修完 `PRJ-104` 的令牌桶抖动；会里定了灰度节奏，Jira 挂上了压测通过，Slack 里刚报完 10% 灰度观测。晚一点切到另一个 Agent 继续推进发布，直接问就行（*以下为虚构示例，回答由你正在使用的 Agent 基于 memlog 返回的原文生成*）：
 
 > **你：** `PRJ-104 现在能全量了吗？给我依据。`
 >
@@ -45,14 +46,14 @@
 |---|---|---|
 | **Agent Memory（内置记忆 / 偏好库）** | 记住你的偏好、约定和个人习惯 | 那天的评审会和群聊，Agent 并没有参加 |
 | **官方 MCP（Slack / Jira 等）** | 查最新状态、发消息、改工单 | 不负责把几周前分散在多渠道的讨论按人、按票串成时间线 |
-| **memlog** | 把分散在各渠道的真实工作记录归档到本机，按人、事、票、天给任意 Agent 按原文调档 | — |
+| **memlog** | 把分散在电脑各渠道的真实记录（聊天、笔记、录音、工单、AI 会话）归档到本机，按人、事、票、天给任意 Agent 按原文调档 | — |
 
 ### 装完明天就能怎么用
 
-- **需求演变梳理**：只给一个票号，跨群聊、会议和工单捋清需求怎么一步步变的、还有哪些没敲定。
-- **核实背景起草回复**：同事找你确认旧事，先按人读完最近聊天和相关工单，核对事实再起草回复。
-- **理解需求拆解任务**：接手临时安排，自动补全相关上下文再出执行计划。
-- **按证据生成工作日志**：基于真实聊天、工单与 AI 会话记录整理日/周报，不靠回忆硬编。
+- **需求与决策回溯**：只给一个票号或关键词，跨聊天、会议录音、本地 Markdown 笔记和工单捋清一件事怎么一步步演变的、还有哪些没敲定。
+- **核实背景起草回复**：别人找你确认旧事，先按人读完最近聊天、笔记和相关工单，核对原文事实再起草回复。
+- **接手任务与延续思路**：不管换了哪个 AI 工具，自动补全此前的对话、笔记与会议背景再继续拆解或推进。
+- **按证据整理复盘与日志**：基于真实聊天、笔记、工单与 AI 会话记录整理日/周报或阶段复盘，不靠回忆硬编。
 
 ### 核心原则与设计取舍
 
@@ -144,6 +145,18 @@ winget install Ollama.Ollama; ollama pull bge-m3  # 默认本地向量模型（�
 
 ---
 
+## 核心层为你做了什么
+
+插件只负责把原始数据吐给 stdout，其余的脏活累活都由 **memlog 核心层**统一兜底：
+
+1. **统一调度与自愈**：统一游标增量、退避重试、Mac 休眠/唤醒感知不误报、跨午夜「休息时间」降频、以及可选的自适应局部快轮（热频道/本地库变化快速跟进，不拖慢全量）。
+2. **显式白名单与隐私护栏**：逐会话四态控制（全采 / 仅 `@我` 及前后文 / 不采 / 彻底拉黑），未放行直接丢弃不落盘；支持随时暂停采集、按源/时间段彻底删除（`forget`）与保留期自动清理。
+3. **跨来源归档与关联**：无论来自聊天、本地笔记、录音还是 3 种 AI 编程工具，全部归一化成带出处的统一事件存进单个 SQLite（WAL 模式读写分离）；自动提取票号引用、把同一个人在不同平台的账号关联起来。
+4. **混合检索与严格防失真（后台零云端模型成本）**：关键词（FTS5 + 中文两字词索引）与本机语义向量（Ollama `bge-m3`）两路并行、RRF 融合，精确命中优先；向量排队或未开时关键词照常毫秒级返回；不存二手 AI 摘要，条条带出处和精确前后文。
+5. **跨平台控制与安全演进**：macOS 原生菜单栏、Windows 系统托盘、跨平台零依赖本地 Web UI（`memlog ui`）、以及带完整性校验、自动备份与「暂停采集并更新」的一键升级；对外以标准 **MCP + Prompt Hook + JSON CLI** 服务任意 Agent 和上层应用。
+
+---
+
 ## 已交付能力 vs. 可构建的上层应用
 
 | 层次 | 已交付（开箱可用） | 可基于 memlog 构建的上层应用 |
@@ -162,7 +175,7 @@ winget install Ollama.Ollama; ollama pull bge-m3  # 默认本地向量模型（�
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/architecture-zh-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/media/architecture-zh-light.svg">
-    <img alt="memlog 开放工作记忆架构图" src="docs/media/architecture-zh-light.svg" width="960">
+    <img alt="memlog 开放个人记忆架构图" src="docs/media/architecture-zh-light.svg" width="960">
   </picture>
 </p>
 
@@ -185,12 +198,20 @@ recipes/<recipe-name>/       # L2 社区蓝图（供 Agent 按本机环境安装
 - **最小可运行示例**：[`docs/examples/minimal-plugin/`](docs/examples/minimal-plugin/)
 - **给编程 Agent 用的 Skill**：[`docs/skills/memlog-plugin-author/SKILL.md`](docs/skills/memlog-plugin-author/SKILL.md)
 
-### 一句话让 Agent 帮你接入新数据源
+### 用两句话让 Agent 帮你装插件或排障
 
-不用从零手写协议。直接打开你的编程 Agent，复制下面这句话发给它（既可按已有 `recipes/` 蓝图安装，也可从零写新插件）：
+不用从零手写协议，也不用自己翻日志修环境。直接打开你的编程 Agent，按场景复制下面任意一句发给它：
+
+**1. 按蓝图安装适配 / 接入新数据源**
 
 ```text
-请在本机已安装的 memlog 目录中（仓库地址：https://github.com/HenryChen-CT/memlog），读一下 docs/skills/memlog-plugin-author/SKILL.md 和 docs/plugin-author-guide.md，帮我写一个 memlog 插件接入 <你的数据源>，并按验收勾选表完成隔离测试。
+请在本机已安装的 memlog 目录中（仓库地址：https://github.com/HenryChen-CT/memlog），读一下 docs/skills/memlog-plugin-author/SKILL.md，帮我安装并适配 <蓝图名，如 slack / markdown-notes>（或按 docs/plugin-author-guide.md 写一个新插件接入 <你的数据源>）到 plugins/ 下并完成验证。
+```
+
+**2. 插件报错时让 Agent 主动排障自愈**
+
+```text
+我本机的 memlog <插件名> 采集出错了（仓库地址：https://github.com/HenryChen-CT/memlog），请读一下 docs/skills/memlog-plugin-author/SKILL.md 的排障模式，跑 memlog doctor 并检查日志帮我定位修复。
 ```
 
 ### 贡献蓝图 PR
