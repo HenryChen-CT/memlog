@@ -323,10 +323,9 @@ cd "$REPO" && .venv/bin/memlog doctor
 - 验证：没有 ❌（退出码 0；有 ❌ 时退出码是 1）。这些 ⚠️ 是正常的：磁盘提示、用户明确跳过的 Ollama、用户选择不接的 agent、Codex 的 hook 还没确认、未开启任何外部数据源或白名单一个会话都没勾。
 - 向用户报告：装了哪些（含 Ollama + `bge-m3` 状态与已启用插件）、跳过了哪些、`doctor` 的结果，以及怎么用：新开一个 agent 会话，直接问「XX 上次在 Slack 说了什么」「我有哪些没读的消息」。
 
-到这里安装就完成了。下面还有两项小增强，**【问用户】** 要不要，不要就跳过：
+到这里安装就完成了。下面还有一项小增强，**【问用户】** 要不要，不要就跳过：
 
 - **ticket 前缀**（让提到 ticket 号时自动带出聊天原文）
-- **deja**（搜其他工具 Codex / Cursor 的会话历史）
 
 其余插件参考（仅在用户选择对应插件时执行）：**Murmur**、**Jira**、**QQ**、**Windows：Slack 凭据**、**只采部分 Slack workspace**。微信插件未包含。
 
@@ -356,20 +355,6 @@ prefixes = ["PRJ", "OPS"]
 
 - 验证：`echo '{"session_id":"t","cwd":"/tmp","prompt":"看下 PRJ-1"}' | "$REPO/.venv/bin/python" -I -m memlog.hook prompt; echo $?` 输出 0（库里有对应聊天时还会打印注入内容）。
 - 不接 Jira 时就靠这份前缀。接了 Jira（见下一节）的话，项目前缀会自动带上，两边合并。
-
-## 可选：deja（agent 会话历史）
-
-memlog 默认采的是 Claude Code 的 agent 会话（第 4 步）。[deja-vu](https://github.com/vshulcz/deja-vu) 补上**其他工具**（Codex、Cursor…）的会话，并且 `get_context("session:<id>")` 能按 id 打开任意会话的摘要。
-
-```bash
-brew install vshulcz/tap/deja-vu
-deja --version
-```
-
-⚠️ 一定要用带 tap 的命令：Homebrew 官方源里的 `deja` 是另一个不相关的 zsh 工具，会抢同一个命令名。如果 `brew install` 报 `deja` 冲突，说明已经装了那个，**【问用户】** 是否卸载它（`brew uninstall deja`）。
-
-- 验证：`deja --version` 输出形如 `deja 0.23.0`，并且 `deja --help` 的第一行是 `deja - persistent memory for coding agents`（另一个同名工具没有这一行）。memlog 第一次用到它时会在 `$DATA/deja-index/` 建自己的一份索引（约 80MB），不和用户自己用的 deja 抢锁。
-- 想让 deja 自己也接进 agent：`deja install --auto`，这是 deja 自己的功能，和 memlog 无关。
 
 ## 可选：Jira（默认不采）
 

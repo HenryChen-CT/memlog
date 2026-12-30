@@ -47,12 +47,17 @@ def ensure_people(db) -> None:
     if "person_id" not in {r[1] for r in db.execute("pragma table_info(events)")}:
         db.execute("alter table events add column person_id integer")
     db.execute("create index if not exists events_person on events(person_id, ts)")
+    # 按人过滤（filters.event_where 的 person_id / actor_name / actor_id 三个条件）：不用回表过滤全部行
+    db.execute("create index if not exists events_person_cover on events(source, person_id, actor_name, actor_id, ts)")
     db.commit()
     _migrate(db)
     # 账号的显示名：从旧表迁过来的、或建议时还没记的，用这个账号最近一条消息的名字（按名字找人要用）
-    if db.execute("select 1 from handles where name is null limit 1").fetchone():
-        db.execute("update handles set name=(select e.actor_name from events e where e.source=handles.source "
-                   "and e.actor_id=handles.actor_id order by e.ts desc limit 1) where name is null")
+    # 只改确实补得上的行：有些账号永远没有名字，空的 update 也要拿写锁，别的进程在写时打开库会卡住
+    named = ("from events e where e.source=handles.source and e.actor_id=handles.actor_id "
+             "and e.actor_name is not null")
+    if db.execute(f"select 1 from handles where name is null and exists (select 1 {named}) limit 1").fetchone():
+        db.execute(f"update handles set name=(select e.actor_name {named} order by e.ts desc limit 1) "
+                   f"where name is null and exists (select 1 {named})")
         db.commit()
 
 

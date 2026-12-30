@@ -2,7 +2,7 @@
 
 English | [中文](reference.md) | [Back to README](../README.en.md)
 
-This reference covers memlog's CLI commands, structured JSON feed, MCP tools, optional sources (Jira, Murmur, QQ, deja-vu, Ollama), and release upgrade/migration details.
+This reference covers memlog's CLI commands, structured JSON feed, MCP tools, optional sources (Jira, Murmur, QQ, Ollama), and release upgrade/migration details.
 
 ---
 
@@ -96,15 +96,6 @@ Add `[jira]` credentials in `~/Library/Application Support/memlog/config.toml` t
 
 ### Murmur (Optional — Meeting Recording & Local Transcription)
 [Murmur](https://github.com/HenryChen-CT/murmur) is a standalone macOS menu bar recorder with local transcription. **With participant consent**, enable the `murmur` plugin per [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选murmur) to search transcripts and meeting notes alongside chats. Murmur can also call `memlog glossary` for local ASR term correction.
-
-### deja-vu (Optional — Cross-Tool Code & Error Session History)
-memlog focuses on people, decisions, and work context; pair it with [deja-vu](https://github.com/vshulcz/deja-vu) to index code/error history across coding tools and let `get_context("session:<id>")` open session summaries:
-
-```bash
-brew install vshulcz/tap/deja-vu
-```
-
-> ⚠️ Official Homebrew has an unrelated `deja` package (zsh completion). **Always use the tapped command above**, not `brew install deja`. memlog keeps a separate ~80MB index; everything works without it.
 
 ### Ollama Local Semantic Search (Optional)
 Install [Ollama](https://ollama.com) and pull `bge-m3` to enable local hybrid keyword + vector search without data leaving your Mac. Without Ollama, memlog falls back cleanly to keyword search.

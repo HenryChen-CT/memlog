@@ -77,11 +77,11 @@ def test_reassigned_away_or_closed_ticket_is_not_todo(memlog_env):
 
 
 def test_jira_comment_mentioning_me_waits_for_reply(memlog_env):
-    # Jira 评论里 @ 我以前不算待回复（Ethan 在 PRJ-101 的提问漏过）
+    # Jira 评论里 @ 我以前不算待回复（Soren 在 PRJ-101 的提问漏过）
     s = Store()
     put(s, "PRJ-101:comment:2", "@Rowan Pak earlier note", source="jira", conv="PRJ-101", kind="ticket",
         thread="PRJ-101", actor="Rowan Pak", me=True, ts="2026-10-21T01:00:00+00:00")
-    jira = dict(source="jira", conv="PRJ-101", kind="ticket", thread="PRJ-101", actor="Ethan Harper")
+    jira = dict(source="jira", conv="PRJ-101", kind="ticket", thread="PRJ-101", actor="Soren Harper")
     put(s, "PRJ-101:comment:3", "@Gwen Zhou @Rowan Pak: five questions before they go to QA", **jira)
     put(s, "PRJ-101:comment:4", "@Gwen Zhou unrelated follow-up", ts="2026-10-23T02:20:00+00:00", **jira)
     text = get_todo(s)

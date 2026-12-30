@@ -187,17 +187,15 @@ def test_missing_recording_number_never_falls_back_to_agent_session(memlog_env):
 
 
 @pytest.mark.parametrize("alias", ["#10", "murmur#10", "murmur:10"])
-def test_context_recording_alias_returns_cleanup_not_session(memlog_env, alias, monkeypatch):
+def test_context_recording_alias_returns_cleanup_not_session(memlog_env, alias):
     s = Store()
     put(s, "rec-10:cleanup", "【AI 整理】会议结论", source="murmur", conv="rec-10", kind="audio", name="#10 研发例会", actor="AI 整理")
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda ref: pytest.fail("录音编号不能转去查 AI 会话"))
     result = mcp_server.get_context(alias)
     assert "会议结论" in result and "Murmur" in result and "AI 整理" in result
     assert "rec-10" in result
 
 
-def test_context_missing_recording_does_not_fall_back(memlog_env, monkeypatch):
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda ref: pytest.fail("不应兜底到 AI 会话"))
+def test_context_missing_recording_does_not_fall_back(memlog_env):
     assert "没有找到录音" in mcp_server.get_context("murmur:99")
 
 
@@ -206,3 +204,20 @@ def test_context_recording_without_cleanup_explains_how_to_read_original(memlog_
     put(s, "rec-10:1000", "原话", source="murmur", conv="rec-10", kind="audio", name="#10 研发例会")
     result = mcp_server.get_context("#10")
     assert "没有有效的整理稿" in result and "get_messages" in result and "rec-10" in result
+
+
+def test_conv_stats_counts_each_conversation_and_keeps_slack_team(memlog_env):
+    from memlog import conversations
+    s = Store()
+    rows = [("qq", "g1", "m1", "2026-10-20T01:00:00+00:00", {}),
+            ("qq", "g1", "m2", "2026-10-20T03:00:00+00:00", {}),
+            ("slack", "g1", "m3", "2026-10-20T02:00:00+00:00", {"team": "T"}),
+            ("slack", "g1", "m4", "2026-10-20T04:00:00+00:00", {})]
+    for source, conv_id, mid, ts, extra in rows:
+        conv = {"id": conv_id, "name": f"{source}-群", "kind": "group"}
+        s.upsert(parse_event({"id": mid, "conversation": conv, "ts": ts, "text": "hi", "extra": extra,
+                              "actor": {"id": "u", "name": "u", "is_me": False}}, source=source))
+        s.touch_conversation(source, conv, "allowed")
+    got = conversations._conv_stats(s.db, [("qq", "g1"), ("slack", "g1"), ("qq", "g1"), ("qq", "missing")])
+    assert [(c["source"], c["n"], c["last"][11:13], c["team"]) for c in got] == [("slack", 2, "04", "T"),
+                                                                                ("qq", 2, "03", None)]

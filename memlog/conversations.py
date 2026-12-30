@@ -17,6 +17,7 @@ KIND_LABELS = {
 }
 MIN_TERM = 2                 # 会话名匹配只看 ≥2 字的关键词，单个字母 / 汉字会匹配到一大片
 CANDIDATES = 4
+STATS_BATCH = 500            # SQLite 变量数有上限
 
 
 def find_conversations(db, conversation: str) -> list:
@@ -162,17 +163,32 @@ def day_hint(db, groups: dict, conversation: str, keys) -> str:
 
 
 def _conv_stats(db, keys) -> list[dict]:
-    """[(source, conv_id)] → 名字、类型、条数、最近一条时间，最近有消息的排前面。"""
-    out = []
-    for source, conv_id in dict.fromkeys((k[0], k[1]) for k in keys):
-        row = db.execute(
-            """select c.name, c.kind, count(e.id) n, max(e.ts) last, max(json_extract(e.extra, '$.team')) team
-                 from conversations c
-                 left join events e on e.source = c.source and e.conv_id = c.conv_id
-                where c.source = ? and c.conv_id = ?""", (source, conv_id)).fetchone()
-        if row and row["name"] is not None and row["n"]:
-            out.append({"source": source, "conv_id": conv_id, "name": row["name"], "kind": row["kind"],
-                        "n": row["n"], "last": row["last"], "team": row["team"] if source == "slack" else None})
+    """[(source, conv_id)] → 名字、类型、条数、最近一条时间，最近有消息的排前面。
+    按来源成批 group by：逐个会话查一次，几百个会话要近 1 秒。"""
+    keys = list(dict.fromkeys((k[0], k[1]) for k in keys))
+    by_source: dict = {}
+    for source, conv_id in keys:
+        by_source.setdefault(source, []).append(conv_id)
+    found = {}
+    for source, ids in by_source.items():
+        for i in range(0, len(ids), STATS_BATCH):
+            chunk = ids[i:i + STATS_BATCH]
+            marks = ",".join("?" * len(chunk))
+            for r in db.execute(
+                    f"""select c.conv_id, c.name, c.kind, count(*) n, max(e.ts) last
+                          from conversations c join events e on e.source = c.source and e.conv_id = c.conv_id
+                         where c.source = ? and c.conv_id in ({marks}) group by c.conv_id""", (source, *chunk)):
+                found[(source, r["conv_id"])] = {"source": source, "conv_id": r["conv_id"], "name": r["name"],
+                                                 "kind": r["kind"], "n": r["n"], "last": r["last"], "team": None}
+            if source != "slack":
+                continue
+            # team 单独查：要读 extra（回表），并进上面的聚合会拖慢所有会话。取 max 而不是最新一条：
+            # 跨 workspace 的共享频道里有不止一个 team
+            for r in db.execute(f"select conv_id, max(json_extract(extra, '$.team')) team from events "
+                                f"where source = 'slack' and conv_id in ({marks}) group by conv_id", chunk):
+                if (source, r["conv_id"]) in found:
+                    found[(source, r["conv_id"])]["team"] = r["team"]
+    out = [found[k] for k in keys if k in found]
     out.sort(key=lambda r: r["last"] or "", reverse=True)
     return out
 

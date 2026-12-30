@@ -4,6 +4,7 @@ ticket 号按规则收集相关消息（topics.topic_rows）；一句话描述�
 Jira 只存 30 天，当前状态、经办人、描述一律实时查（查不到就注明）。
 """
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 from memlog import replies
 from memlog.context import format_event, local_time
@@ -15,6 +16,7 @@ MAX_BYTES = 8192
 LINE = 300
 KEEP_HEAD, KEEP_TAIL = 5, 40         # 超长时保留最早几条和最近的这么多条聊天
 INSTANT_HITS = 15
+JIRA_WORKERS = 4
 
 
 def _clip(text: str, limit: int) -> str:
@@ -22,18 +24,27 @@ def _clip(text: str, limit: int) -> str:
     return text if len(data) <= limit else data[:limit].decode("utf-8", "ignore") + "\n…（超长截断）"
 
 
+def _jira_issue_lines(key, jira_fn) -> list[str]:
+    try:
+        issue = jira_fn(key)
+        lines = [f"- [Jira · {key} · {issue.get('status') or '?'}] {issue.get('title') or ''}"
+                 f"（经办人：{issue.get('assignee') or '未分配'}，实时）"]
+        if issue.get("description"):
+            lines.append("  " + " ".join(issue["description"].split())[:400])
+        return lines
+    except Exception as e:
+        return [f"- [Jira · {key}] 实时查询失败（{type(e).__name__}），状态请用 Jira MCP 查"]
+
+
 def _jira_lines(keys, jira_fn) -> list[str]:
-    lines = []
-    for key in keys:
-        try:
-            issue = jira_fn(key)
-            lines.append(f"- [Jira · {key} · {issue.get('status') or '?'}] {issue.get('title') or ''}"
-                         f"（经办人：{issue.get('assignee') or '未分配'}，实时）")
-            if issue.get("description"):
-                lines.append("  " + " ".join(issue["description"].split())[:400])
-        except Exception as e:
-            lines.append(f"- [Jira · {key}] 实时查询失败（{type(e).__name__}），状态请用 Jira MCP 查")
-    return lines
+    """几个 ticket 并行查（串行要 2 秒多），输出顺序和 keys 一致。"""
+    keys = list(keys)
+    if not keys:
+        return []
+    if len(keys) == 1:
+        return _jira_issue_lines(keys[0], jira_fn)
+    with ThreadPoolExecutor(max_workers=min(JIRA_WORKERS, len(keys))) as pool:
+        return [line for lines in pool.map(lambda k: _jira_issue_lines(k, jira_fn), keys) for line in lines]
 
 
 def _timeline(rows, how_of=None) -> tuple[list[str], list[str]]:

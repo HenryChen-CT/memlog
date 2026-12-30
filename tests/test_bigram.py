@@ -63,3 +63,39 @@ def test_sync_skips_full_scan_when_unchanged_and_catches_in_place_update(memlog_
     assert bigram.sync(s.db) == 1
     assert [h["id"] for h in search_raw(s.db, "发布")] == ["a"]
     assert search_raw(s.db, "权限") == []
+
+
+def test_ready_is_cached_per_database_until_ttl(tmp_path, monkeypatch):
+    import sqlite3
+
+    def make(name):
+        db = sqlite3.connect(tmp_path / name)
+        db.executescript("create table events(x); create table events_bigram_src(x);")
+        return db
+
+    clock = [1000.0]
+    monkeypatch.setattr(bigram.time, "monotonic", lambda: clock[0])
+    a, b = make("a.db"), make("b.db")
+    b.execute("insert into events values (1)")
+    b.commit()
+    assert bigram.ready(a) is True and bigram.ready(b) is False      # 不同库不串缓存
+    b.execute("insert into events_bigram_src values (1)")
+    b.commit()
+    clock[0] += bigram.READY_TTL - 1
+    assert bigram.ready(b) is False
+    clock[0] += 2
+    assert bigram.ready(b) is True
+
+
+def test_sync_invalidates_ready_cache(memlog_env, monkeypatch):
+    clock = [2000.0]
+    monkeypatch.setattr(bigram.time, "monotonic", lambda: clock[0])
+    s = Store()
+    put(s, "a", "权限不够")
+    s.db.execute("delete from events_bigram")
+    s.db.execute("delete from events_bigram_src")
+    s.db.commit()
+    assert bigram.ready(s.db) is False
+    assert bigram.sync(s.db) == 1
+    assert bigram.ready(s.db) is True          # sync 补齐后立刻失效缓存，不等 TTL
+

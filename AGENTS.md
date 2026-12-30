@@ -15,7 +15,7 @@ Things to know before you start:
 - **Let the user choose optional plugins**: fresh installs only enable local AI sessions (`claude-session`, `cursor-session`, `copilot-session`). Present the optional plugins for the current platform (macOS: **Slack / Jira / Murmur / QQ**; Windows: **Slack / Jira**), let the user choose which ones to enable, and configure only the selected ones.
 - **Proactively troubleshoot plugin issues**: when installing or configuring any plugin hits an error, missing credential, bad path, permission issue, or environment problem, diagnose the root cause yourself (`memlog doctor`, `$DATA/logs/<source>.log`, config, env vars, local paths) and attempt to fix it. Do not just paste an error back at the user. Pause only when a step genuinely requires the user in person (OS/Keychain prompt, signing in/out of a desktop app, scanning a QR code, entering a token, choosing whitelists, or confirming hooks in Codex).
 - Do not edit agent config files by hand. `memlog install` registers the MCP server and hooks for Claude Code, Cursor and Codex.
-- Ask the user for decisions marked in the guide (how far back to collect history, which optional plugins to enable, whitelists, ticket prefixes, deja). Ask; do not decide for them.
+- Ask the user for decisions marked in the guide (how far back to collect history, which optional plugins to enable, whitelists, ticket prefixes). Ask; do not decide for them.
 - If the user enables Slack, inform them before running it that memlog reads Slack through the desktop app's local login cookie (unofficial integration).
 
 ## Working on the code

@@ -440,9 +440,6 @@ def test_run_wakes_on_sigusr1_storm_without_deadlock(memlog_env, monkeypatch):
     from memlog import supervisor
 
     sup = _bare_supervisor(monkeypatch)
-    monkeypatch.setattr(supervisor, "serve_deja", lambda *a, **k: None)
-    monkeypatch.setattr(sup.deja, "recall", lambda *a, **k: None)
-    monkeypatch.setattr(sup.deja, "close", lambda *a, **k: None)
     monkeypatch.setattr(sup, "_housekeeping_loop", lambda: None)
     monkeypatch.setattr(supervisor, "TICK", 10.0)
 

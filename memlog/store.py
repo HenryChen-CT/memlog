@@ -33,6 +33,13 @@ create index if not exists events_updated_at on events(updated_at, source, id);
 -- 读前后文用（context.event_context）：表达式要和 context._order() 一字不差，否则用不上
 create index if not exists events_conv_order on events(source, conv_id,
   coalesce(nullif(json_extract(extra, '$.order_key'), ''), ts), ts);
+-- 按会话 id / 名字找会话（conversations.find_conversations）：两个都有索引，or 条件才不用全表扫
+create index if not exists events_conv_id on events(conv_id);
+create index if not exists events_conv_name_src on events(conv_name, source, conv_id);
+-- 取同一个 thread 的消息：只有 (source, …) 可用时等于扫这个来源的全部行
+create index if not exists events_thread on events(source, thread_id) where thread_id is not null;
+-- 列未对应账号（people.unlinked / pending）的覆盖索引
+create index if not exists events_unlinked_cover on events(source, actor_id, is_me, conv_id, actor_name, ts);
 create table if not exists cursors(plugin text primary key, value text not null, updated_at text not null);
 create table if not exists conversations(
   source text not null, conv_id text not null, name text not null, kind text not null,
@@ -48,6 +55,9 @@ create table if not exists identities(
   updated_at text not null, primary key (source, actor_id));
 create index if not exists identities_email on identities(email_hash);
 """
+
+UTC_FLAG = "store:utc-v1"
+WAL_SIZE_LIMIT = 64 * 1024 * 1024      # checkpoint 后把 WAL 文件截回这个大小，不停在历史高水位
 
 HEALTH_FIELDS = {"last_ok", "last_event", "last_heartbeat", "last_error", "last_error_at", "restarts"}
 
@@ -172,7 +182,7 @@ class Store:
         ensure_people(self.db)          # 人员对应（persons / handles）；首次打开时迁移旧的 people 表
         ensure_vector(self.db)
         self.lock = threading.Lock()
-        self._migrate_utc()
+        self._once(UTC_FLAG, self._migrate_utc)
         self._migrate_columns()
         self._migrate_unit_id()
         self._drop_llm_tables()
@@ -205,6 +215,7 @@ class Store:
         if conn is None:
             conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
             conn.row_factory = sqlite3.Row
+            conn.execute(f"pragma journal_size_limit = {WAL_SIZE_LIMIT}")
             self._local.conn = conn
             with self._conns_lock:
                 self._close_dead_threads()
@@ -241,6 +252,14 @@ class Store:
                 conn.close()
             except sqlite3.Error:
                 pass
+
+    def _once(self, flag: str, migrate) -> None:
+        """一次性迁移：cursors 里有标记就跳过，每次打开库都全表扫一遍太慢。"""
+        if self.db.execute("select 1 from cursors where plugin=?", (flag,)).fetchone():
+            return
+        migrate()
+        self.db.execute("insert or ignore into cursors values (?,?,?)", (flag, json.dumps(now()), now()))
+        self.db.commit()
 
     def _migrate_utc(self) -> None:
         rows = self.db.execute("select rowid, ts, ts_end from events where ts not like '%+00:00' "

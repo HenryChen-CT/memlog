@@ -223,7 +223,7 @@ def _render_hit(hit, db) -> str:
         if row:   # 注明所属会话：agent 曾把消息 id 当成会话 id 传给 get_context（M2 验收第 8 题）
             return (f"（所属会话 session:{row['conv_id']}）\n"
                     + render_context(event_context(db, row, radius=1), max_line=SESSION_LINE))
-    if layer in ("session", "deja"):
+    if layer == "session":
         return f"[session · {hit.get('id')}] {hit.get('text') or hit.get('title') or ''}"
     return str(hit.get("text") or hit.get("title") or "")
 
@@ -274,10 +274,11 @@ def _build_text(query: str, hits: list[dict], notes: list[str], db, max_bytes=MA
     tail = f"\n\n（{note}）" if note else ""
     header = f"检索「{query}」："
     # 每条带上 get_context 能用的 id（slack:<id> / session:<id> / jira:<KEY> …）
-    blocks = [_clip(f"{i}. [id={hit.get('uid')}]{_match_label(hit)}{label(hit.get('judgement'))} "
+    # 惰性渲染：每条都要回库查前后文，而 4KB 通常只放得下三四条，装满就停
+    blocks = (_clip(f"{i}. [id={hit.get('uid')}]{_match_label(hit)}{label(hit.get('judgement'))} "
                     f"{_render_hit(hit, db)}", BLOCK_MAX)
-              for i, hit in enumerate(hits[:12], 1)]
-    if not blocks:
+              for i, hit in enumerate(hits[:12], 1))
+    if not hits:
         message = "部分检索未完成，已完成的检索没有命中。" if incomplete else "没有找到相关记录。"
         return _clip(header + "\n" + message + tail, max_bytes)
     weak = "" if any(h.get("match") == "exact" for h in hits[:12]) else \

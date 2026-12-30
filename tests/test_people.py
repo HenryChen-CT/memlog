@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 
 from memlog import paths
+from memlog.events import parse_event
 from memlog.events import Event
 from memlog.people import (candidate_hint, known_people, link, pending, person_name, resolve, suggest,
                            unlinked)
@@ -193,21 +194,21 @@ def test_link_person_tool_asks_when_nickname_is_two_accounts(memlog_env):
 
 
 def test_candidate_hint_when_asking_about_someone(memlog_env):
-    # 2026-11-05 用户：问 Max 相关的发言时，把候选账号直接给我确认
+    # 2026-11-05 用户：问 Bram 相关的发言时，把候选账号直接给我确认
     from memlog import mcp_server
     s = Store()
-    s.upsert(ev("s1", "slack", "Max Ho", "C1", "public", text="上线 template"))
+    s.upsert(ev("s1", "slack", "Bram Ho", "C1", "public", text="上线 template"))
     for conv in ("Data Sync", "OPS & PRJ", "Acme Portal"):
-        s.upsert(ev(f"q-{conv}", "qqdb", "Max", conv=conv, actor_id="u_max", text="template 怎么样"))
-    hint = candidate_hint(s.db, "Max")
-    assert "待确认的人员对应" in hint and "3 个会话" in hint and "actor_id=u_max" in hint and "Max Ho" in hint
-    out = mcp_server.search_memory("template", person="Max Ho")
+        s.upsert(ev(f"q-{conv}", "qqdb", "Bram", conv=conv, actor_id="u_bram", text="template 怎么样"))
+    hint = candidate_hint(s.db, "Bram")
+    assert "待确认的人员对应" in hint and "3 个会话" in hint and "actor_id=u_bram" in hint and "Bram Ho" in hint
+    out = mcp_server.search_memory("template", person="Bram Ho")
     assert out.startswith("【待确认的人员对应")
     suggest(s.db)                                   # 有建议以后同样提示，理由写建议的理由
-    assert "名字相近" in candidate_hint(s.db, "max ho")
-    mcp_server.link_person("Max", "Max Ho", source="qq")
-    assert candidate_hint(s.db, "Max Ho") == ""
-    assert not mcp_server.search_memory("template", person="Max Ho").startswith("【待确认")
+    assert "名字相近" in candidate_hint(s.db, "bram ho")
+    mcp_server.link_person("Bram", "Bram Ho", source="qq")
+    assert candidate_hint(s.db, "Bram Ho") == ""
+    assert not mcp_server.search_memory("template", person="Bram Ho").startswith("【待确认")
 
 
 def test_voice_names_from_recordings_are_matched_to_slack_people(memlog_env):
@@ -255,3 +256,15 @@ def test_suggest_idempotent_and_empty_db(memlog_env):
     assert second == []
     rows = s.db.execute("select status, count(*) from handles where source='qqdb' group by status").fetchall()
     assert [(r[0], r[1]) for r in rows] == [("suggested", 1)]
+
+
+def test_missing_handle_names_are_filled_from_events(memlog_env):
+    s = Store()
+    s.upsert(parse_event({"id": "n1", "conversation": {"id": "g1", "name": "群", "kind": "group"},
+                          "ts": "2026-10-20T03:00:00+00:00", "actor": {"id": "u1", "name": "小王", "is_me": False},
+                          "text": "hi"}, source="qq"))
+    for actor_id in ("u1", "nameless"):
+        s.db.execute("insert into handles values ('qq', ?, null, 'rejected', null, null, '2026-10-20')", (actor_id,))
+    s.db.commit()
+    names = {r["actor_id"]: r["name"] for r in Store().db.execute("select actor_id, name from handles")}
+    assert names == {"u1": "小王", "nameless": None}

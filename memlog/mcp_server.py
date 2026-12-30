@@ -1,5 +1,6 @@
 """memlog MCP 服务（stdio）：search_memory / get_context / get_day / get_ticket。"""
 import re
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -15,7 +16,6 @@ from memlog.conversations import (conversation_hint as _conversation_hint, day_h
                                   find_conversations as _find_conversations,
                                   list_conversations as _list_conversations, person_messages as _person_messages,
                                   uncollected_hint as _uncollected_hint)
-from memlog.deja import deja_ctx
 from memlog.jira_client import JiraClient
 from memlog.judgements import label, lookup, mark
 from memlog.people import SOURCE_ALIASES
@@ -33,7 +33,7 @@ SESSION_TURNS = 12      # session 概览列最近几轮提问 → 结果
 PREFIXES = set(SOURCE_LABELS) | set(SESSION_SOURCES) | {"jira", "session"}
 
 INSTRUCTIONS = """memlog 存的是用户工作里的聊天、ticket 和 agent session 索引。
-问人和事、聊天记录、决定、ticket 背景、某天发生了什么，用 memlog；问代码、报错、实现细节，用 deja。
+问人和事、聊天记录、决定、ticket 背景、某天发生了什么，用 memlog。
 
 【先选对入口】
 - 「某人上次 / 最近说了什么、问了什么」「某个渠道里那件事」：先 get_person(person) 读和这个人的最近聊天，
@@ -61,6 +61,7 @@ from memlog.usage import logged, note  # noqa: E402
 mcp = FastMCP("memlog", instructions=INSTRUCTIONS)
 
 _stores: dict = {}
+_stores_lock = threading.Lock()   # 预热线程和首个请求会同时来，别各建一个 Store
 
 
 def _store() -> Store:
@@ -70,9 +71,10 @@ def _store() -> Store:
     10-28～11-03 search_memory 总耗时中位数因此比各层多出约 0.5 秒；用完的连接还要等 GC 才关。
     Store 的连接是每线程一个，多线程调用是安全的。"""
     path = str(paths.db_path())
-    if path not in _stores:
-        _stores[path] = Store()
-    return _stores[path]
+    with _stores_lock:
+        if path not in _stores:
+            _stores[path] = Store()
+        return _stores[path]
 
 
 def _clip(text: str, limit: int) -> str:
@@ -131,8 +133,8 @@ def search_memory(query: str, since: str | None = None, until: str | None = None
     指定 source 后不会再混入 agent session（session / claude-session / cursor-session / copilot-session 除外）；
     person 是发送人姓名或 ID 的一部分；conversation 是会话名或 id，只在这个会话里搜（私聊可以直接写人名）；
     exclude_sources 是要排除的来源，逗号分隔，如 "claude-session" 或 "session"（只看聊天）。
-    Claude Code、Cursor 和 GitHub Copilot 的 agent session 也在 memlog 里（关键词 + 语义检索）；Codex、opencode 等
-    其他工具的历史不在 memlog，请用 deja。问人和事、决定、ticket 背景用 memlog；
+    Claude Code、Cursor 和 GitHub Copilot 的 agent session 也在 memlog 里（关键词 + 语义检索）；
+    未接入的外部工具需通过插件接入。问人和事、决定、ticket 背景用 memlog；
     ticket 当前状态不在这里检索，请用 Jira MCP。
     结果带 [来源 · 会话 · 发送人 · 本地时间]，总长不超过 4KB。
     """
@@ -173,7 +175,7 @@ def get_context(id: str) -> str:
     Murmur 录音编号支持 #10 / murmur#10 / murmur:10，直接返回该录音的 AI 整理稿；
     没有有效整理稿时说明原因并给逐句原文的读取入口，不会转查 agent session。
     聊天返回原文和前后文；session:<id> 给会话概览，claude-session:<消息 id> 给该消息前后文；
-    memlog 没存的 session 才转给 deja；Jira 返回 ticket 字段和相关消息时间线。
+    Jira 返回 ticket 字段和相关消息时间线。
     """
     store = _store()
     db = store.db
@@ -208,7 +210,7 @@ def _get_context(db, id: str) -> str:
             (*SESSION_SOURCES, ident)).fetchone()
         if msg:
             return render_context(event_context(db, msg, radius=SESSION_RADIUS), max_line=SESSION_LINE)
-        return deja_ctx(ident) or f"没有找到 session {ident}。"   # memlog 没存的工具才问 deja
+        return f"没有找到 session {ident}。"
     if source == "jira":
         return _ticket_text(ident, db)
 
@@ -227,7 +229,9 @@ def _get_context(db, id: str) -> str:
 
     if KEY_RE.match(ident):
         return _ticket_text(ident, db)
-    return deja_ctx(ident) or f"没有找到 {id}。"
+    if source in SESSION_SOURCES:
+        return f"没有找到 {id}。用 search_memory 加关键词定位会话内容。"
+    return f"没有找到 {id}。聊天记录用 get_messages(conversation, since) 读会话原文。"
 
 
 @mcp.tool()
@@ -239,7 +243,7 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
     带 conversation（会话名或 id）：列出该会话当天全部消息，每页 40 条，用 page 翻页。
     图片带识别出的文字（[图片 OCR] …），本机有原图的再附〔原图 路径〕：OCR 认错、只有 [图片]、
     或要看红框 / 箭头 / 页面布局时，用 Read 打开原图看。
-    agent session 只给条数，细节请用 deja。
+    agent session 只给条数，细节请用 search_memory 或 get_context 查询。
     """
     try:
         day = datetime.strptime(date, "%Y-%m-%d")
@@ -284,7 +288,7 @@ def get_day(date: str, conversation: str | None = None, page: int = 1) -> str:
         lines.append(f"\n## {source_label(items[0])} · {name}（{len(items)} 条，{span}）")
         lines += [format_event(r)[:300] for r in items[-DAY_PREVIEW:]]
     if sessions:
-        lines.append(f"\n## agent session（{sessions} 条，细节请用 deja 查询）")
+        lines.append(f"\n## agent session（{sessions} 条，细节请用 search_memory 或 get_context 查询）")
     return _clip("\n".join(lines), 8192)
 
 
@@ -310,19 +314,22 @@ def get_ticket(key: str) -> str:
     return get_topic(key)
 
 
-def _warm_vectors() -> None:
-    """后台把向量索引读进页缓存：每个进程第一次碰这个文件约 1.3 秒，会撞上聊天层 0.8 秒的超时。"""
+def _warm_up() -> None:
+    """后台先打开库、刷新并映射向量索引，首个请求少等几秒。向量文件不整读：每个 agent 会话都起一个 MCP
+    进程，各自把近 1GB 摸一遍会把小内存机器挤到换页；检索时按需经 mmap 读。"""
+    store = None
     try:
         from memlog.vector import DEFAULT_MODEL
         from memlog.vector_index import VectorIndex
-        index = VectorIndex(_store().db, DEFAULT_MODEL)
+        store = _store()
+        index = VectorIndex(store.db, DEFAULT_MODEL)
         index.refresh()
-        loaded = index.load()
-        if loaded:
-            index.top(loaded["vecs"][0].copy(), loaded["erow"][:1], 1, -1.0)
-            float(loaded["vecs"].sum())     # 摸一遍全部页
+        index.load()
     except Exception:
         pass
+    finally:
+        if store is not None:
+            store.close_thread()
 
 
 @mcp.tool()
@@ -584,8 +591,7 @@ def get_messages(conversation: str, since: str, until: str | None = None, page: 
 
 
 def run() -> None:
-    import threading
-    threading.Thread(target=_warm_vectors, daemon=True).start()
+    threading.Thread(target=_warm_up, daemon=True).start()
     mcp.run()
 
 

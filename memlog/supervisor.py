@@ -16,8 +16,6 @@ from memlog.health import Health
 from memlog.retention import apply_retention
 from memlog.plugin import Handler, Manifest, discover, plugin_env, run_poll
 from memlog.store import Store, now
-from memlog.deja import binary as deja_bin, deja_env
-from memlog.deja_bridge import DejaMCP, serve as serve_deja, sock_path as deja_sock
 from memlog.vector import maintain_embeddings
 from memlog.wake import WAKE_GRACE, WakeWatch, state_path as wake_state_path
 from memlog.whitelist import Whitelist
@@ -163,7 +161,6 @@ class Supervisor:
         self._last_staggered_wake: float | None = wake.last_wake if wake is not None else None
         for sp in self.streams:
             sp.on_hint = self._on_plugin_hint
-        self.deja = DejaMCP([deja_bin(), "mcp"], env=deja_env())   # memlog 独立的 deja 索引
         self.wake = WakeWatch()               # 休眠感知：刚睡醒没网不采、不报「没有成功」
         self.last_run: dict[str, float] = {}  # 整理周期里不用每分钟都跑的步骤：上次什么时候跑的
         self.housekeeping_busy = False
@@ -665,15 +662,10 @@ class Supervisor:
         finally:
             for sp in self.streams:
                 sp.stop()
-            self.deja.close()
             self.store.close_all()
 
     def run(self) -> None:
-        # 常驻 deja：给 memlog 的 MCP 服务提供 session 搜索；启动后先预热一次（首次加载约 5 秒）
         (paths.state_dir() / "sock").mkdir(parents=True, exist_ok=True)
-        threading.Thread(target=serve_deja, args=(deja_sock(), self.deja, self.stopping),
-                         name="deja-bridge", daemon=True).start()
-        threading.Thread(target=self.deja.recall, args=("warmup",), name="deja-warm", daemon=True).start()
         threading.Thread(target=self._housekeeping_loop, name="housekeeping", daemon=True).start()
         if sys.platform == "win32" or not hasattr(signal, "SIGUSR1"):
             self._run_windows_loop()
@@ -725,5 +717,4 @@ class Supervisor:
             os.close(wake_w)
             for sp in self.streams:
                 sp.stop()
-            self.deja.close()
             self.store.close_all()

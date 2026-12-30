@@ -99,7 +99,7 @@
 从 [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases) 下载最新发行包并校验 `SHA256SUMS.txt`，解压到**新的独立目录**（切勿覆盖已有目录）：
 
 ```bash
-VERSION=0.4.0
+VERSION=0.5.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # 编译钥匙串读取器与原生菜单栏

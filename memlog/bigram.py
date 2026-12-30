@@ -10,6 +10,8 @@
 （forget / 保留期清理 / 取消勾选删历史都只删 events，靠这里收尾）。
 """
 import re
+import threading
+import time
 
 SCHEMA = """
 create virtual table if not exists events_bigram using fts5(
@@ -18,6 +20,9 @@ create table if not exists events_bigram_src(rowid integer primary key, hash tex
 """
 CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
 READY_RATIO = 0.98          # 索引覆盖率低于这个就还用 LIKE（刚上线、全量还没建完时）
+READY_TTL = 60.0            # 覆盖率结果缓存多少秒：两次 count(*) 忙时要 1 秒，原来每个两字词都查一遍
+_ready_cache: dict[str, tuple[float, bool]] = {}    # 库文件路径 -> (查的时间, 结果)
+_ready_lock = threading.Lock()
 
 
 def ensure_bigram(db) -> None:
@@ -129,10 +134,39 @@ def sync(db, limit: int = 5000, batch: int = SYNC_BATCH) -> int:
         after_fp = _sync_fingerprint(db)
         if after_fp is not None and after_fp["events_count"] == after_fp["src_count"]:
             _save_sync_meta(db, after_fp)
-    return len(gone) + len(todo)
+    changed = len(gone) + len(todo)
+    if changed:
+        _invalidate_ready_cache(db)
+    return changed
+
+
+def _db_path(db) -> str:
+    row = db.execute("pragma database_list").fetchone()
+    return row[2] if row and len(row) > 2 and row[2] else ""
+
+
+def _invalidate_ready_cache(db) -> None:
+    path = _db_path(db)
+    if path:
+        with _ready_lock:
+            _ready_cache.pop(path, None)
 
 
 def ready(db) -> bool:
+    path = _db_path(db)     # 内存库没有路径，不缓存
+    if path:
+        with _ready_lock:
+            hit = _ready_cache.get(path)
+        if hit and time.monotonic() - hit[0] < READY_TTL:
+            return hit[1]
+    result = _coverage_ok(db)
+    if path:
+        with _ready_lock:
+            _ready_cache[path] = (time.monotonic(), result)
+    return result
+
+
+def _coverage_ok(db) -> bool:
     total = db.execute("select count(*) from events").fetchone()[0]
     if not total:
         return True

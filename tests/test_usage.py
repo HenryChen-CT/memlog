@@ -10,8 +10,7 @@ def lines():
     return [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
 
 
-def test_mcp_calls_are_logged_with_empty_flag(memlog_env, monkeypatch):
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")     # 不调真实的 deja 命令行
+def test_mcp_calls_are_logged_with_empty_flag(memlog_env):
     s = Store()
     s.upsert(parse_event({"id": "m1", "conversation": {"id": "c1", "name": "team-chat", "kind": "public"},
                           "ts": "2026-10-19T09:00:00+00:00", "actor": {"id": "u", "name": "Dana"},
@@ -29,7 +28,6 @@ def test_mcp_calls_are_logged_with_empty_flag(memlog_env, monkeypatch):
 def test_empty_search_counts_as_empty_without_the_embedding_model(memlog_env, monkeypatch):
     # 没装 Ollama 的机器上搜空的说法不同，原来不算搜空（2026-12-08 公开版的 CI 上才发现：本机一直开着 Ollama）
     from memlog import search
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
     monkeypatch.setattr(search, "embed", lambda *a, **kw: [])
     Store()
     text = mcp_server.search_memory("完全不存在的词汇组合")

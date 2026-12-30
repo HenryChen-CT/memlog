@@ -2,7 +2,7 @@
 
 [English](reference.en.md) | 中文 | [返回首页](../README.md)
 
-本页汇总 memlog 的常用 CLI、结构化 JSON 接口、MCP 工具清单、可选数据源（Jira / Murmur / QQ / deja-vu / Ollama）及升级迁移细节。
+本页汇总 memlog 的常用 CLI、结构化 JSON 接口、MCP 工具清单、可选数据源（Jira / Murmur / QQ / Ollama）及升级迁移细节。
 
 ---
 
@@ -96,15 +96,6 @@ Slack 插件通过钥匙串解密本机 Slack 桌面端的登录 cookie 换取�
 
 ### Murmur（可选，会议录音与本地转写）
 [Murmur](https://github.com/HenryChen-CT/murmur) 是独立的 macOS 菜单栏录音与本地转写 App。**请先征得会议参与者同意**，再按 [AGENT_INSTALL.md](../AGENT_INSTALL.md#可选murmur) 启用 `murmur` 插件，将逐字稿和整理稿纳入统一检索。Murmur 也可调用 `memlog glossary` 获取本地术语表以提升转写准确率。
-
-### deja-vu（可选，跨工具代码/报错会话索引）
-memlog 聚焦「人和事」（聊天、会议、工单、开发会话背景）；代码与报错历史可配合 [deja-vu](https://github.com/vshulcz/deja-vu)，安装后 `get_context("session:<id>")` 可按 ID 打开会话摘要：
-
-```bash
-brew install vshulcz/tap/deja-vu
-```
-
-> ⚠️ Homebrew 官方源里有同名的 `deja`（zsh 补全工具，与此无关），**务必使用上方带 tap 的命令**，不要运行 `brew install deja`。memlog 会维护独立索引（约 80MB），不装也不影响核心功能。
 
 ### Ollama 本地语义检索（可选）
 安装 [Ollama](https://ollama.com) 并拉取 `bge-m3` 后，memlog 会在本机启用关键词 + 向量混合检索，数据不出本机；未安装时自动退回纯关键词检索。

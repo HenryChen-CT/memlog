@@ -99,7 +99,7 @@ Your agent handles the entire setup (flow diagram: [docs/diagrams/install.en.svg
 Download the latest release archive from [GitHub Releases](https://github.com/HenryChen-CT/memlog/releases), verify against `SHA256SUMS.txt`, and extract into a **new standalone directory** (do not overwrite an existing install):
 
 ```bash
-VERSION=0.4.0
+VERSION=0.5.0
 tar -xzf "memlog-${VERSION}.tar.gz" && cd "memlog-${VERSION}"
 python3.12 -m venv .venv && .venv/bin/pip install -e .
 zsh sensors/build.sh keychain menubar        # build Keychain reader and native menu bar app

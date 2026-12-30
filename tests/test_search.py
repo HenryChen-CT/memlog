@@ -119,14 +119,6 @@ def test_chat_layer_still_excludes_sessions(memlog_env):
     assert search.chat_hits(s.db, "a1b2c3d") == []
 
 
-def test_deja_supplement_drops_claude_harness(memlog_env, monkeypatch):
-    from memlog import deja
-    text = ("1. [claude] PRJ/105 · cccc3333-0000-0000-0000-000000000003 · 1 match · updated 2026-10-19\n- … a\n"
-            "2. [codex] api · bbbb2222-0000-0000-0000-000000000002 · 1 match · updated 2026-06-27\n- … b\n")
-    monkeypatch.setattr(deja, "query_bridge", lambda *a, **kw: text)
-    assert [h["id"] for h in deja.deja_search("x", skip_harnesses={"claude"})] == ["bbbb2222-0000-0000-0000-000000000002"]
-
-
 def test_single_hit_capped_at_quarter_budget(memlog_env):
     layers = {"a": lambda: [{"uid": "big", "id": "big", "text": "长" * 3000}] +
               [{"uid": f"s{i}", "id": f"s{i}", "text": f"短结果 {i}"} for i in range(3)]}
@@ -276,3 +268,18 @@ def test_no_vector_note_when_query_vector_ok(memlog_env, monkeypatch):
     monkeypatch.setattr(search, "embed", lambda texts, **kw: [np.ones(4, dtype=np.float32)])
     result = search_memory(s.db, "扫描工具")
     assert search.VECTOR_DOWN_NOTE not in result["notes"]
+
+
+def test_render_stops_once_budget_is_full(monkeypatch):
+    from memlog import search
+    rendered = []
+
+    def fake(hit, db):
+        rendered.append(hit["uid"])
+        return "长" * 2000
+
+    monkeypatch.setattr(search, "_render_hit", fake)
+    hits = [{"uid": f"slack:{i}", "source": "slack", "conv_kind": "public", "conv_name": "c"} for i in range(12)]
+    text = search._build_text("词", hits, [], None)
+    assert len(text.encode()) <= search.MAX_BYTES and "[id=slack:0]" in text
+    assert len(rendered) < len(hits) and "本次结果来自" in text

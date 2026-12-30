@@ -17,7 +17,7 @@ create table if not exists replies(
   primary key (source, id));
 """
 CHAT_SOURCES = ("slack", "qq", "qqdb", "wechat")   # qqdb 漏了：QQ 换成本地库后整个不在候选里（2026-10-23）
-# Jira 评论里 @ 我也要回（2026-10-27 漏了 Ethan 在 PRJ-101 的提问）；ticket 不是私聊，只看 @，
+# Jira 评论里 @ 我也要回（2026-10-27 漏了 Soren 在 PRJ-101 的提问）；ticket 不是私聊，只看 @，
 # 之后我在同一 ticket 下评论就算回了（thread_id 是 ticket 号）
 MENTION_SOURCES = (*CHAT_SOURCES, "jira")
 WINDOW_DAYS = 7

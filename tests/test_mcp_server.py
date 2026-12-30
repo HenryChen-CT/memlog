@@ -57,9 +57,9 @@ def test_get_day_empty_conversation_points_to_similar_ones_that_day(memlog_env, 
     assert "backend" not in text
 
 
-def test_get_context_dispatches_to_deja_for_session(memlog_env, monkeypatch):
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda sid: f"session {sid} 的原文")
-    assert "session abc 的原文" in mcp_server.get_context("session:abc")
+def test_get_context_missing_session_returns_not_found(memlog_env):
+    Store()
+    assert "没有找到 session abc" in mcp_server.get_context("session:abc")
 
 
 def test_get_context_includes_slack_image_paths(memlog_env, tmp_path):
@@ -98,7 +98,8 @@ def test_get_ticket_merges_jira_status_and_stored_timeline(memlog_env, monkeypat
 
 def test_tool_descriptions_tell_agent_how_to_use(memlog_env):
     assert "空格" in mcp_server.search_memory.__doc__
-    assert "deja" in mcp_server.search_memory.__doc__
+    assert "deja" not in mcp_server.search_memory.__doc__.lower()
+    assert "deja" not in mcp_server.INSTRUCTIONS.lower()
 
 
 def test_get_day_overview_then_paged_conversation(memlog_env):
@@ -113,7 +114,7 @@ def test_get_day_overview_then_paged_conversation(memlog_env):
 
     overview = mcp_server.get_day("2026-10-19")
     assert "team-chat（55 条" in overview and "team-ops（1 条" in overview
-    assert "session 内容" not in overview and "deja" in overview      # session 只给条数
+    assert "session 内容" not in overview and "search_memory" in overview and "deja" not in overview      # session 只给条数
     assert "atlas 消息 54" in overview                             # 每个会话给最近几条
 
     page1 = mcp_server.get_day("2026-10-19", conversation="team-chat")
@@ -150,16 +151,15 @@ def test_get_ticket_puts_jira_history_first_and_folds_sessions(memlog_env, monke
     assert "session:sess-prj-1" in text
 
 
-def test_get_context_renders_claude_session_from_memlog(memlog_env, monkeypatch):
+def test_get_context_renders_claude_session_from_memlog(memlog_env):
     s = Store()
     for i, text in enumerate(["生成测试文档", "merge 进 develop", "QA 实测通过，镜像 a1b2c3d", "PR #42"]):
         put(s, f"x{i}", text, source="claude-session", conv="sess-1", ts=f"2026-10-19T0{6 + i}:00:00+00:00")
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "不该调用 deja")
     text = mcp_server.get_context("claude-session:x2")
     assert "镜像 a1b2c3d" in text and "merge 进 develop" in text and "deja" not in text
 
 
-def test_session_overview_shows_results_and_actions(memlog_env, monkeypatch):
+def test_session_overview_shows_results_and_actions(memlog_env):
     # 2026-10-23：概览只给开头结尾，日报只摘提问，把已经做完的事（gradle check 修好、PR 合并）当成「没看到结果」
     s = Store()
 
@@ -175,26 +175,23 @@ def test_session_overview_shows_results_and_actions(memlog_env, monkeypatch):
         actions=[{"kind": "edit", "target": "/x/OrderValidator.java"},
                  {"kind": "commit", "target": "PRJ-102 merge adjacent filters"},
                  {"kind": "command", "target": "git push origin develop"}])
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
     overview = mcp_server.get_context("session:sess-9")
     assert "查 develop 发布时的 gradlecheck 失败" in overview and "已修复并合进 develop" in overview
     assert "OrderValidator.java" in overview and "PRJ-102 merge adjacent filters" in overview
     assert "git push origin develop" in overview and "最后的结论" in overview
 
 
-def test_get_context_session_prefix_with_message_id_still_works(memlog_env, monkeypatch):
+def test_get_context_session_prefix_with_message_id_still_works(memlog_env):
     # M2 验收第 8 题：agent 把搜索结果里的消息 id 当成会话 id 传给 session:，结果「没有找到」
     s = Store()
     put(s, "be3e5809-msg", "merge 进 develop", source="claude-session", conv="sess-1")
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
     assert "merge 进 develop" in mcp_server.get_context("session:be3e5809-msg")
 
 
-def test_get_context_accepts_qqdb_and_qq_prefixes(memlog_env, monkeypatch):
+def test_get_context_accepts_qqdb_and_qq_prefixes(memlog_env):
     # 日报引用 qqdb:c-…，get_context 以前不认 qqdb 前缀，按整串查 id 查不到；qq: 是 QQ 的旧来源名，也要能找到
     s = Store()
     put(s, "c-1000000000000000001", "那个 project 的名字呢", source="qqdb", conv="kai", actor="kai")
-    monkeypatch.setattr(mcp_server, "deja_ctx", lambda *a, **kw: "")
     assert "那个 project 的名字呢" in mcp_server.get_context("qqdb:c-1000000000000000001")
     assert "那个 project 的名字呢" in mcp_server.get_context("qq:c-1000000000000000001")
 
@@ -273,3 +270,51 @@ def test_refresh_sources_explains_unclaimed_request(memlog_env, monkeypatch):
     assert "核心在线" in mcp_server.refresh_sources("qq")
     refresh.beat([], clock=lambda: 0.0)
     assert "核心卡住了" in mcp_server.refresh_sources("qq")
+
+
+@pytest.mark.parametrize("ref", ["slack:C1:100.0", "qqdb:c-100", "qq:c-100", "wechat:abc", "murmur:rec-1:5",
+                                 "c-1000000000000000001", "1700000000.000100", "no-such-id"])
+def test_get_context_missing_chat_id_returns_not_found(memlog_env, ref):
+    Store()
+    text = mcp_server.get_context(ref)
+    assert "没有找到" in text and "get_messages" in text
+
+
+@pytest.mark.parametrize("ref", ["be3e5809-1111-2222-3333-444455556666", "be3e5809", "ses_abc123def456",
+                                 "rollout-2026-10-01T10-00-00-be3e5809", "claude-session:x-missing",
+                                 "session:abc"])
+def test_get_context_missing_session_id_returns_not_found(memlog_env, ref):
+    Store()
+    text = mcp_server.get_context(ref)
+    assert "没有找到" in text
+
+
+def test_store_is_created_once_across_threads(memlog_env, monkeypatch):
+    import threading
+    import time
+    built = []
+
+    def slow_store():
+        time.sleep(0.05)
+        built.append(1)
+        return object()
+
+    monkeypatch.setattr(mcp_server, "Store", slow_store)
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(mcp_server._store())) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(built) == 1 and len({id(x) for x in got}) == 1
+
+
+def test_warm_up_closes_its_thread_connection(memlog_env):
+    import threading
+    s = mcp_server._store()
+    before = len(s._conns)
+    t = threading.Thread(target=mcp_server._warm_up)
+    t.start()
+    t.join()
+    assert len(s._conns) == before
+

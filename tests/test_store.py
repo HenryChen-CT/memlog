@@ -1,4 +1,8 @@
 import json
+import sqlite3
+import time
+
+import pytest
 
 from memlog.events import parse_event
 from memlog.store import Store
@@ -174,6 +178,7 @@ def test_existing_non_utc_rows_are_migrated(memlog_env):
     s = Store()
     s.upsert(ev())
     s.db.execute("update events set ts='2026-10-19T23:00:00-04:00' where id='m1'")
+    s.db.execute("delete from cursors where plugin='store:utc-v1'")   # 还没迁移过的老库
     s.db.commit()
     assert Store().get("qq", "m1")["ts"] == "2026-10-20T03:00:00+00:00"
 
@@ -333,3 +338,41 @@ def test_set_text_updates_index_and_version(memlog_env):
     assert [h["id"] for h in search_raw(s.db, "图片")] == ["D1:1.0"]
     assert not s.set_text("slack", "D1:1.0", "看下\n[图片]")          # 没变化
     assert not s.set_text("slack", "nope", "x")
+
+
+def test_utc_migration_runs_only_once(memlog_env, monkeypatch):
+    Store()
+    monkeypatch.setattr(Store, "_migrate_utc", lambda self: pytest.fail("已经迁移过，不该再扫 events"))
+    Store()
+
+
+def test_reopen_needs_no_write_lock(memlog_env, monkeypatch):
+    # 账号名永远补不上时也不能每次打开都写库：别的进程正在写时会卡住
+    s = Store()
+    s.upsert(ev())
+    s.db.execute("insert into handles values ('qq', 'nameless', null, 'rejected', null, null, '2026-10-20')")
+    s.db.commit()
+    # pragma optimize 另算：小库里的空表永远没有统计，它每次都想 ANALYZE；抢不到锁会跳过
+    monkeypatch.setattr(Store, "optimize", lambda self, all_tables=False: None)
+    writer = sqlite3.connect(s.path)
+    writer.execute("begin immediate")
+    try:
+        started = time.monotonic()
+        Store().close_all()
+        assert time.monotonic() - started < 5
+    finally:
+        writer.rollback()
+        writer.close()
+
+
+def test_wal_size_is_limited(memlog_env):
+    assert Store().db.execute("pragma journal_size_limit").fetchone()[0] == 64 * 1024 * 1024
+
+
+@pytest.mark.parametrize("sql, index", [
+    ("select distinct source, conv_id from events where conv_id = 'a' or conv_name = 'a'", "events_conv_name_src"),
+    ("select * from events where source = 'qq' and thread_id = 't'", "events_thread"),
+])
+def test_lookup_uses_index(memlog_env, sql, index):
+    plan = " ".join(r["detail"] for r in Store().db.execute("explain query plan " + sql))
+    assert index in plan and "SCAN events" not in plan

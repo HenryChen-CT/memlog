@@ -18,7 +18,7 @@ from xml.etree import ElementTree
 import numpy as np
 import pytest
 
-from memlog import agents, audit, config, deja_bridge, doctor, filters, fsutil, notify, ocr, paths, refresh, wiring
+from memlog import agents, audit, config, doctor, filters, fsutil, notify, ocr, paths, refresh, wiring
 from memlog.supervisor import Supervisor
 
 
@@ -64,11 +64,8 @@ def test_notify_and_agents_noop_off_darwin(monkeypatch):
     assert calls == []
 
 
-def test_deja_bridge_and_ocr_graceful_degrade(monkeypatch, tmp_path):
+def test_socket_audit_and_ocr_graceful_degrade(monkeypatch, tmp_path):
     monkeypatch.delattr(socket, "AF_UNIX", raising=False)
-    stop = threading.Event()
-    assert deja_bridge.query_bridge("demo") is None
-    deja_bridge.serve(str(tmp_path / "deja.sock"), None, stop)  # type: ignore[arg-type]
 
     try:
         audit.latest_snapshot("qq", "snapshot")
@@ -118,7 +115,6 @@ def test_wiring_windows_bin_and_hook_command(monkeypatch):
 def test_supervisor_windows_loop_stops_cleanly(monkeypatch, tmp_path):
     monkeypatch.setenv("MEMLOG_HOME", str(tmp_path))
     monkeypatch.setattr("memlog.supervisor.sys", _win_sys())
-    monkeypatch.setattr("memlog.supervisor.serve_deja", lambda *a, **kw: None)
     sup = Supervisor()
     ticks = []
 
@@ -127,7 +123,6 @@ def test_supervisor_windows_loop_stops_cleanly(monkeypatch, tmp_path):
         sup.stopping.set()
 
     monkeypatch.setattr(sup, "tick", fake_tick)
-    monkeypatch.setattr(sup.deja, "recall", lambda *a, **kw: "")
     monkeypatch.setattr(sup, "_housekeeping_loop", lambda: None)
     sup.run()
     assert len(ticks) == 1
